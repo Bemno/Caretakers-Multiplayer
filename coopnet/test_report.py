@@ -124,10 +124,11 @@ def test_build_zip_tails_and_scrubs_logs(tmp_path):
     d = _report_dir(tmp_path)
     (d / "crash").mkdir()
     (d / "crash" / "CrashContext.runtime-xml").write_text("<LoginId>x</LoginId>")
-    (d / "big.log").write_bytes(b"x" * 5_000_000 + b"\nthe end\n")
+    (d / "big.log").write_bytes(b"the start\n" + b"x" * 5_000_000 + b"\nthe end\n")
     z = zipfile.ZipFile(io.BytesIO(report.build_zip(str(d), [])[0]))
     big = z.read("big.log")
-    assert len(big) <= report.TAIL and big.endswith(b"the end\n")
+    assert len(big) <= report.TAIL + 100 and big.endswith(b"the end\n")
+    assert big.startswith(b"the start\n") and b"bytes left out" in big
     assert b"Kalle" not in z.read("UE4SS.log")
     assert z.read("crash/CrashContext.runtime-xml") == b"<LoginId></LoginId>"
 
@@ -317,3 +318,22 @@ def test_last_report_scrubs_names_seen_last_session(tmp_path):
     body = post.calls[0][1]
     z = zipfile.ZipFile(io.BytesIO(body[body.index(b"PK\x03\x04"):body.rindex(b"\r\n--")]))
     assert b"Oxford" not in z.read("coopsync_main.log")
+
+
+def test_environment_reads_build_and_ue4ss(tmp_path):
+    p = _game(tmp_path, "one")
+    steamapps = tmp_path / "steamapps"
+    steamapps.mkdir()
+    (steamapps / "appmanifest_1783560.acf").write_text('"AppState"\n{\n\t"buildid"\t\t"25982825"\n}\n')
+    with open(p.ue4ss_log, "w") as f:
+        f.write("[2026-11-29 09:05:04.9453015] UE4SS - v4.0.0 - Git SHA #30afe5ff\n")
+    assert report.environment(p, str(steamapps)) == "build=25982825 ue4ss=v4.0.0"
+
+
+def test_environment_without_files(tmp_path):
+    assert report.environment(_game(tmp_path, "one"), str(tmp_path / "none")) == "build=? ue4ss=?"
+
+
+def test_steamapps_above_the_game():
+    p = report.Paths(r"D:\Lib\steamapps\common\Voyage\Voyage\Binaries\Win64\ue4ss\Mods\CoopSync\io\main", "x")
+    assert report.steamapps_of(p) == r"D:\Lib\steamapps"

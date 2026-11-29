@@ -94,15 +94,21 @@ local function describe(v)
     return table.concat(parts, " | ")
 end
 
+local spawnerLogged = {}
+
 local function probe()
     if now() - lastProbe < 30 then return end
     lastProbe = now()
+    -- Each spawner only when it changed: seven lines every 30 s filled the reports.
     for _, s in ipairs(find("BP_DynamicWeatherSpawner_C")) do
         pcall(function()
+            local name = s:GetFName():ToString()
+            local state = string.format("max %d aktiva %d radie %.0f/%.0f runt spelaren %s", s.MaxActive,
+                #s.SpawnedWeatherVolumes, s.SpawnRadius, s.ActiveRadius, tostring(s.SpawnAroundPlayer))
+            if spawnerLogged[name] == state then return end
+            spawnerLogged[name] = state
             local l = s:K2_GetActorLocation()
-            log("väder: spawner %s max %d aktiva %d radie %.0f/%.0f runt spelaren %s vid %.0f %.0f",
-                s:GetFName():ToString(), s.MaxActive, #s.SpawnedWeatherVolumes, s.SpawnRadius, s.ActiveRadius,
-                tostring(s.SpawnAroundPlayer), l.X, l.Y)
+            log("väder: spawner %s %s vid %.0f %.0f", name, state, l.X, l.Y)
         end)
     end
     for _, v in ipairs(dynamicVolumes()) do log("väder: volym %s", describe(v)) end

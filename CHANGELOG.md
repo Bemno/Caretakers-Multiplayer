@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.19 — 2026-11-29
+
+Fix for cables going through walls and the world for the other player, and more useful bug reports. Still a beta for 2 players; feedback is very welcome.
+
+- Cables keep their shape for the other player instead of being rebuilt as a straight line through walls every minute or so
+- A cable's flow direction (F) is no longer turned round for the other player when its shape arrives
+- Bug reports keep the start of a long session, not only the last part, and include the game build and UE4SS version
+- When the boat starts jolting, the log notes what is fastened to the hull and the cables around it, to track down the boat spasms
+- Less noise in the logs, so a report reaches further back
+
 ## 0.2.18 — 2026-11-27
 
 Hotfix: the players could not see each other, or saw each other with heavy lag, after the host went to the title screen and hosted again. Still a beta for 2 players; feedback is very welcome.

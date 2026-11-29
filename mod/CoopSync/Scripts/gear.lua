@@ -236,7 +236,19 @@ function M.tick()
     lastPoll = now()
     local list = ownList()
     if list and (list ~= sent or now() - lastSent >= KEEPALIVE) then
-        if list ~= sent then log("utrustning: skickar %s", list == "" and "-" or list:gsub("[^;]*/([^/.,]+)%.[^;]*", "%1")) end
+        -- Only what changed: the whole list each time was the biggest part of a report's log.
+        if list ~= sent then
+            local function names(l)
+                local set = {}
+                for e in (l or ""):gmatch("[^;]+") do set[(e:gsub("^.*/([^/.,]+)%..*$", "%1"))] = true end
+                return set
+            end
+            local old, new, diff = names(sent), names(list), {}
+            for n in pairs(new) do if not old[n] then diff[#diff + 1] = "+" .. n end end
+            for n in pairs(old) do if not new[n] then diff[#diff + 1] = "-" .. n end end
+            table.sort(diff)
+            log("utrustning: %s", #diff > 0 and table.concat(diff, " ") or "samma, ny ordning")
+        end
         sent, lastSent = list, now()
         net.send("gear", list == "" and "-" or list)
     end

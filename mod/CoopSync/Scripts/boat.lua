@@ -340,6 +340,7 @@ local function f1(v) return string.format("%.1f", v or 0) end
 -- physics velocity; it is measured from the movement between sends.
 local lastSent = {}
 local JOLT_SPEED = 60
+
 local function measure(key, l, r)
     local t = now()
     local p = lastSent[key]
@@ -359,6 +360,36 @@ end
 local function control(actor, fn)
     local ok, v = pcall(function() return actor[fn](actor) end)
     return (ok and type(v) == "number") and v or 0
+end
+
+-- The first jolt after a quiet spell logs what hangs on and near the hull: the boat
+-- bucked for two minutes with no one aboard and gas 0 (player report 2026-11-29),
+-- and the log could not say whether welded items or cables to it were behind it.
+local JOLT_QUIET = 5
+local lastJolt = {}
+local function logJoltContext(key, actor, l, held)
+    local attached, kinds = {}, {}
+    actor:GetAttachedActors(attached, true, false)
+    for _, x in ipairs(attached) do
+        pcall(function()
+            local a = x.get and x:get() or x
+            if not a:IsValid() then return end
+            local cls = a:GetClass():GetFName():ToString()
+            kinds[cls] = (kinds[cls] or 0) + 1
+        end)
+    end
+    local list = {}
+    for cls, n in pairs(kinds) do list[#list + 1] = { cls = cls, n = n } end
+    table.sort(list, function(a, b) return a.n > b.n end)
+    local top = {}
+    for i = 1, math.min(5, #list) do top[#top + 1] = list[i].cls .. " " .. list[i].n end
+    local okP, power = pcall(require, "power")
+    local okC, cables = false, nil
+    if okP and power.cablesNear then okC, cables = pcall(power.cablesNear, l, 3000) end
+    local okA, anch = pcall(function() return actor.AnchorsDropped end)
+    log("båt %s: ryck börjar, fäst i skrovet %d (%s), %s, hållen %s, ankare %s, gas %.2f", key, #attached,
+        table.concat(top, ", "), okC and cables or "kablar ?", tostring(held ~= nil), okA and tostring(anch) or "?",
+        control(actor, "GetThrottleActual"))
 end
 
 -- Between pull steps the held boat glides from the last pose to the new one, one step
@@ -399,6 +430,8 @@ local function sendState(key, actor, driving)
         local dx, dy, dz = v.X - prev.v.X, v.Y - prev.v.Y, v.Z - prev.v.Z
         local dv = math.sqrt(dx * dx + dy * dy + dz * dz)
         if dv > JOLT_SPEED then
+            if now() - (lastJolt[key] or -100) > JOLT_QUIET then pcall(logJoltContext, key, actor, l, h) end
+            lastJolt[key] = now()
             log("båt %s: ryck %.0f cm/s (%.0f %.0f %.0f) på %.0f ms, lutning %.1f/%.1f, gas %.2f", key, dv, dx, dy, dz,
                 (now() - prev.t) * 1000, RotP(r) or 0, r.Roll or 0, control(actor, "GetThrottleActual"))
         end

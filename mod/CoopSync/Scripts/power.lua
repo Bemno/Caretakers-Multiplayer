@@ -1284,6 +1284,19 @@ end
 
 local dirWaiting = {}           -- key -> { msg, untilT }: direction for a cable not here yet
 
+-- Written straight into DirectionA/B, the arrow and the pump animation
+-- kept the old way; F sets them through the socket, the other end follows.
+-- A loose end reports the plugged end's socket (see plugsOf).
+local function setDir(c, key, a, b, da, db)
+    local sa, sb = c:GetSocket(c.ConnectorMeshA), c:GetSocket(c.ConnectorMeshB)
+    if a == "-" then sa = nil end
+    if b == "-" then sb = nil end
+    if sa and sa:IsValid() and (da ~= 0 or db == 0 or not (sb and sb:IsValid())) then pcall(function() sa:SetSocketDirectionType(da) end)
+    elseif sb and sb:IsValid() then pcall(function() sb:SetSocketDirectionType(db) end) end
+    if c.DirectionA ~= da or c.DirectionB ~= db then c.DirectionA, c.DirectionB = da, db end
+    dirStates[key] = da .. "," .. db
+end
+
 local function handleDir(msg)
     local key, theirA, da, db = msg[3], swapBodies(msg[4]), tonumber(msg[5]), tonumber(msg[6])
     local c = resolve(key)
@@ -1298,16 +1311,7 @@ local function handleDir(msg)
     local okP, a, b = pcall(plugsOf, c)
     if okP and onBody(a, b) then dirWaiting[key] = nil return end
     if okP and theirA ~= "-" and b == theirA and a ~= theirA then da, db = db, da end
-    -- Written straight into DirectionA/B, the arrow and the pump animation
-    -- kept the old way; F sets them through the socket, the other end follows.
-    -- A loose end reports the plugged end's socket (see plugsOf).
-    local sa, sb = c:GetSocket(c.ConnectorMeshA), c:GetSocket(c.ConnectorMeshB)
-    if a == "-" then sa = nil end
-    if b == "-" then sb = nil end
-    if sa and sa:IsValid() and (da ~= 0 or db == 0 or not (sb and sb:IsValid())) then pcall(function() sa:SetSocketDirectionType(da) end)
-    elseif sb and sb:IsValid() then pcall(function() sb:SetSocketDirectionType(db) end) end
-    if c.DirectionA ~= da or c.DirectionB ~= db then c.DirectionA, c.DirectionB = da, db end
-    dirStates[key] = da .. "," .. db
+    setDir(c, key, a, b, da, db)
     log("kabel %s: riktning %d,%d från den andra", key, da, db)
 end
 
@@ -1630,21 +1634,33 @@ local function applyShape(key, pts)
     applyingCable[key] = now() + 3
     local cls = pathOf(c:GetClass())
     local maxLen, len = lengthOf(c)
+    local da, db = tostring(c.DirectionA), tostring(c.DirectionB)
+    -- BuildFromSpline lets go of the cable but leaves both sockets taken: plugsOf still
+    -- showed both ends, applyCable did nothing, an end let go a moment later, and a new
+    -- TryEstablishConnection plugged nothing into the taken sockets. 22 of 22 copies were
+    -- remade straight, through walls (player report and bench formkoppling 2026-11-29).
+    -- Freed first, the copy plugs in again and stays.
+    for _, conn in ipairs({ c.ConnectorMeshA, c.ConnectorMeshB }) do
+        local s = c:GetSocket(conn)
+        if s and s:IsValid() then s:BreakConnection(nil) end
+    end
     c:BuildFromSpline(spl)
     shapeBuilt[key] = path
-    -- BuildFromSpline unplugged both ends.
     pcall(applyCable, c, key, a, b)
-    local na, nb = plugsOf(c)
+    -- Freeing the sockets set the direction to 0,0; read by the cable sweep it was sent
+    -- and turned the other's cable round.
+    if tonumber(da) and tonumber(db) then pcall(setDir, c, key, a, b, tonumber(da), tonumber(db)) end
     if not shapeLogged[key] then
         shapeLogged[key] = true
-        log("kabel %s: byggd efter den andras form (%d punkter), inkopplad %s", key, #pts, tostring(na == a and nb == b))
+        log("kabel %s: byggd efter den andras form (%d punkter), nu %s", key, #pts, stateOf(c))
     end
     ExecuteInGameThreadWithDelay(math.floor(SHAPE_CHECK * 1000), function()
         pcall(function()
             local c2 = StaticFindObject(path)
             if not (c2 and c2:IsValid()) then return end
             local ca, cb = plugsOf(c2)
-            if ca == a and cb == b then return end
+            if ca == a and cb == b and c2:IsConnected() then return end
+            log("kabel %s: efter formen %s, ska vara %s|%s", key, stateOf(c2), a, b)
             local pc = c2:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
             local id = pc and pc:IsValid() and pc.PersistentUniqueId
             if id and id ~= 0 then props.suppressGone(tostring(id)) end
@@ -1767,6 +1783,30 @@ function M.tick()
 end
 
 M.findSocket, M.stateOf, M.keyOf, M.resolve = findSocket, stateOf, keyOf, resolve
+
+-- For the boat's jolt log: cables with an end within radius cm of loc, how many are
+-- copies, loose, unplugged or made again without a shape in the last minute.
+function M.cablesNear(loc, radius)
+    local n, copy, loose, off, straight = 0, 0, 0, 0, 0
+    local r2 = radius * radius
+    for _, c in ipairs(allCables()) do
+        pcall(function()
+            local near = false
+            for _, s in ipairs({ c.SphereA, c.SphereB }) do
+                local l = s:K2_GetComponentLocation()
+                if (l.X - loc.X) ^ 2 + (l.Y - loc.Y) ^ 2 + (l.Z - loc.Z) ^ 2 < r2 then near = true end
+            end
+            if not near then return end
+            n = n + 1
+            if isCopyOf(c) then copy = copy + 1 end
+            local a, b = plugsOf(c)
+            if a == "-" or b == "-" then loose = loose + 1 end
+            if not c:IsConnected() then off = off + 1 end
+            if (shapeSkip[keyOf(c)] or 0) > now() then straight = straight + 1 end
+        end)
+    end
+    return string.format("kablar %d (kopior %d, lös ände %d, ej kopplade %d, raka utan form %d)", n, copy, loose, off, straight)
+end
 
 function M.handle(msg)
     if msg[1] == "switch" then handleSwitch(msg) return true end

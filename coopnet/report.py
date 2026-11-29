@@ -15,6 +15,9 @@ import uuid
 import zipfile
 
 TAIL = 3_000_000
+# The start of a session (versions, world, who joined) was cut from long logs:
+# the host's report of 2026-11-29 began an hour in. Kept along with the end.
+HEAD = 200_000
 LIMIT = 9_500_000   # Discord takes 10 MB per webhook call
 TEXT_EXT = (".log", ".txt", ".xml", ".runtime-xml", ".json", ".ini")
 MIN_GAP = 60
@@ -104,6 +107,32 @@ def recover_unsaved(paths):
     return info
 
 
+def steamapps_of(paths):
+    """<SteamLibrary>/steamapps above .../common/Voyage/Voyage/Binaries/Win64/ue4ss."""
+    d = paths.ue4ss_dir
+    for _ in range(6):
+        d = os.path.dirname(d)
+    return d
+
+
+def environment(paths, steamapps=None):
+    """The game's Steam build and the UE4SS version, for the report header."""
+    acf = os.path.join(steamapps or steamapps_of(paths), "appmanifest_1783560.acf")
+    try:
+        with open(acf, encoding="utf-8", errors="replace") as f:
+            m = re.search(r'"buildid"\s+"(\d+)"', f.read())
+        build = m.group(1) if m else "?"
+    except OSError:
+        build = "?"
+    try:
+        with open(paths.ue4ss_log, encoding="utf-8", errors="replace") as f:
+            m = re.search(r"UE4SS - (v[\w.\-]+)", f.read(4000))
+        ue4ss = m.group(1) if m else "?"
+    except OSError:
+        ue4ss = "?"
+    return f"build={build} ue4ss={ue4ss}"
+
+
 def scrub(text, names):
     text = USER_RE.sub("<user>", text)
     text = SID_RE.sub(lambda m: "sid-" + hashlib.sha256(m.group().encode()).hexdigest()[:8], text)
@@ -123,10 +152,15 @@ def build_zip(src_dir, names, limit=LIMIT):
             path = os.path.join(root, name)
             arc = os.path.relpath(path, src_dir).replace(os.sep, "/")
             if name.lower().endswith(TEXT_EXT):
+                size = os.path.getsize(path)
                 with open(path, "rb") as f:
-                    f.seek(max(0, os.path.getsize(path) - TAIL))
-                    data = f.read()
-                texts.append((arc, scrub(data.decode("utf-8", "replace"), names).encode("utf-8")[-TAIL:]))
+                    if size <= TAIL:
+                        data = f.read()
+                    else:
+                        head = f.read(HEAD)
+                        f.seek(size - (TAIL - HEAD))
+                        data = head + f"\n[... {size - TAIL} bytes left out ...]\n".encode() + f.read()
+                texts.append((arc, scrub(data.decode("utf-8", "replace"), names).encode("utf-8")))
             else:
                 dumps.append((arc, path))
 
@@ -272,7 +306,7 @@ class Sender:
             data, dropped = build_zip(src, names)
             role = (re.search(r"role=(\w+)", header) or [None, self.paths.io_name])[1]
             content = (f"**Bug report {rid}** ({which}, crash: {'yes' if info.get('crashed') else 'no'})\n"
-                       f"{scrub(header, names)}\n> {scrub(text.strip(), names) or '(no text)'}")
+                       f"{scrub(header, names)} {environment(self.paths)}\n> {scrub(text.strip(), names) or '(no text)'}")
             if dropped:
                 content += f"\nLeft out (too big): {', '.join(dropped)}"
             body, ctype = multipart({"content": content[:2000], "allowed_mentions": {"parse": []}},

@@ -562,7 +562,8 @@ function M.handle(msg)
         return true
     end
     if msg[1] ~= "mouse" then return false end
-    if hoverWas or (renderedFor and msg[3] == "1") then log("meny: mus %s, hover %s", tostring(msg[3]), tostring(hoverWas)) end
+    -- Clicks only: every press and release over a hovered button filled reports mid-game.
+    if msg[3] == "1" and (hoverWas or renderedFor) then log("meny: mus %s, hover %s", tostring(msg[3]), tostring(hoverWas)) end
     if msg[3] == "1" and hoverWas and ours[hoverWas] then addClick(hoverWas, "coopnet") end
     return true
 end
