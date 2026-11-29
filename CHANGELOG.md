@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.21 — 2026-11-30
+
+Hotfix: the second player was thrown around the area when the other player carried a box on their back. Still a beta for 2 players; feedback is very welcome.
+
+- A box stowed on the back (V) no longer gets fastened to the other player's own character, which threw them 100+ m and under the sea ("random teleporting")
+
 ## 0.2.20 — 2026-11-29
 
 Fixes for crafting with two players, crafted items turning into scrap, the recycler display and the anchors while moored. Still a beta for 2 players; feedback is very welcome.

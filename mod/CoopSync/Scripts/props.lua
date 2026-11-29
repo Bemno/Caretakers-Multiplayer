@@ -323,6 +323,10 @@ local function sendWeld(comp, id)
     local parent = comp:GetAttachParent()
     if not (parent and parent:IsValid()) then log("svetsad id %s men utan förälder", id) return end
     local owner = parent:GetOwner()
+    -- Both characters have the same path, so a crate on the back sent as welded
+    -- to the character was fastened in the other's own body there and threw them
+    -- 100+ m about (player report 29/11). onback covers the back.
+    if onPlayerBody(owner) then return end
     local ppc = owner and owner:IsValid() and owner:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
     local pid = ppc and ppc:IsValid() and idOf(ppc)
     -- A wall of the world has no save id; it goes by its path ("p" + path),
@@ -946,6 +950,8 @@ local function pollBoxes()
             local o = boxSeen[addr]
             boxSeen[addr] = { key = key, p = p }
             if not o or boxBusy(root) or (boxQuiet[addr] or 0) > now() then return end
+            -- Stowed on a back it moves with the character: not an F move.
+            if onPlayerBody(root:GetAttachParent() and root:GetAttachParent():GetOwner()) then return end
             local d = math.sqrt((p.X - o.p.X) ^ 2 + (p.Y - o.p.Y) ^ 2 + (p.Z - o.p.Z) ^ 2)
             if key == o.key and d < BOX_MOVE then return end
             -- A box that fell or was knocked is physics; F places it still.
@@ -1159,6 +1165,7 @@ local function handleWeld(msg)
         local ppc = findById(pid)
         powner = ppc and ppc:GetOwner()
     end
+    if onPlayerBody(powner) then log("svetsning %s på en spelare, ignoreras", id) return end
     local parent = powner and powner:IsValid() and componentNamed(powner, compName)
     if not (root and root:IsValid() and parent) then
         if not root then noteEarly(id, "weld", msg) end
