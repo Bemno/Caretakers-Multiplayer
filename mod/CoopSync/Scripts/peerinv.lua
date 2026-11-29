@@ -104,6 +104,11 @@ local function makeBox(puppet)
         inv.bAllowBeyondWeightLimit = true
         inv:SetMaxWeightLimit(100000)
     end)
+    -- Fabricators take materials from inventories near them: with the puppet
+    -- standing by, one player's crafting used up the other's backpack (player
+    -- reports 29/11). Off, the game's nearby count leaves the box out (bench:
+    -- 131 iron near the fabricator with it, 93 without, 38 in the box).
+    pcall(function() made:GetComponentByClass(StaticFindObject(INV_CLASS)):SetAllowNearbyQueries(false) end)
     boxPath = pathOf(made)
     peer.fp, peer.counts = nil, nil
     pcall(applyName)

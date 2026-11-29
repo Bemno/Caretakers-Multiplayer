@@ -444,6 +444,8 @@ local function sendState(key, actor, driving)
 end
 
 local lastFollowLog = 0
+local ANCHOR_STEADY = 1
+local anchorHeld = {}       -- key -> { state, since }: remote[key] is a new table per message
 
 -- The follower plays the sender's motion back a little late, between two
 -- known states stamped with the sender's clock, so arrival jitter never shows.
@@ -758,7 +760,11 @@ local function follow(key, actor, s)
             placedCount.sameT or 0, placedCount.flat or 0, placedCount.late or 0, placedCount.ahead or 0)
         placedCount = { placed = 0, skipped = 0, prevRaw = placedCount.prevRaw }
     end
-    if s.anchors ~= s.anchorsSeen or now() - (s.anchorsAt or 0) > 0.5 then
+    -- Only a state the sender has kept for ANCHOR_STEADY: a flag flipping every
+    -- second there sent these anchors up and down with it (player report 29/11).
+    local h = anchorHeld[key]
+    if not h or h.state ~= s.anchors then h = { state = s.anchors, since = now() } anchorHeld[key] = h end
+    if now() - h.since >= ANCHOR_STEADY and (s.anchors ~= s.anchorsSeen or now() - (s.anchorsAt or 0) > 0.5) then
         s.anchorsSeen, s.anchorsAt = s.anchors, now()
         local okA, anch = pcall(function() return actor.AnchorsDropped end)
         if okA and anch ~= s.anchors then
@@ -983,27 +989,46 @@ local anchorLiftAt, throttleOn = {}, {}
 
 -- Each anchor module has its own state (VoyageAnchor.AnchorDropped): one dropped
 -- at the module left the boat's AnchorsDropped false, and the rule never saw it.
+-- Moored, an anchor fell again within 2 s after every lift for an hour and the
+-- guest's anchors went up and down in step (player report 29/11; not repeated on
+-- the bench, where one lift held). After ANCHOR_FIGHT lifts inside ANCHOR_FIGHT_SPAN
+-- the rule leaves the anchors alone for ANCHOR_REST seconds.
+local ANCHOR_FIGHT, ANCHOR_FIGHT_SPAN, ANCHOR_REST = 4, 20, 120
+local liftTimes, anchorRestUntil = {}, {}
+
 local function keepAnchorsUp(key, actor, why)
     if now() - (anchorLiftAt[key] or -100) < ANCHOR_RETRY then return end
-    local lifted = 0
+    if why == "förtöjd" and now() < (anchorRestUntil[key] or -100) then return end
+    local lifted, what = 0, {}
     local ok, down = pcall(function() return actor.AnchorsDropped end)
     if ok and down then
         pcall(function() actor:LiftAnchors() end)
         lifted = lifted + 1
+        what[#what + 1] = "båten"
     end
-    for _, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+    for i, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
         pcall(function()
             local m = part.module and StaticFindObject(part.module)
             local comp = m and m:IsValid() and m.VoyageAnchor
             if comp and comp:IsValid() and comp.AnchorDropped then
                 comp:LiftAnchor()
                 lifted = lifted + 1
+                what[#what + 1] = "ankare " .. i
             end
         end)
     end
     if lifted > 0 then
         anchorLiftAt[key] = now()
-        log("båt %s: ankarna upp (%s, %d)", key, why, lifted)
+        log("båt %s: ankarna upp (%s, %s)", key, why, table.concat(what, ", "))
+        local list = liftTimes[key] or {}
+        list[#list + 1] = now()
+        while #list > 0 and now() - list[1] > ANCHOR_FIGHT_SPAN do table.remove(list, 1) end
+        liftTimes[key] = list
+        if #list >= ANCHOR_FIGHT then
+            anchorRestUntil[key] = now() + ANCHOR_REST
+            liftTimes[key] = {}
+            log("båt %s: ankaret faller igen efter varje lyft, lämnas i %d s", key, ANCHOR_REST)
+        end
     end
 end
 
@@ -1898,6 +1923,7 @@ function M.reset()
     movementOff, clockOffset, catchup, orderedBoats, hold, rest, hulls = {}, {}, {}, {}, {}, {}, {}
     boats, lastScan, remote, peerAuthority, described, lastPawnClass, bodies, bodySearch, lastSent = {}, -100, {}, {}, {}, nil, {}, {}, {}
     anchorParts, soft, throttleOn, anchorLiftAt, lastSet, trapLast, restartAnchors = {}, {}, {}, {}, {}, {}, {}
+    liftTimes, anchorRestUntil, anchorHeld = {}, {}, {}
     wantControls, lastControls, lastControlSend, orderedPawn, lastRel = {}, {}, 0, nil, nil
     guardUntil, guardHealth, healthSent = 0, {}, {}
 end

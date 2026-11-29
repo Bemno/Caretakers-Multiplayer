@@ -737,13 +737,18 @@ local lastCharge, chargeSent = -100, {}
 local typesOf = {}   -- module key -> resource types with a capacity (fixed per module)
 local agreed = {}    -- guest: "key|type" -> level both games last had
 
+-- Custom1-3 are a machine's own working state, not a store: the recycler's
+-- Custom2 ran to 0 in the guest's copy and stayed 30 at the host, and the two
+-- were set back and forth every 4 s for an hour (player report 29/11).
+local CUSTOM_TYPES = { [7] = true, [8] = true, [9] = true }
+
 local function resourceTypes(key, m)
     local t = typesOf[key]
     if t then return t end
     t = {}
     for i = 0, 31 do
         local okM, max = pcall(function() return m:GetMaxResourceAmount(i) end)
-        if okM and max and max > 0 then t[#t + 1] = i end
+        if okM and max and max > 0 and not CUSTOM_TYPES[i] then t[#t + 1] = i end
     end
     typesOf[key] = t
     return t
@@ -836,16 +841,18 @@ local function receiveCharges(msg)
             chargeMiss[key] = nil
             for ts, v in list:gmatch("(%d+):([%d%.%-]+)") do
                 local t, host = tonumber(ts), tonumber(v)
-                local k = key .. "|" .. t
-                local mine, was = m:GetTotalResourcesAmountForType(t), agreed[k]
-                local tol = math.max(1, host * 0.02)
-                if t ~= 0 and was and math.abs(mine - was) > math.abs(host - was) + tol then
-                    agreed[k] = mine
-                    back[#back + 1] = string.format("%s=%d:%.1f", key, t, mine)
-                    log("nivå %s typ %d ändrad här: %.1f -> %.1f (värden %.1f), skickas", key, t, was, mine, host)
-                else
-                    setLevel(m, t, host)
-                    agreed[k] = host
+                if not CUSTOM_TYPES[t] then
+                    local k = key .. "|" .. t
+                    local mine, was = m:GetTotalResourcesAmountForType(t), agreed[k]
+                    local tol = math.max(1, host * 0.02)
+                    if t ~= 0 and was and math.abs(mine - was) > math.abs(host - was) + tol then
+                        agreed[k] = mine
+                        back[#back + 1] = string.format("%s=%d:%.1f", key, t, mine)
+                        log("nivå %s typ %d ändrad här: %.1f -> %.1f (värden %.1f), skickas", key, t, was, mine, host)
+                    else
+                        setLevel(m, t, host)
+                        agreed[k] = host
+                    end
                 end
             end
         end)

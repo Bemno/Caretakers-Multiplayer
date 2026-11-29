@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.20 — 2026-11-29
+
+Fixes for crafting with two players, crafted items turning into scrap, the recycler display and the anchors while moored. Still a beta for 2 players; feedback is very welcome.
+
+- Crafting no longer uses up the other player's backpack: when one player crafted, the materials came out of the friend's backpack, so the second player had nothing left to craft or build with
+- Items made by the other player (backpack battery, parts, materials) are picked up with E instead of turning into scrap
+- The recycler shows the same on both screens instead of jumping between two values
+- Anchors no longer go up and down on their own while the boat is moored, and the second player's anchors only follow a settled state
+
 ## 0.2.19 — 2026-11-29
 
 Fix for cables going through walls and the world for the other player, and more useful bug reports. Still a beta for 2 players; feedback is very welcome.

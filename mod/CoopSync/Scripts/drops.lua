@@ -502,27 +502,30 @@ local DESTROY_FN = "/Script/Voyage.VoyageDestructibleObjectComponent:SpawnDestro
 local PICKUP_RADIUS = 400
 
 -- Once the breaking has begun CollectActor says no (the other player's drop,
--- 2026-11-23). The weapon is moved by hand instead, item state and all, and
+-- 2026-11-23). The item is moved by hand instead, item state and all, and
 -- the emptied actor leaves nothing to recycle.
-local function moveWeaponToPlayer(actor, item, pawn)
+local function moveToPlayer(actor, item, pawn)
+    local name = item:GetFName():ToString()
     local hex, flags = stateOf(actor)
     local src = inventoryOf(actor)
-    if not src then return end
+    if not src then log("skrotning av %s: aktören har inget inventarie", name) return false end
+    local n = countOf(actor, item)
     for _, owner in ipairs({ pawn, localPC() }) do
         for _, e in ipairs(owner:K2_GetComponentsByClass(StaticFindObject(INV_CLASS)) or {}) do
             local inv = e
             pcall(function() inv = e:get() end)
             local before = inv:GetNumItems(item)
-            inv:AddItems({ [item] = 1 }, true, true, 0)
-            if inv:GetNumItems(item) > before then
-                src:RemoveItem(item, 1, -1, true)
+            inv:AddItems({ [item] = n }, true, true, 0)
+            local got = inv:GetNumItems(item) - before
+            if got > 0 then
+                src:RemoveItem(item, got, -1, true)
                 local applied = 0
                 if hex ~= "" then
                     inv.Items:ForEach(function(_, v)
                         if applied > 0 then return end
                         pcall(function()
                             local s = v:get()
-                            if s.AssetName:ToString() ~= item:GetFName():ToString() or s.Data.ItemData:GetArrayNum() > 0 then return end
+                            if s.AssetName:ToString() ~= name or s.Data.ItemData:GetArrayNum() > 0 then return end
                             local i = 0
                             for h in hex:gmatch("%x%x") do i = i + 1 s.Data.ItemData[i] = tonumber(h, 16) end
                             if tonumber(flags) then s.Data.Flags = tonumber(flags) end
@@ -530,25 +533,50 @@ local function moveWeaponToPlayer(actor, item, pawn)
                         end)
                     end)
                 end
-                log("vapen %s flyttat till %s, tillstånd %d byte", item:GetFName():ToString(), inv:GetFName():ToString(), applied)
-                return
+                log("%s x%d flyttat till %s i stället för att skrotas, tillstånd %d byte", name, got, inv:GetFName():ToString(), applied)
+                return true
             end
         end
     end
-    log("vapen %s: fick inte plats", item:GetFName():ToString())
+    log("%s: fick inte plats", name)
+    return false
 end
 
-local function pickUpWeapon(ctx)
+-- Copies the mod fastens to the boat (at a machine's outlet, props.settle) were
+-- broken the same way: the guest's E turned the host's backpack battery, parts and
+-- materials into scrap (player reports 29/11). World loot and rubbish is meant to
+-- be scrapped with E and is left alone.
+local SCRAP_OK = { "DA_ItemLoot_", "DA_Trash_", "DA_Prop_", "_Scraps" }
+
+local function scrapOk(name)
+    for _, p in ipairs(SCRAP_OK) do if name:find(p, 1, true) then return true end end
+    return false
+end
+
+local function fastened(actor)
+    local ok, parent = pcall(function() return actor:GetAttachParentActor() end)
+    return ok and parent and parent:IsValid()
+end
+
+local function pickUpInstead(ctx)
     local actor = ctx:get():GetOwner()
     if not (actor and actor:IsValid() and isDynamic(actor)) then return end
     local item = itemOf(actor)
-    log("skrotas: %s (%s)", actor:GetFName():ToString(), item and item:GetFName():ToString() or "?")
-    if not (item and item:GetFName():ToString():find("DA_Weapon_", 1, true)) then return end
+    local name = item and item:GetFName():ToString() or "?"
+    log("skrotas: %s (%s)", actor:GetFName():ToString(), name)
+    if not item then return end
+    local weapon = name:find("DA_Weapon_", 1, true) ~= nil
+    if not weapon and (scrapOk(name) or not fastened(actor)) then return end
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) or dist(pawn:K2_GetActorLocation(), actor:K2_GetActorLocation()) > PICKUP_RADIUS then return end
-    local ok = pawn:CollectActor(actor)
-    log("vapen %s: E skulle skrota det, plockat upp i stället: %s", item:GetFName():ToString(), tostring(ok))
-    if not ok then moveWeaponToPlayer(actor, item, pawn) end
+    if weapon then
+        local ok = pawn:CollectActor(actor)
+        log("vapen %s: E skulle skrota det, plockat upp i stället: %s", name, tostring(ok))
+        if ok then return end
+    end
+    if not moveToPlayer(actor, item, pawn) and not weapon then
+        log("%s: E skulle skrota det, plockat upp i stället: %s", name, tostring(pawn:CollectActor(actor)))
+    end
 end
 
 local function arm()
@@ -558,7 +586,7 @@ local function arm()
     armed = ok
     log("släppsynk: %s", ok and "ok" or tostring(err))
     local okW, errW = pcall(RegisterHook, DESTROY_FN, function(ctx)
-        local okP, errP = pcall(pickUpWeapon, ctx)
+        local okP, errP = pcall(pickUpInstead, ctx)
         if not okP then log("vapenupplockning: %s", tostring(errP)) end
     end)
     log("vapen på E: %s", okW and "ok" or tostring(errW))
