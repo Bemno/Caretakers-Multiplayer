@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.26 — 2026-12-01
+
+The other player now moves much more smoothly: their legs keep step with the ground, they change gait together with their body, and they no longer jump back now and then. Built lamps and dropped cables are also fixed. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.
+
+- Smoother movement for the other player: the legs follow how they actually move on your screen, so the steps match the ground instead of sliding
+- Running, crouching, swimming and climbing switch at the same moment as the body moves, not ahead of it; swings and the scanner play in step too
+- The other player no longer jumps back when the connection hiccups; they slow down slightly instead
+- Built lamps (and other built modules with an on/off button) now switch on and off for both players
+- A cable end dropped on the ground no longer stays in the other player's hand
+- Known: on/off buttons on machines are not synced yet
+
 ## 0.2.25 — 2026-11-30
 
 Ladders are now shared between the players, plus fixes for the fabricator's small battery and for cables after loading another world. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.

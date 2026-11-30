@@ -85,6 +85,37 @@ end
 
 -- Switches ----------------------------------------------------------------
 
+-- A switch inside a built module (a standing light's button) is a child actor
+-- with its own save id, different in the two games ("brytare … finns inte
+-- här", user 2026-11-30); it is keyed by the module's shared key and the
+-- child component's name instead: c<module key>/<component>.
+local CHILD_CLASS = "/Script/Engine.ChildActorComponent"
+
+local function switchKey(sw)
+    local key = keyOf(sw)
+    if key:sub(1, 1) ~= "i" then return key end
+    local comp = sw.RootComponent:GetAttachParent()
+    if not (comp and comp:IsValid() and comp:IsA(StaticFindObject(CHILD_CLASS))) then return key end
+    local parent = comp:GetOwner()
+    if not (parent and parent:IsValid()) then return key end
+    return "c" .. keyOf(parent) .. "/" .. comp:GetFName():ToString()
+end
+
+local function resolveSwitch(key)
+    if key:sub(1, 1) ~= "c" then return resolve(key) end
+    local pkey, name = key:sub(2):match("^(.*)/([^/]+)$")
+    local parent = pkey and resolve(pkey)
+    if not parent then return nil end
+    for _, e in ipairs(parent:K2_GetComponentsByClass(StaticFindObject(CHILD_CLASS)) or {}) do
+        local c = e
+        pcall(function() c = e:get() end)
+        if c:GetFName():ToString() == name then
+            local a = c.ChildActor
+            if a and a:IsValid() then return a end
+        end
+    end
+end
+
 local switchQueue = {}
 
 -- The hook only queues the path; all work happens on the mod tick. A UObject
@@ -103,7 +134,7 @@ local function processSwitch(path)
     local name = sw:GetFName():ToString()
     if name:find("BP_Throttle_C", 1, true) or name:find("BP_Steering_C", 1, true) then return end
     local on = sw:IsOn()
-    local key = keyOf(sw)
+    local key = switchKey(sw)
     -- IsOn lags the lever, so a quick on-off from the peer looked like local
     -- changes and the two games bounced the switch between them.
     if (quietSwitch[key] or 0) > now() then return end
@@ -136,7 +167,7 @@ end
 
 local function handleSwitch(msg)
     local key, on = msg[3], msg[4] == "1"
-    local sw = resolve(key)
+    local sw = resolveSwitch(key)
     if not sw then log("brytare %s finns inte här", key) return end
     if sw:IsOn() == on then return end
     quietSwitch[key] = now() + 1.5
@@ -244,17 +275,37 @@ end
 -- pulled out by the boat sailing off lies where it fell.
 local HELD_RADIUS = 400
 
+-- In the hand is what the player's grab component holds: an end dropped next
+-- to the player was within the radius and stayed in the puppet's hand at the
+-- other (user 2026-11-30). The radius is the fallback if the grab cannot be read.
+local function grabbing(c)
+    local pawn = localPC().Pawn
+    local g = pawn:GetComponentByClass(StaticFindObject("/Script/Voyage.PhysicsGrabComponent"))
+    if not (g and g:IsValid()) then return nil end
+    if not g:IsGrabbing() then return false end
+    local comp = g.GrabbedComponent:Get()
+    local o = comp and comp:IsValid() and comp:GetOwner()
+    return o and o:IsValid() and o:GetAddress() == c:GetAddress() or false
+end
+
 local function looseEnd(c, a, b)
     if (a == "-") == (b == "-") then return "0", "", "", "" end
     local sphere = a == "-" and c.SphereA or c.SphereB
     local l = sphere:K2_GetComponentLocation()
     local held = "0"
-    pcall(function()
-        local p = localPC().Pawn:K2_GetActorLocation()
-        if (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2 < HELD_RADIUS ^ 2 then held = "1" end
-    end)
+    local okG, g = pcall(grabbing, c)
+    if okG and g ~= nil then
+        held = g and "1" or "0"
+    else
+        pcall(function()
+            local p = localPC().Pawn:K2_GetActorLocation()
+            if (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2 < HELD_RADIUS ^ 2 then held = "1" end
+        end)
+    end
     return held, string.format("%.0f", l.X), string.format("%.0f", l.Y), string.format("%.0f", l.Z)
 end
+
+local heldSent = {}          -- key -> held as last sent for an own cable with a loose end
 
 -- A weapon is an actor only in its owner's game; at the other the end went to
 -- the body socket too and the cable looped into it twice (electric pistol,
@@ -263,6 +314,7 @@ end
 local function weaponSocket(sk) return sk ~= "-" and sk:find("DA_Weapon_", 1, true) ~= nil end
 
 local function sendCable(key, c, a, b)
+    local weapon = weaponSocket(a) or weaponSocket(b)
     if weaponSocket(a) then a = "-" end
     if weaponSocket(b) then b = "-" end
     local back = false
@@ -271,7 +323,9 @@ local function sendCable(key, c, a, b)
     local maxLen, len = lengthOf(c)
     local okL, held, x, y, z = pcall(looseEnd, c, a, b)
     if not okL then held, x, y, z = "1", "", "", "" end
+    if weapon then held = "1" end
     if back then held = "2" end
+    heldSent[key] = held
     local okC, consumed = pcall(function() return c.ItemsConsumed end)
     net.send("cable", key, pathOf(c:GetClass()), a, b, maxLen, len, held, x, y, z, okC and tostring(consumed) or "")
 end
@@ -667,6 +721,14 @@ local function pollCables()
                         if not isCopy then claimBoatForMooring(c, key) end
                     end
                     sendCable(key, c, a, b)
+                elseif not first and not isCopy and heldSent[key] and heldSent[key] ~= "2" and (a == "-") ~= (b == "-")
+                    and (applyingCable[key] or 0) <= now() then
+                    -- Let go or picked up without a plug change.
+                    local okH, held = pcall(looseEnd, c, a, b)
+                    if okH and held ~= heldSent[key] then
+                        log("kabel %s: lösa änden %s", key, held == "1" and "upplockad" or "släppt")
+                        sendCable(key, c, a, b)
+                    end
                 end
             end
         end
@@ -1042,7 +1104,21 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len)
         if consumed then pcall(function() cable.ItemsConsumed = consumed end) end
     end
     local hereA, hereB = plugsOf(cable)
-    if hereA == sockA and hereB == sockB then return end
+    if hereA == sockA and hereB == sockB then
+        -- Same plugs, the loose end let go or picked up: it stopped or starts
+        -- following the puppet's hand.
+        local loose = looseInfo[key]
+        if loose and copies[tostring(localId)] and (sockA == "-") ~= (sockB == "-") then
+            local side = sockA == "-" and "SphereA" or "SphereB"
+            if loose.held then
+                follow[key] = follow[key] or { path = pathOf(cable), side = side, back = loose.back }
+            elseif follow[key] or loose.pos then
+                follow[key] = nil
+                if loose.pos then pcall(function() cable[side]:K2_SetWorldLocation(loose.pos, false, {}, true) end) end
+            end
+        end
+        return
+    end
     -- Unplugging through the game (ReleaseSocketCable) reels the cable into
     -- this player's inventory, so it is never used here.
     if (hereA ~= "-" and hereA ~= sockA) or (hereB ~= "-" and hereB ~= sockB) then
@@ -1505,7 +1581,7 @@ local function sendSnapshot()
     for _, sw in ipairs((okF and found) or {}) do
         local okS, key, on = pcall(function()
             if not sw:IsValid() or sw:GetFullName():find("Default__", 1, true) then return nil end
-            return keyOf(sw), sw:IsOn()
+            return switchKey(sw), sw:IsOn()
         end)
         if okS and key then
             net.send("switch", key, on and 1 or 0)

@@ -230,6 +230,12 @@ local jitterPeak = 0
 local MAX_EXTRAPOLATE = 0.2
 local posBuf, posOffset, lastPosSent, posReady = {}, nil, -100, false
 local posRelaxedAt
+-- How far behind the receiver's clock the puppet is shown (offset + delay),
+-- eased toward its target: set at once, a grown delay put the puppet back
+-- in one jump. Up at most 10 % of real time (it slows down), down 5 %.
+local playLag, playLagAt
+local LAG_UP, LAG_DOWN = 0.10, 0.05
+local puppetDelay = PUPPET_DELAY
 
 -- Gaps over 0.1 s, for the log: in the arrival times (transport) and in the
 -- sender's stamps (the sender itself was late).
@@ -252,7 +258,7 @@ end
 
 local function addPosSample(t)
     -- The other game loaded a world and its clock started over.
-    if #posBuf > 0 and t.st < posBuf[#posBuf].st - 1 then posBuf, posOffset, jitterPeak = {}, nil, 0 posGap.lastRecv = nil end
+    if #posBuf > 0 and t.st < posBuf[#posBuf].st - 1 then posBuf, posOffset, jitterPeak, playLag = {}, nil, 0, nil posGap.lastRecv = nil end
     notePosGap(t.st)
     local off = realTime() - t.st
     -- The smallest offset is the one with the least delay; a much larger one
@@ -277,13 +283,24 @@ local function puppetSample()
     posOffset = boat.relaxOffset(posOffset, posBuf, t - (posRelaxedAt or t))
     posRelaxedAt = t
     local delay = math.min(PUPPET_DELAY_MAX, math.max(PUPPET_DELAY, jitterPeak + 0.06))
-    local renderT = t - posOffset - delay
+    local want = posOffset + delay
+    local dt = playLagAt and math.max(0, t - playLagAt) or 0
+    playLagAt = t
+    if not playLag or math.abs(want - playLag) > 1 then
+        playLag = want
+    elseif want > playLag then
+        playLag = playLag + math.min(want - playLag, LAG_UP * dt)
+    else
+        playLag = playLag - math.min(playLag - want, LAG_DOWN * dt)
+    end
+    puppetDelay = playLag - posOffset
+    local renderT = t - playLag
     for i = n - 1, 1, -1 do
         local a, b = posBuf[i], posBuf[i + 1]
         if a.st <= renderT and renderT <= b.st then
             local k = (renderT - a.st) / math.max(b.st - a.st, 0.001)
             return { x = a.x + (b.x - a.x) * k, y = a.y + (b.y - a.y) * k, z = a.z + (b.z - a.z) * k,
-                yaw = a.yaw + wrapYaw(b.yaw - a.yaw) * k, boat = b.boat }
+                yaw = a.yaw + wrapYaw(b.yaw - a.yaw) * k, boat = b.boat, a = a.a }
         end
     end
     local last = posBuf[n]
@@ -291,13 +308,14 @@ local function puppetSample()
         local prev = posBuf[n - 1]
         local k = math.min(renderT - last.st, MAX_EXTRAPOLATE) / math.max(last.st - prev.st, 0.001)
         return { x = last.x + (last.x - prev.x) * k, y = last.y + (last.y - prev.y) * k, z = last.z + (last.z - prev.z) * k,
-            yaw = last.yaw, boat = last.boat }
+            yaw = last.yaw, boat = last.boat, a = last.a }
     end
     return renderT < posBuf[1].st and posBuf[1] or last
 end
 
-local function animatePuppet()
-    if anim.apply(puppet.SkeletalMeshComponent) then return end
+local puppetVel                 -- the puppet's own movement, in its own frame (cm/s)
+local function animatePuppet(dt)
+    if anim.apply(puppet.SkeletalMeshComponent, puppetVel, puppetDelay, dt) then return end
     local want = stateFor(speed)
     local skc = puppet.SkeletalMeshComponent
     if want ~= animState then
@@ -468,10 +486,40 @@ end
 -- false); a pose equal to the last one placed is not placed again.
 local puppetOn, puppetPlaced = false, nil
 
+-- The legs follow the puppet's shown movement (sample to sample, in the frame
+-- it is placed in), smoothed over VEL_TAU; a jump (respawn, new world) is not
+-- movement.
+local VEL_TAU, VEL_MAX = 0.08, 3000
+local velPrev, velWorld = nil, { x = 0, y = 0, z = 0 }
+
+local function trackPuppetVel(s)
+    local t = realTime()
+    local p = velPrev
+    if p and p.boat == (s.boat or false) then
+        local dt = t - p.t
+        if dt < 0.002 then return end
+        local vx, vy, vz = (s.x - p.x) / dt, (s.y - p.y) / dt, (s.z - p.z) / dt
+        if vx * vx + vy * vy > VEL_MAX * VEL_MAX then
+            velWorld = { x = 0, y = 0, z = 0 }
+        else
+            local k = 1 - math.exp(-dt / VEL_TAU)
+            velWorld = { x = velWorld.x + (vx - velWorld.x) * k, y = velWorld.y + (vy - velWorld.y) * k, z = velWorld.z + (vz - velWorld.z) * k }
+        end
+    else
+        velWorld = { x = 0, y = 0, z = 0 }
+    end
+    velPrev = { x = s.x, y = s.y, z = s.z, t = t, boat = s.boat or false }
+    local r = math.rad(s.yaw)
+    local c, sn = math.cos(r), math.sin(r)
+    puppetVel = { fwd = velWorld.x * c + velWorld.y * sn, right = -velWorld.x * sn + velWorld.y * c, up = velWorld.z }
+end
+
 local function placePuppet()
     if not (puppet and puppet:IsValid()) or (Coop and Coop.freezePuppet) then return end
     local s = puppetSample()
     if not s or (s.boat or false) ~= puppetOn then return end
+    trackPuppetVel(s)
+    if s.a then anim.stamped(s.a) end
     -- A player standing on a bobbing boat sends positions that wobble by
     -- hundredths of a centimetre; placing (about 85 µs) is skipped for those.
     local q = puppetPlaced
@@ -490,6 +538,16 @@ local function placePuppet()
         rot = kml:ComposeRotators(rot, b:K2_GetActorRotation())
     end
     boat.moveActor(puppet, loc, rot)
+end
+
+local lastAnimAt = -100
+local function animateFrame()
+    if not (puppet and puppet:IsValid()) or (Coop and Coop.freezePuppet) then return end
+    local t = realTime()
+    local dt = math.min(0.25, t - lastAnimAt)
+    lastAnimAt = t
+    local okA, errA = pcall(animatePuppet, dt)
+    if not okA then log("anim-fel: %s", tostring(errA)) end
 end
 
 local function updatePuppet()
@@ -522,8 +580,7 @@ local function updatePuppet()
     local on = deck and target.boat or false
     if on ~= puppetOn then puppetOn, puppetPlaced = on, nil end
     placePuppet()
-    local okA, errA = pcall(animatePuppet)
-    if not okA then log("anim-fel: %s", tostring(errA)) end
+    if realTime() - lastAnimAt > 0.2 then animateFrame() end
 end
 
 local lastPosSeq, lastPosLog = 0, 0
@@ -721,15 +778,27 @@ local function sendOwnPosition()
     local okD, d = pcall(onDeckNow, pawn, l, r)
     lastPosSent = realTime()
     local st = string.format("%.3f", lastPosSent)
-    if okD and d then
-        net.send("pos", st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), d.key, f1(d.x), f1(d.y), f1(d.z), f1(d.yaw))
-    else
-        if not okD then log("däck-fel: %s", tostring(d)) end
-        net.send("pos", st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw))
-    end
     -- At the wheel the sent body is the boat, which has no mesh: the error
     -- was logged every frame (2026-11-18).
     local isChar = pawnIsChar or not bodyIsPawn or driver
+    -- The gait goes with the position (fields 13-17), stamped like it.
+    local okF, a1, a2, a3, a4, a5 = false
+    if isChar then okF, a1, a2, a3, a4, a5 = pcall(anim.fields, pawn) end
+    if not (okF and a1) then okF = false end
+    if okD and d then
+        if okF then
+            net.send("pos", st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), d.key, f1(d.x), f1(d.y), f1(d.z), f1(d.yaw), a1, a2, a3, a4, a5)
+        else
+            net.send("pos", st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), d.key, f1(d.x), f1(d.y), f1(d.z), f1(d.yaw))
+        end
+    else
+        if not okD then log("däck-fel: %s", tostring(d)) end
+        if okF then
+            net.send("pos", st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), "", "", "", "", "", a1, a2, a3, a4, a5)
+        else
+            net.send("pos", st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw))
+        end
+    end
     if isChar then
         local okN, errN = pcall(anim.send, pawn, lastPosSent)
         if not okN then log("anim-sändfel: %s", tostring(errN)) end
@@ -808,6 +877,10 @@ local function handle(msg)
             end
             if st and t.x and t.y and t.z and t.yaw then
                 t.st = st
+                if msg[16] and msg[16] ~= "" then
+                    t.a = { fwd = tonumber(msg[13]) or 0, right = tonumber(msg[14]) or 0, up = tonumber(msg[15]) or 0,
+                        flags = msg[16], ladder = tonumber(msg[17]) or 0 }
+                end
                 target = t
                 addPosSample(t)
                 trackSpeed(target)
@@ -1047,6 +1120,7 @@ local function setRole(r)
     if not npcFrameAdded then npcFrameAdded = true boat.addFrame(function() timed("nät", pumpNet, true) end) boat.addFrame(function()
         if posReady and realTime() - lastPosSent >= POS_INTERVAL then timed("pos", sendOwnPosition) end
         placePuppet()
+        animateFrame()
     end) boat.addFrame(npc.frame) boat.addFrame(props.frame) boat.addFrame(vehicles.frame) end
     weather.init(net, log, localPC, realTime, props, console, r == "host")
     ocean.init(net, log, localPC, realTime, props, r == "host")
