@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.23 — 2026-11-30
+
+Fixes for anchors on a boat the other player is driving. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.
+
+- Anchors no longer fall through the world when the player who is not driving drops or lifts them; they now stay under their spool
+- The player who is not driving no longer lifts an anchor module many times a second while it winches up (new in 0.2.22)
+
 ## 0.2.22 — 2026-11-30
 
 Fixes for items made by the other player turning into scrap, mooring lines, anchors and charging cables. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.

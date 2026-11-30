@@ -186,7 +186,9 @@ local function holdAnchors(key, actor)
     for _, part in ipairs(list) do
         local a, r = StaticFindObject(part.anchor), StaticFindObject(part.root)
         if a and a:IsValid() and r and r:IsValid() then
-            if not part.held then
+            -- The game's DropAnchors/LiftAnchors gives the anchor physics again; left on,
+            -- a held anchor fell through the world on its cable (bench 2026-11-30).
+            if not part.held or a:IsSimulatingPhysics(FName("None")) then
                 pcall(function() a:SetSimulatePhysics(false) end)
                 part.held = true
             end
@@ -464,7 +466,8 @@ end
 local lastFollowLog = 0
 local ANCHOR_STEADY = 1
 local anchorHeld = {}       -- key -> { state, since }: remote[key] is a new table per message
-local moduleHeld = {}       -- key -> module name -> { state, since }
+local moduleHeld = {}       -- key -> module name -> { state, since, cmdAt }
+local MODULE_ANCHOR_RETRY = 15
 
 -- The sender's module anchors, each once it has kept its state ANCHOR_STEADY.
 local function followModuleAnchors(key, actor, list)
@@ -480,7 +483,11 @@ local function followModuleAnchors(key, actor, list)
         local h = held[name]
         if not h or h.state ~= want then h = { state = want, since = now() } held[name] = h end
         local part = byName[name]
-        if part and now() - h.since >= ANCHOR_STEADY and anchorDown(part) ~= want then
+        -- Winding up takes about 12 s and the anchor reads as down meanwhile: called
+        -- on every frame it lifted 606 times in 12 s (player report 30/11).
+        if part and now() - h.since >= ANCHOR_STEADY and anchorDown(part) ~= want
+            and (not h.cmdAt or now() - h.cmdAt >= MODULE_ANCHOR_RETRY) then
+            h.cmdAt = now()
             local comp = StaticFindObject(part.module).VoyageAnchor
             if want then comp:DropAnchor() else comp:LiftAnchor() end
             log("båt %s: ankare %s %s som hos den andra", key, name:match("Anchor[%w_]*") or name, want and "ner" or "upp")
@@ -779,8 +786,6 @@ local function follow(key, actor, s)
         else
             M.moveActor(actor, loc, rot)
         end
-        local okA, errA = pcall(holdAnchors, key, actor)
-        if not okA and not s.anchorErr then s.anchorErr = true log("båt %s: ankarhållning: %s", key, tostring(errA)) end
         lastPlaced[key] = p
         placedCount.placed = placedCount.placed + 1
         local q = placedCount.prev
@@ -793,6 +798,10 @@ local function follow(key, actor, s)
     else
         placedCount.skipped = placedCount.skipped + 1
     end
+    -- Also when the placement is skipped: a still boat at the quay skips every
+    -- frame, and an anchor dropped there was never held (bench 2026-11-30).
+    local okA, errA = pcall(holdAnchors, key, actor)
+    if not okA and not s.anchorErr then s.anchorErr = true log("båt %s: ankarhållning: %s", key, tostring(errA)) end
     if os.time() - lastFollowLog >= 10 then
         lastFollowLog = os.time()
         log("båt %s: följer, %d lägen, klockskillnad %.3f, deras gas %s roder %s, placerad %d hoppad %d, största steg %.2f cm %.3f grader", key, #buf, clockOffset[key],
