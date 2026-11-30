@@ -23,6 +23,8 @@ VAULT = ".vakt"
 TRASH = ".borttagna"
 BACKUPS = ".kopior"
 STORE = "CoopWorlds"
+# The mod's periodic saves: Auto-<world>-<yyyymmdd>-<hhmmss> (lobby.lua).
+AUTO = re.compile(r"Auto-.+-\d{8}-\d{6}$")
 
 
 def _move_all(src, dst, skip=()):
@@ -131,6 +133,20 @@ class Saves:
         trash = os.path.join(self.store, TRASH)
         os.makedirs(trash, exist_ok=True)
         shutil.move(src, os.path.join(trash, f"{name}_{time.strftime('%Y%m%d_%H%M%S')}.sav"))
+
+    def prune_autosaves(self, keep):
+        """Keeps the newest `keep` autosaves of all worlds together (user 2026-11-30);
+        older ones go, with the game's backups of them. Returns the names removed."""
+        autos = [(n, t) for n, t in self.worlds() if AUTO.match(n)]
+        gone = [n for n, _ in autos[keep:]]
+        for name in gone:
+            os.remove(os.path.join(self.cur(), name + ".sav"))
+            for d in (os.path.join(self.backup_root, "Coop"), os.path.join(self.store, BACKUPS)):
+                if os.path.isdir(d):
+                    for f in os.listdir(d):
+                        if f.startswith(name + "_"):
+                            os.remove(os.path.join(d, f))
+        return gone
 
     # --- guard -----------------------------------------------------------
 

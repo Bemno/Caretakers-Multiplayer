@@ -219,3 +219,22 @@ def test_guard_on_full_disk_leaves_no_half_vault(tmp_path, monkeypatch):
         pass
     assert not os.path.exists(s.vault)
     assert not s.in_session
+
+
+def test_prune_keeps_newest_autosaves_of_all_worlds(tmp_path):
+    s = _tree(tmp_path)
+    store = tmp_path / saves.STORE
+    kopior = store / saves.BACKUPS
+    kopior.mkdir()
+    names = [f"Auto-Slot{i % 2 + 1}-20261130-1800{i:02d}" for i in range(7)]
+    for i, n in enumerate(names):
+        p = store / f"{n}.sav"
+        p.write_bytes(b"x")
+        os.utime(p, (1000 + i, 1000 + i))
+        (kopior / f"{n}_2026-11-30_18_00_00.sav").write_bytes(b"b")
+    (kopior / "Slot1_2026-11-30_18_00_00.sav").write_bytes(b"b")
+    gone = s.prune_autosaves(5)
+    assert sorted(gone) == sorted(names[:2])
+    left = [n for n, _ in s.worlds()]
+    assert "a" in left and all(n in left for n in names[2:])
+    assert sorted(os.listdir(kopior)) == sorted([f"{n}_2026-11-30_18_00_00.sav" for n in names[2:]] + ["Slot1_2026-11-30_18_00_00.sav"])

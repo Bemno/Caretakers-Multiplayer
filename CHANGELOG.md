@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.24 — 2026-11-30
+
+New save slots and autosaves, plus fixes for lost saves, growing lag for player 2 and a battery that never ran out. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.
+
+- Esc > Save… now shows ten slots; a slot is only overwritten when you save into it yourself
+- The mod's save every 10 minutes and the save when player 2 joins go to autosaves; the 5 newest are kept, whatever the world, under Load world… > Autosaves… and in the Host menu
+- Every save is checked until the file is written and asked for again if it was not; the button shows Saving…, Saved or Save failed
+- Loading a world right after start no longer says it does not exist when coopnet started late
+- Player 2 no longer drifts more and more out of step at low frame rates (the mod now uses wall-clock time)
+- A battery that player 2 charges from with a cable now drains for both players
+
 ## 0.2.23 — 2026-11-30
 
 Fixes for anchors on a boat the other player is driving. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.

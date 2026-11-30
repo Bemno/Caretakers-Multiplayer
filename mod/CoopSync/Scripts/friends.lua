@@ -160,7 +160,7 @@ function M.setActive(on)
 end
 
 local function myState()
-    local role, world = lobby.role(), lobby.world()
+    local role, world = lobby.role(), lobby.home()
     if role == "host" and world then return lobby.hostMode == "lan" and "lan" or "host", world end
     if role == "guest" then return "guest", "" end
     return "menu", ""

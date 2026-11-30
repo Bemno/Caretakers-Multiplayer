@@ -838,6 +838,19 @@ end
 local MISS_SECONDS = 30
 local chargeMiss = {}  -- key -> time it was not found
 
+-- A module with a cable to this player's own body. The guest charging itself
+-- from a battery drained only its copy; the host's cable goes to the puppet's
+-- battery, which is closed to the game's flow, so the host's battery stayed
+-- full and topped the guest's up again every 2 s (user 2026-11-30). For such
+-- a module electricity goes back to the host like the other types.
+local function feedsMe(key)
+    local mark = "|" .. key .. "#"
+    for _, st in pairs(cableStates or {}) do
+        if st:find("@jag#", 1, true) and ("|" .. st):find(mark, 1, true) then return true end
+    end
+    return false
+end
+
 local function receiveCharges(msg)
     local cls = StaticFindObject(MODULE_CLASS)
     local back = {}
@@ -854,7 +867,7 @@ local function receiveCharges(msg)
                     local k = key .. "|" .. t
                     local mine, was = m:GetTotalResourcesAmountForType(t), agreed[k]
                     local tol = math.max(1, host * 0.02)
-                    if t ~= 0 and was and math.abs(mine - was) > math.abs(host - was) + tol then
+                    if (t ~= 0 or feedsMe(key)) and was and math.abs(mine - was) > math.abs(host - was) + tol then
                         agreed[k] = mine
                         back[#back + 1] = string.format("%s=%d:%.1f", key, t, mine)
                         log("nivå %s typ %d ändrad här: %.1f -> %.1f (värden %.1f), skickas", key, t, was, mine, host)

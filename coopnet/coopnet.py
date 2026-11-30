@@ -291,6 +291,11 @@ class Bridge:
                 return [f"save|0|deleted|{args[1]}"]
             except (OSError, ValueError) as e:
                 return [f"save|0|error|{e}"]
+        if cmd == "prune":
+            try:
+                return [f"save|0|pruned|{n}" for n in self.saves.prune_autosaves(int(args[1]))]
+            except (OSError, ValueError) as e:
+                return [f"save|0|error|{e}"]
         if cmd == "rename":
             try:
                 self.saves.rename(args[1], args[2])

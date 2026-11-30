@@ -253,7 +253,7 @@ local function entries()
         local byName, others = {}, 0
         for _, w in ipairs(lobby.worlds) do
             byName[w.name:lower()] = w
-            if not slotOf(w.name) then others = others + 1 end
+            if not slotOf(w.name) and not lobby.isAuto(w.name) then others = others + 1 end
         end
         for i = 1, SLOTS do
             local name = "Slot" .. i
@@ -264,9 +264,17 @@ local function entries()
                 add(T("slot", i, T("new_world")), function() selected = name page = "newslot" end)
             end
         end
+        -- The newest autosaves of all worlds (user 2026-11-30).
+        if #lobby.autosaves() > 0 then add(T("autosaves"), go("autos")) end
         if others > 0 then add(T("other_worlds"), go("archive")) end
         add(inviteLabel(), copyInvite())
         add(T("back"), go("mp"))
+    elseif page == "autos" then
+        for _, w in ipairs(lobby.autosaves()) do
+            local name = w.name
+            add(lobby.displayName(name), function() selected, worldBack = name, "autos" page = "world" end)
+        end
+        add(T("back"), go("host"))
     elseif page == "newslot" then
         local name = selected
         add(T("host_online"), function() if lobby.newWorld(name, "online") then page = "host" end end)
@@ -332,7 +340,7 @@ local function entries()
     elseif page == "archive" then
         local shown = 0
         for _, w in ipairs(lobby.worlds) do
-            if not slotOf(w.name) and shown < MAX_LIST * 2 then
+            if not slotOf(w.name) and not lobby.isAuto(w.name) and shown < MAX_LIST * 2 then
                 shown = shown + 1
                 add(w.name .. "  (" .. stamp(w.time) .. ")", function() selected, worldBack = w.name, "archive" page = "world" end)
             end
@@ -342,20 +350,21 @@ local function entries()
         add(T("back"), go("host"))
     elseif page == "world" then
         local name = selected
-        add(T("play_online", name), function() lobby.host(name, "online") end)
-        add(T("play_lan", name), function() lobby.host(name, "lan") end)
+        local shown = lobby.displayName(name)
+        add(T("play_online", shown), function() lobby.host(name, "online") end)
+        add(T("play_lan", shown), function() lobby.host(name, "lan") end)
         if not slotOf(name) then
             local free = firstFreeSlot()
             if free then
                 add(T("to_slot", free), function() if lobby.renameWorld(name, "Slot" .. free) then page = "host" end end)
             end
-            add(T("rename"), function() draft = name page = "rename" end)
+            if not lobby.isAuto(name) then add(T("rename"), function() draft = name page = "rename" end) end
         end
-        add(T("delete", name), go("confirm"))
+        add(T("delete", shown), go("confirm"))
         add(T("back"), go(worldBack or "archive"))
     elseif page == "confirm" then
         local name = selected
-        add(T("confirm_delete", name), function() lobby.deleteWorld(name) page = worldBack or "archive" end)
+        add(T("confirm_delete", lobby.displayName(name)), function() lobby.deleteWorld(name) page = worldBack or "archive" end)
         add(T("cancel"), go("world"))
     elseif page == "import" then
         for _, s in ipairs(lobby.spSlots) do

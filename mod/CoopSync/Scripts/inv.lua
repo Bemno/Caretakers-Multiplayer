@@ -25,7 +25,7 @@ end
 -- The host's own player, kept by the mod: after a death the game saves the
 -- world without the player (inventories, vault, battery, health all reset).
 local function hostFilePath()
-    local world = lobby.world()
+    local world = lobby.home()
     return world and ("ue4ss/Mods/CoopSync/io/" .. ioName .. "/spelare_" .. world .. ".txt")
 end
 

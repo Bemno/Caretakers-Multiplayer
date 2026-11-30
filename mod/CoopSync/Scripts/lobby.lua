@@ -12,6 +12,14 @@ M.VERSION = "0.4"
 -- during the session (never written to the ini) and the guard putting singleplayer
 -- files back if the game autosaves anyway.
 local SAVE_EVERY = 600
+-- The ten slots are written only by the player's own Save (user 2026-11-30); the
+-- periodic saves and the save before sending the world to a guest go to
+-- autosaves, Auto-<world>-<time>, of which the newest AUTOSAVES of all worlds are kept.
+local AUTOSAVES = 5
+-- RequestSaveGame answered true for a save from the Esc menu that was never
+-- written (user 2026-11-30, the player left the world 4 s later): every save is
+-- watched until the game says it is done, asked once more if not, and reported.
+local SAVE_CHECK_AFTER, SAVE_TRIES = 6, 2
 local SESSION_AUTOSAVE = 15
 local HELLO_EVERY = 3
 local MAP = "VoyageWorld2"
@@ -21,6 +29,9 @@ local net, log, levelName, setRole
 local UEHelpers = require("UEHelpers")
 
 local role, world
+local home                       -- the world the autosaves belong to (the slot it came from)
+local firstSave = false          -- a new world: its first save fills its own slot
+local saveWatch                  -- the save asked for last, until the game has written it
 local inWorldSince, lastSave = nil, 0
 local hostSaved = false          -- guest: the host saved (hsaved), save too
 local guestWaiting, sendState = false, nil   -- host: nil | "saving" | "sending"
@@ -118,6 +129,43 @@ end
 -- When the mod last asked for a save (pausemenu hides the save notice then).
 function M.lastSaveAt() return lastSave end
 
+local function originOf(name)
+    return name and (name:match("^Auto%-(.+)%-%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d$") or name)
+end
+function M.isAuto(name) return name ~= nil and originOf(name) ~= name end
+
+-- "Slot3" as the menus write slots, an autosave as its world and time.
+function M.displayName(name)
+    if not M.isAuto(name) then
+        local n = tonumber((name or ""):match("^[Ss]lot(%d+)$"))
+        return n and T("slot_name", n) or tostring(name)
+    end
+    local d, t = name:match("(%d%d%d%d%d%d%d%d)%-(%d%d%d%d%d%d)$")
+    local when = string.format("%s-%s-%s %s:%s", d:sub(1, 4), d:sub(5, 6), d:sub(7, 8), t:sub(1, 2), t:sub(3, 4))
+    return T("autosave_entry", M.displayName(originOf(name)), when)
+end
+
+-- Newest first, from coopnet's list.
+function M.autosaves()
+    local out = {}
+    for _, w in ipairs(M.worlds) do if M.isAuto(w.name) then out[#out + 1] = w end end
+    table.sort(out, function(a, b) return (a.time or 0) > (b.time or 0) end)
+    return out
+end
+
+-- The bench's own world keeps saving into itself.
+local function nextSaveName()
+    if firstSave or world == "testbank" then
+        firstSave = false
+        return world
+    end
+    return "Auto-" .. home .. "-" .. os.date("%Y%m%d-%H%M%S")
+end
+
+local function setWorld(name)
+    world, home = name, originOf(name)
+end
+
 local function readModList()
     local f = io.open("ue4ss/Mods/mods.txt", "r")
     if not f then return "" end
@@ -165,15 +213,20 @@ end
 -- coopnet moves the worlds into SaveGames\Coop when the guard goes on (they live
 -- outside SaveGames between sessions, out of singleplayer's reach); a world is
 -- loaded once that is done, or after GUARD_WAIT if coopnet does not answer.
-local GUARD_WAIT = 10
-local guardReady, guardAskedAt = false, nil
+-- coopnet empties out.log when it starts, so a question sent before that is lost:
+-- on the bench coopnet came up 22 s after the mod and the world was loaded
+-- without the guard and not found (2026-11-30). The question is repeated.
+local GUARD_WAIT, GUARD_ASK_AGAIN = 30, 3
+local guardReady, guardAskedAt, guardLastAsk = false, nil, 0
 local function askGuard()
-    guardReady, guardAskedAt = false, os.time()
+    guardReady, guardAskedAt, guardLastAsk = false, os.time(), os.time()
     net.send("save", "guard", "on")
 end
 
 local function becomeRole(r, w)
-    role, world = r, w
+    role = r
+    setWorld(w)
+    firstSave, saveWatch = false, nil
     setRole(r)
     askGuard()
 end
@@ -235,6 +288,7 @@ function M.deleteWorld(name) net.send("save", "delete", name) end
 
 function M.role() return role end
 function M.world() return world end
+function M.home() return home end
 -- The guest keeps its own inventory per host and world.
 function M.guestKey()
     if role ~= "guest" or not hostWorld then return nil end
@@ -353,18 +407,63 @@ function M.newWorld(name, mode)
     if res then creatingUntil = os.time() + CREATE_SECONDS end
     -- The first periodic save writes Coop/<name>.sav.
     lastSave = -SAVE_EVERY
+    firstSave = true
     return true
 end
 
--- Saves the multiplayer world now (the host's Save in the Esc menu).
-function M.saveNow()
+local function requestSave(sub, name, why)
+    local slot = "Coop/" .. name
+    local okT, since = pcall(function() return sub:GetTimeSinceLastSave() end)
+    local ok, res = pcall(function() return sub:RequestSaveGame(slot) end)
+    log("sparar %s%s: %s", slot, why, tostring(res))
+    if ok and res then
+        saveWatch = { slot = slot, name = name, at = os.clock(), tries = 1, menu = why == " (meny)", since = okT and since or 1e9 }
+    end
+    return ok and res
+end
+
+-- The host's Save in the Esc menu: into one of the ten slots, which from then
+-- on is the world being played.
+function M.saveNow(name)
     if role ~= "host" or not world or pendingLoad then return false end
     local sub = subsystem()
     if not sub then return false end
     lastSave = os.time()
-    local ok, res = pcall(function() return sub:RequestSaveGame("Coop/" .. world) end)
-    log("sparar Coop/%s (meny): %s", world, ok and tostring(res) or tostring(res))
-    return ok and res
+    if not requestSave(sub, name, " (meny)") then
+        M.saveResult = "failed"
+        return false
+    end
+    M.saveResult = "saving"
+    setWorld(name)
+    return true
+end
+
+-- Done when the game has no save pending and has saved since the request;
+-- otherwise asked again, and in the end reported as failed.
+local function checkSave(sub)
+    local w = saveWatch
+    if not w then return end
+    local okP, pending = pcall(function() return sub:HasPendingSaveGame() end)
+    local okT, since = pcall(function() return sub:GetTimeSinceLastSave() end)
+    local waited = os.clock() - w.at
+    if okP and not pending and okT and since < waited + 0.5 and since < w.since then
+        saveWatch = nil
+        log("sparat %s efter %.1f s", w.slot, waited - since)
+        if w.menu then M.saveResult = "saved" end
+        if M.isAuto(w.name) then net.send("save", "prune", AUTOSAVES) end
+        M.refresh()
+        return
+    end
+    if waited < SAVE_CHECK_AFTER then return end
+    if w.tries < SAVE_TRIES then
+        local ok, res = pcall(function() return sub:RequestSaveGame(w.slot) end)
+        log("sparningen av %s kom inte (väntar %s), ber igen: %s", w.slot, tostring(pending), tostring(res))
+        w.at, w.tries, w.since = os.clock(), w.tries + 1, okT and since or w.since
+        return
+    end
+    saveWatch = nil
+    log("sparningen av %s skrevs aldrig", w.slot)
+    if w.menu then M.saveResult = "failed" end
 end
 
 function M.import(index)
@@ -439,15 +538,17 @@ function M.join(peer)
     end
     -- On the test bench a friend's id is udp:<port>; the link is fixed there.
     if tostring(peer):match("^udp") then peer = "udp" end
-    role, world = "guest", CLIENT
+    role = "guest"
+    setWorld(CLIENT)
     setRole("guest")
     joining, lastHello, joinPeer = true, 0, peer
     status("joining")
 end
 
+local sendName                   -- the save made for the guest
 local function hostSend()
-    local path = coopDir() .. world .. ".sav"
-    net.send("worldname", world)
+    local path = coopDir() .. sendName .. ".sav"
+    net.send("worldname", home)
     net.send("sendfile", path, CLIENT .. ".sav")
     sendState = "sending"
     log("skickar världen %s till gästen", path)
@@ -484,7 +585,8 @@ local function leave()
     if role == "host" then net.send("hostbye") end
     net.send("save", "guard", "off")
     net.send("steam", "leave")
-    role, world, hostWorld, joinPeer, M.peerName, M.hostMode = nil, nil, nil, nil, nil, nil
+    role, world, home, hostWorld, joinPeer, M.peerName, M.hostMode = nil, nil, nil, nil, nil, nil, nil
+    firstSave, saveWatch, M.saveResult = false, nil, nil
     guestWaiting, sendState, wasInMp, onTitleSince, sentName = false, nil, false, nil, nil
     followHost = false
     if M.onLeave then M.onLeave() end
@@ -567,6 +669,10 @@ function M.tick()
     end
     local guardWait = pendingLoad and pendingLoad ~= "Coop/" .. CLIENT and not guardReady
         and guardAskedAt and os.time() - guardAskedAt < GUARD_WAIT
+    if guardWait and os.time() - guardLastAsk >= GUARD_ASK_AGAIN then
+        guardLastAsk = os.time()
+        net.send("save", "guard", "on")
+    end
     if pendingNew and level == "Empty" then
         local name = pendingNew
         pendingNew = nil
@@ -576,7 +682,7 @@ function M.tick()
         if not guardReady and pendingLoad ~= "Coop/" .. CLIENT then log("vakten svarade inte, laddar ändå") end
         local slot = pendingLoad
         pendingLoad = nil
-        if role == "host" then world = slot:match("^Coop/(.+)$") or world end
+        if role == "host" then setWorld(slot:match("^Coop/(.+)$") or world) end
         loadSlot(slot)
     end
     if level == MAP then
@@ -599,14 +705,15 @@ function M.tick()
     if pendingLoad then return end
     local sub = subsystem()
     if not sub then return end
-    local slot = "Coop/" .. world
     holdAutosave(true)
+    checkSave(sub)
 
     if role == "host" and guestWaiting and not sendState then
         guestWaiting = false
         sendState, saveRequestedAt = "saving", os.time()
         lastSave = os.time()
-        log("sparar inför överföring: %s", tostring(sub:RequestSaveGame(slot)))
+        sendName = nextSaveName()
+        requestSave(sub, sendName, " inför överföring")
     elseif sendState == "saving" and os.time() - saveRequestedAt >= 1 and not sub:HasPendingSaveGame() then
         hostSend()
     end
@@ -627,9 +734,13 @@ function M.tick()
     end
     if due and os.time() - inWorldSince > 60 then
         lastSave, hostSaved = os.time(), false
-        local ok, res = pcall(function() return sub:RequestSaveGame(slot) end)
-        log("sparar %s: %s", slot, ok and tostring(res) or tostring(res))
-        if role == "host" then net.send("hsaved") end
+        if role == "host" then
+            requestSave(sub, nextSaveName(), "")
+            net.send("hsaved")
+        else
+            local ok, res = pcall(function() return sub:RequestSaveGame("Coop/" .. CLIENT) end)
+            log("sparar Coop/%s: %s", CLIENT, ok and tostring(res) or tostring(res))
+        end
     end
 end
 
@@ -705,6 +816,7 @@ function M.handle(msg)
         elseif what == "renamed" then
             status("renamed", msg[5])
             M.refresh()
+        elseif what == "pruned" then log("autosparning %s borttagen (de %d senaste behålls)", tostring(msg[4]), AUTOSAVES)
         elseif what == "deleted" then
             status("deleted", msg[4])
             M.refresh()

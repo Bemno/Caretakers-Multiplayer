@@ -152,8 +152,12 @@ local function levelName()
     return UEHelpers.GetGameplayStatics():GetCurrentLevelName(localPC(), true):ToString()
 end
 
+-- The wall clock (os.clock is wall time on Windows). The game's GetRealTimeSeconds
+-- adds at most 50 ms a frame: a game below 20 fps fell behind (10 fps: 10 s in 20,
+-- bench 2026-11-30), and the guest's stamps drifted 14-40 s a minute from the
+-- host's in the game launcher's split screen, the puppet ever more out of step.
 local function realTime()
-    return UEHelpers.GetGameplayStatics():GetRealTimeSeconds(localPC())
+    return os.clock()
 end
 
 local function console(cmd)

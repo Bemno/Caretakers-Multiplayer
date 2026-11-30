@@ -1,8 +1,8 @@
 -- The in-game (Esc) menu in multiplayer. The game's Save opens its slot list,
 -- which writes singleplayer slots, and Load from file loads a singleplayer
--- world; both are hidden. The host gets "Save <world>", which saves straight
--- into the multiplayer world. The guest saves nothing: the host's world is
--- the one that counts.
+-- world; both are hidden. The host gets Save…, a page with the ten multiplayer
+-- slots to save into (user 2026-11-30), and Load world…, the slots and the
+-- autosaves. The guest saves nothing: the host's world is the one that counts.
 local M = {}
 local T = require("text")
 local bugreport = require("bugreport")
@@ -17,7 +17,8 @@ local log, localPC, lobby
 local doneFor            -- address of the menu we changed
 local ours = {}          -- address -> action
 local hoverWas, pending
-local savedAt = 0
+local resultWas, resultAt = nil, 0
+local RESULT_SECONDS = 5
 -- Load world… opens a page in the same panel listing the multiplayer worlds
 -- (user 2026-11-21); picking one loads it and the guest follows.
 local page = "main"
@@ -98,14 +99,30 @@ local function applySlot(slot, src)
     pcall(function() slot:SetSize(src.Size) end)
 end
 
+local function slotTime(n)
+    for _, w in ipairs(lobby.worlds) do
+        if w.name:lower() == ("slot" .. n) and w.time then return os.date("%Y-%m-%d %H:%M", w.time) end
+    end
+end
+
+-- Save… until a save is asked for, then how it went for a few seconds.
 local function saveLabel()
-    if os.time() - savedAt < 3 then return T("saved", lobby.world()) end
-    return T("save_world", lobby.world())
+    local r = lobby.saveResult
+    if r ~= resultWas then resultWas, resultAt = r, os.time() end
+    if r == "saving" then return T("saving", lobby.displayName(lobby.world())) end
+    if r and os.time() - resultAt < RESULT_SECONDS then
+        return r == "saved" and T("saved", lobby.displayName(lobby.world())) or T("save_failed")
+    end
+    return T("save_game")
 end
 
 local function labelOf(action)
     if action == "save" then return saveLabel() end
     if action == "load" then return T("load_list") end
+    if action == "autos" then return T("autosaves") end
+    if action == "noautos" then return T("no_autosaves") end
+    local into = tonumber(action:match("^s:(%d+)$"))
+    if into then return T("slot", into, slotTime(into) or T("empty")) end
     if action == "back" then return T("back") end
     if action == "report" then return T("report_bug") end
     if action == "send" then return bugreport.status() ~= "" and bugreport.status() or T("send") end
@@ -113,7 +130,7 @@ local function labelOf(action)
     if empty then return T("slot", empty, T("empty")) end
     local name = action:match("^w:(.*)$") or action
     local n = tonumber(name:match("^[Ss]lot(%d+)$"))
-    if not n then return name end
+    if not n then return lobby.displayName(name) end
     for _, w in ipairs(lobby.worlds) do
         if w.name == name and w.time then return T("slot", n, os.date("%Y-%m-%d %H:%M", w.time)) end
     end
@@ -180,8 +197,25 @@ local function worldList()
     end
     local out = {}
     for n = 1, SLOTS do out[#out + 1] = byNo[n] and ("w:" .. byNo[n]) or ("e:" .. n) end
+    out[#out + 1] = "autos"
     return out
 end
+
+-- The newest autosaves of all worlds (coopnet keeps five).
+local function autoList()
+    local out = {}
+    for _, w in ipairs(lobby.autosaves()) do out[#out + 1] = "w:" .. w.name end
+    return out
+end
+
+-- Save…: the ten slots; the slot's date shows what is written over.
+local function saveList()
+    local out = {}
+    for n = 1, SLOTS do out[#out + 1] = "s:" .. n .. ":" .. (slotTime(n) or "") end
+    return out
+end
+
+local LISTS = { list = worldList, autos = autoList, save = saveList }
 
 local function hideAll(panel)
     for _, w in ipairs(children(panel)) do
@@ -191,16 +225,20 @@ local function hideAll(panel)
     end
 end
 
-local function showList(menu)
+local function showList(menu, which)
+    which = which or "list"
     local panel = menu.SaveBtn:GetParent()
     local slot = slotOf(menu.ContinueBtn)
     removeMade(panel)
     hideAll(panel)
-    local entries = worldList()
-    for _, action in ipairs(entries) do addButton(menu, panel, action, slot) end
+    local entries = LISTS[which]()
+    if which == "autos" and #entries == 0 then
+        addButton(menu, panel, "noautos", slot)
+    end
+    for _, action in ipairs(entries) do addButton(menu, panel, action:match("^(s:%d+)") or action, slot) end
     addButton(menu, panel, "back", slot)
     listSig = table.concat(entries, "|")
-    page = "list"
+    page = which
 end
 
 -- A text box and Send: the report covers this session from both games.
@@ -326,12 +364,15 @@ function M.tick()
     end)
     local act = pending
     pending = nil
-    if act == "save" then
-        if lobby.saveNow() then savedAt = os.time() end
-    elseif act == "load" then
+    if act == "save" or act == "load" or act == "autos" then
         lobby.refresh()
-        local ok, err = pcall(showList, menu)
+        local which = act == "save" and "save" or act == "load" and "list" or "autos"
+        local ok, err = pcall(showList, menu, which)
         if not ok then log("pausmeny-lista-fel: %s", tostring(err)) end
+    elseif act and act:sub(1, 2) == "s:" then
+        lobby.saveNow("Slot" .. act:sub(3))
+        local ok, err = pcall(change, menu)
+        if not ok then log("pausmeny-fel: %s", tostring(err)) end
     elseif act == "back" then
         local ok, err = pcall(change, menu)
         if not ok then log("pausmeny-fel: %s", tostring(err)) end
@@ -348,8 +389,8 @@ function M.tick()
         lobby.loadWorld(act:sub(3))
     end
     -- The world list comes from coopnet a moment after it is asked for.
-    if page == "list" and table.concat(worldList(), "|") ~= listSig then
-        local ok, err = pcall(showList, menu)
+    if LISTS[page] and table.concat(LISTS[page](), "|") ~= listSig then
+        local ok, err = pcall(showList, menu, page)
         if not ok then log("pausmeny-lista-fel: %s", tostring(err)) end
     end
     if focusBox then
