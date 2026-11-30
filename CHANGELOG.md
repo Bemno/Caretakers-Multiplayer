@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.25 — 2026-11-30
+
+Ladders are now shared between the players, plus fixes for the fabricator's small battery and for cables after loading another world. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.
+
+- Extending a ladder extends it for the other player too
+- The small battery made at the fabricator now shows up for the other player
+- After Load world… in the Esc menu, cables the host had are no longer missing for the second player
+
 ## 0.2.24 — 2026-11-30
 
 New save slots and autosaves, plus fixes for lost saves, growing lag for player 2 and a battery that never ran out. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.

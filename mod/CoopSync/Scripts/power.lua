@@ -122,7 +122,16 @@ local function tryHookSwitch()
     end)
     switchHooked = true
     log("brytarsynk: %s", ok and "ok" or tostring(err))
-    if not isHost then net.send("ready") end
+end
+
+-- Once per world: after the host changed world the guest never asked again, so the
+-- host's snapshot (cables missing from the guest's copy of the save) never came
+-- (user 2026-11-30).
+local readySent = false
+local function sendReady()
+    if isHost or readySent or not switchHooked then return end
+    readySent = true
+    net.send("ready")
 end
 
 local function handleSwitch(msg)
@@ -1751,6 +1760,7 @@ function M.tick()
     worldSince = worldSince or now()
     if now() - worldSince < 0 then return end
     tryHookSwitch()
+    sendReady()
     hookSocketAct()
     for key, w in pairs(dirWaiting) do
         if now() > w.untilT then dirWaiting[key] = nil log("kabel %s: riktning, kabeln kom aldrig", key)
@@ -1888,7 +1898,7 @@ function M.reset()
     goneEarly, consumedOf, looseInfo, retries, dirStates, chargeMiss = {}, {}, {}, {}, {}, {}
     spawnLog, skippedMooring, blockedEnds, deferred, limited, missingSince = {}, {}, {}, {}, {}, {}
     lastShapeRound, shapeQueue, shapeSent, shapeWanted, shapeLast, shapeLogged, shapeBuilt, shapeSkip = -100, {}, {}, {}, {}, {}, {}, {}
-    snapshotWanted, worldSince = false, nil
+    snapshotWanted, worldSince, readySent = false, nil, false
     pass, chargeSlice = nil, nil
 end
 

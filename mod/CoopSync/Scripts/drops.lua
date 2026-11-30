@@ -85,8 +85,11 @@ end
 -- name is checked first, as every actor streamed into a new area passes here.
 local MODULE_CLASS = "/Script/Voyage.VoyageModuleComponent"
 local PAWN = "/Script/Engine.Pawn"
+-- Single-use modules (BP_SUModule_*, the fabricator's small battery) are modules
+-- too and never reached the other game (user 2026-11-30).
 local function isModule(actor)
-    if not actor:GetClass():GetFName():ToString():find("^BP_Module_") then return false end
+    local cls = actor:GetClass():GetFName():ToString()
+    if not (cls:find("^BP_Module_") or cls:find("^BP_SUModule_")) then return false end
     if actor:IsA(StaticFindObject(PAWN)) then return false end
     local m = actor:GetComponentByClass(StaticFindObject(MODULE_CLASS))
     return m ~= nil and m:IsValid()
