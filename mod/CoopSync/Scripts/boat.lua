@@ -117,6 +117,23 @@ local function anchorDown(part)
     return ok and down == true
 end
 
+-- Each anchor module's own state, by the module's actor name (the same in both
+-- games): one dropped at its module leaves the boat's AnchorsDropped false, and
+-- the other game never followed it; a boat stuck after mooring had one down that
+-- only the host's game knew of (player report 29/11).
+local function moduleAnchors(key, actor)
+    local out = {}
+    for _, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+        if part.module then out[#out + 1] = part.module:match("[^%.]+$") .. "=" .. (anchorDown(part) and 1 or 0) end
+    end
+    return table.concat(out, ",")
+end
+
+local function modulesOrEmpty(key, actor)
+    local ok, list = pcall(moduleAnchors, key, actor)
+    return ok and list or ""
+end
+
 -- The game that moves the boat. Raised anchors hang with physics under their spool,
 -- as in singleplayer and as up to 0.2.6. Only while the mod holds the boat at the
 -- quay (hull physics off, the hull placed by the mod) are they frozen and fastened
@@ -387,9 +404,10 @@ local function logJoltContext(key, actor, l, held)
     local okC, cables = false, nil
     if okP and power.cablesNear then okC, cables = pcall(power.cablesNear, l, 3000) end
     local okA, anch = pcall(function() return actor.AnchorsDropped end)
-    log("båt %s: ryck börjar, fäst i skrovet %d (%s), %s, hållen %s, ankare %s, gas %.2f", key, #attached,
+    local okM, mods = pcall(moduleAnchors, key, actor)
+    log("båt %s: ryck börjar, fäst i skrovet %d (%s), %s, hållen %s, ankare %s (moduler %s), gas %.2f", key, #attached,
         table.concat(top, ", "), okC and cables or "kablar ?", tostring(held ~= nil), okA and tostring(anch) or "?",
-        control(actor, "GetThrottleActual"))
+        okM and mods or "?", control(actor, "GetThrottleActual"))
 end
 
 -- Between pull steps the held boat glides from the last pose to the new one, one step
@@ -440,12 +458,35 @@ local function sendState(key, actor, driving)
     net.send("boat", key, f1(l.X), f1(l.Y), f1(l.Z), string.format("%.2f", RotP(r) or 0), string.format("%.2f", r.Yaw or 0),
         string.format("%.2f", r.Roll or 0), f1(v.X), f1(v.Y), f1(v.Z), f1(w.Z), (okA and anch) and 1 or 0, driving and 1 or 0,
         string.format("%.3f", now()), string.format("%.3f", control(actor, "GetThrottleActual")),
-        string.format("%.3f", control(actor, "GetSteeringActual")), h and 1 or 0)
+        string.format("%.3f", control(actor, "GetSteeringActual")), h and 1 or 0, modulesOrEmpty(key, actor))
 end
 
 local lastFollowLog = 0
 local ANCHOR_STEADY = 1
 local anchorHeld = {}       -- key -> { state, since }: remote[key] is a new table per message
+local moduleHeld = {}       -- key -> module name -> { state, since }
+
+-- The sender's module anchors, each once it has kept its state ANCHOR_STEADY.
+local function followModuleAnchors(key, actor, list)
+    if not list or list == "" then return end
+    local held = moduleHeld[key] or {}
+    moduleHeld[key] = held
+    local byName = {}
+    for _, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+        if part.module then byName[part.module:match("[^%.]+$")] = part end
+    end
+    for name, v in list:gmatch("([^,=]+)=(%d)") do
+        local want = v == "1"
+        local h = held[name]
+        if not h or h.state ~= want then h = { state = want, since = now() } held[name] = h end
+        local part = byName[name]
+        if part and now() - h.since >= ANCHOR_STEADY and anchorDown(part) ~= want then
+            local comp = StaticFindObject(part.module).VoyageAnchor
+            if want then comp:DropAnchor() else comp:LiftAnchor() end
+            log("båt %s: ankare %s %s som hos den andra", key, name:match("Anchor[%w_]*") or name, want and "ner" or "upp")
+        end
+    end
+end
 
 -- The follower plays the sender's motion back a little late, between two
 -- known states stamped with the sender's clock, so arrival jitter never shows.
@@ -773,6 +814,8 @@ local function follow(key, actor, s)
             if s.anchors then actor:DropAnchors() else actor:LiftAnchors() end
         end
     end
+    local okM, errM = pcall(followModuleAnchors, key, actor, s.anchorMods)
+    if not okM and not s.modErr then s.modErr = true log("båt %s: modulankare: %s", key, tostring(errM)) end
 end
 
 -- Moored, the boat lies still (user 2026-11-18: in singleplayer it hardly
@@ -1909,6 +1952,7 @@ function M.handle(msg)
         -- Kept across messages: reset with each one, the follower lifted the
         -- anchors 20 times a second (2026-11-18).
         held = msg[19] == "1",
+        anchorMods = msg[20] or "",
         anchorsSeen = prev and prev.anchorsSeen, anchorsAt = prev and prev.anchorsAt, anchorsLogged = prev and prev.anchorsLogged,
     }
     return true
@@ -1923,7 +1967,7 @@ function M.reset()
     movementOff, clockOffset, catchup, orderedBoats, hold, rest, hulls = {}, {}, {}, {}, {}, {}, {}
     boats, lastScan, remote, peerAuthority, described, lastPawnClass, bodies, bodySearch, lastSent = {}, -100, {}, {}, {}, nil, {}, {}, {}
     anchorParts, soft, throttleOn, anchorLiftAt, lastSet, trapLast, restartAnchors = {}, {}, {}, {}, {}, {}, {}
-    liftTimes, anchorRestUntil, anchorHeld = {}, {}, {}
+    liftTimes, anchorRestUntil, anchorHeld, moduleHeld = {}, {}, {}, {}
     wantControls, lastControls, lastControlSend, orderedPawn, lastRel = {}, {}, 0, nil, nil
     guardUntil, guardHealth, healthSent = 0, {}, {}
 end

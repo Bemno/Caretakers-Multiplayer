@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.22 — 2026-11-30
+
+Fixes for items made by the other player turning into scrap, mooring lines, anchors and charging cables. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.
+
+- Everything the other player made at a machine (parts, materials, backpack battery) is now picked up with E instead of turning into scrap; 0.2.20 only caught some of it. Rubbish and loot can still be scrapped as before
+- Mooring lines reel in by themselves when let go, as in singleplayer, instead of standing straight up in their socket (also fixes lines already in saved worlds)
+- An anchor dropped or lifted at the anchor module itself now follows for the other player too; a boat could stay stuck after mooring because of one only the host knew about
+- A charging cable moved from one player to the other no longer disappears for the one watching
+- A cable from a battery into the other player now shows the charging flow on both screens
+- The updater and bug reports also use certifi's root certificates, for computers where GitHub gave CERTIFICATE_VERIFY_FAILED
+- The log notes which hooks fire most, once a minute, to track down what costs performance
+
 ## 0.2.21 — 2026-11-30
 
 Hotfix: the second player was thrown around the area when the other player carried a box on their back. Still a beta for 2 players; feedback is very welcome.

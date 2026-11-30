@@ -13,6 +13,18 @@ function Rot(p, y, r) if not PITCH_FIX then return { Pitch = p, Yaw = y, Roll = 
 -- windows. Generational: 3-4 windows in 30 (bench 2026-11-24).
 collectgarbage("generational")
 
+-- How often each hook the mod registers fires (todo 6: what the hooks cost):
+-- the busiest are logged once a minute.
+local hookCalls, hookLogAt = {}, os.time()
+local rawRegisterHook = RegisterHook
+RegisterHook = function(name, fn, ...)
+    local short = tostring(name):match("([^%.]+)$") or tostring(name)
+    return rawRegisterHook(name, function(...)
+        hookCalls[short] = (hookCalls[short] or 0) + 1
+        return fn(...)
+    end, ...)
+end
+
 local UEHelpers = require("UEHelpers")
 local net = require("net")
 local spy = require("spy")
@@ -1196,6 +1208,15 @@ LoopInGameThreadWithDelay(50, function()
         sectionCost = {}
         log("diagnos: modens tick %.1f ms snitt, %.1f ms max (%d tick) %s", tickCost.sum / tickCost.n, tickCost.max, tickCost.n, table.concat(parts, ", "))
         tickCost = { at = os.time(), n = 0, sum = 0, max = 0 }
+        if os.time() - hookLogAt >= 60 then
+            local list = {}
+            for name, n in pairs(hookCalls) do list[#list + 1] = { name = name, n = n } end
+            table.sort(list, function(a, b) return a.n > b.n end)
+            local top = {}
+            for i = 1, math.min(8, #list) do top[i] = string.format("%s %d", list[i].name, list[i].n) end
+            if #top > 0 then log("diagnos: krokar senaste %d s: %s", os.time() - hookLogAt, table.concat(top, ", ")) end
+            hookCalls, hookLogAt = {}, os.time()
+        end
     end
     if not ok then
         tickErrors = tickErrors + 1

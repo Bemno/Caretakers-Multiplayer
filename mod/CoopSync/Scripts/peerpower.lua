@@ -314,8 +314,37 @@ local function spread()
     end
 end
 
+-- A cable from a battery or other module into the puppet: the body battery is closed
+-- to cable flow, so it never moved for the one watching while the other player
+-- charged (2026-11-30). It flows while their battery rises.
+local function extCable(bat)
+    local pawn = localPC().Pawn
+    for _, c in ipairs(FindObjects(0, "ModulesConnectCable", "", 0, 0x10, false) or {}) do
+        local ok, found, bodyIsA = pcall(function()
+            if not c:IsValid() then return end
+            local a, b = c:GetSocket(c.ConnectorMeshA), c:GetSocket(c.ConnectorMeshB)
+            local oa = a and a:IsValid() and a:GetOwner()
+            local ob = b and b:IsValid() and b:GetOwner()
+            local function is(o, x) return o and o:IsValid() and x and o:GetAddress() == x:GetAddress() end
+            local function module(o) return o and o:IsValid() and not is(o, pawn) and not is(o, bat) end
+            if is(oa, bat) and module(ob) then return c, true end
+            if is(ob, bat) and module(oa) then return c, false end
+        end)
+        if ok and found then return found, bodyIsA end
+    end
+end
+
+local function extFlowFrame()
+    if not (body.extUntil and now() < body.extUntil and body.extPath) then return end
+    local c = StaticFindObject(body.extPath)
+    if not (c and c:IsValid()) then body.extPath = nil return end
+    c.FlowStrength = 1
+    c.FlowDirection = body.extBodyIsA and 1 or -1
+end
+
 local function flowFrame()
     pcall(spread)
+    pcall(extFlowFrame)
     if not (body.flowUntil and now() < body.flowUntil and body.cablePath) then return end
     local c = StaticFindObject(body.cablePath)
     if not (c and c:IsValid()) then body.cablePath = nil return end
@@ -329,14 +358,17 @@ end
 -- is set; balancing goes from the fuller battery (as a fraction) to the
 -- emptier one until they match. pwr adds what fits and returns the rest
 -- (pwrback); pwrpull asks the guest to give.
+local function hookFrame()
+    if frameHooked then return end
+    frameHooked = true
+    pcall(function() require("boat").addFrame(flowFrame) end)
+end
+
 local function balance(bat)
     local c, bodyIsA = myCable(bat)
     if not c then modeSeen, body.cablePath = nil, nil return end
     body.cablePath, body.bodyIsA = c:GetFullName():match("%S+%s+(%S+)"), bodyIsA
-    if not frameHooked then
-        frameHooked = true
-        pcall(function() require("boat").addFrame(flowFrame) end)
-    end
+    hookFrame()
     local okM, errM = pcall(syncMode, c, bodyIsA)
     if not okM then log("kroppsuttag-läge: %s", tostring(errM)) end
     if not Coop.props.isHost then return end
@@ -407,6 +439,13 @@ local function bodyStep()
     if math.abs(want - cur) > 0.01 then module:AddResource(ELECTRICITY, want - cur) end
     local okB, errB = pcall(balance, bat)
     if not okB then log("kroppsuttag-utjämning: %s", tostring(errB)) end
+    if body.extUntil and now() < body.extUntil then
+        local c, bodyIsA = extCable(bat)
+        local path = c and c:GetFullName():match("%S+%s+(%S+)")
+        if path and path ~= body.extPath then log("kroppsuttag: laddas från en modul, kabeln visar flöde") end
+        body.extPath, body.extBodyIsA = path, bodyIsA
+        if path then hookFrame() end
+    end
     if now() - flowLog.at >= 5 then
         if flowLog.sent ~= 0 or flowLog.got ~= 0 then
             local okL, _, have = pcall(battery)
@@ -537,7 +576,9 @@ function M.handle(msg)
         pending.inn = pending.inn + amount
         return true
     elseif kind == "pwrlvl" then
+        local before = peerLevel
         peerLevel, peerMax, peerRate = tonumber(msg[3]), tonumber(msg[4]), tonumber(msg[5])
+        if before and peerLevel and peerLevel > before + 1 then body.extUntil = now() + 2.5 end
         return true
     end
     return false

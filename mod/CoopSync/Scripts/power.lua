@@ -557,6 +557,15 @@ local function pollCables()
                     isMoor = false
                 end
                 if okM and isMoor then
+                    -- Lines the mod spawned lack bIntegratedCable, which makes the game reel
+                    -- a let-go line into its socket: they stood stiff (2026-11-30). Saved
+                    -- worlds already hold such lines, so every one is checked.
+                    pcall(function()
+                        if not c.bIntegratedCable then
+                            c.bIntegratedCable = true
+                            log("kabel %s: förtöjningslina gjord inbyggd (rullar in när den släpps)", tostring(key))
+                        end
+                    end)
                     moored = true
                     local okL, len = pcall(function() return c.Cable.CableLength end)
                     moorLines[#moorLines + 1] = a .. "|" .. b .. "|" .. (okL and math.floor((len or 0) / 50) or 0)
@@ -1024,6 +1033,23 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len)
         -- copy, is handed over to them as before (that copy is gone in their game).
         local weLaid = key:sub(1, 2) == (isHost and "ih" or "ig")
         local oneEndIn = not weLaid and (sockA ~= "-" or sockB ~= "-")
+        -- A mooring line they let go of is freed at that end, not removed: the game
+        -- then reels it into its socket as in singleplayer (2026-11-30).
+        local okM, moor = pcall(function() return cable.bMooringCable end)
+        if oneEndIn and not copies[tostring(localId)] and okM and moor then
+            local freed = false
+            for i, conn in ipairs({ cable.ConnectorMeshA, cable.ConnectorMeshB }) do
+                local want, here = i == 1 and sockA or sockB, i == 1 and hereA or hereB
+                if want == "-" and here ~= "-" then
+                    local s = cable:GetSocket(conn)
+                    if s and s:IsValid() then s:BreakConnection(nil) freed = true end
+                end
+            end
+            if freed then
+                log("kabel %s: förtöjningslina släppt hos den andra, släppt här också", key)
+                return
+            end
+        end
         if copies[tostring(localId)] or oneEndIn then
             if localId and localId ~= 0 then props.suppressGone(tostring(localId)) end
             -- Our copy of their cable: they unplugged an end and hold it, so
@@ -1142,9 +1168,11 @@ local function runRetries()
 end
 
 -- A copy that keeps being re-created means the two games disagree about the
--- cable; giving up beats filling the world with cables.
+-- cable; giving up beats filling the world with cables. Moving a charging cable from
+-- one player to the other takes four (one end, both, unplugged, the other body), and
+-- with 3 the last one waited 20 s: the cable was missing for the one watching (2026-11-30).
 local spawnLog = {}
-local SPAWN_LIMIT, SPAWN_WINDOW = 3, 30
+local SPAWN_LIMIT, SPAWN_WINDOW = 6, 30
 
 local skippedMooring = {}
 spawnCopy = function(key, class, sockA, sockB, maxLen, len)

@@ -11,6 +11,8 @@ import shutil
 import threading
 import time
 import urllib.request
+
+import tls
 import uuid
 import zipfile
 
@@ -191,7 +193,7 @@ def load_webhook():
 def http_post(url, body, content_type):
     req = urllib.request.Request(url, data=body, method="POST",
                                  headers={"Content-Type": content_type, "User-Agent": AGENT})
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with urllib.request.urlopen(req, timeout=30, context=tls.context()) as r:
         r.read()
 
 

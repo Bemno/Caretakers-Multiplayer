@@ -14,6 +14,8 @@ import tempfile
 import threading
 import urllib.request
 
+import tls
+
 API = "https://api.github.com/repos/Bemno/Caretakers-Multiplayer/releases/latest"
 AGENT = "Caretakers-Multiplayer-updater"
 SETUP_PREFIX = "Caretakers-Multiplayer-Setup-"
@@ -63,7 +65,7 @@ class Updater:
 
     def _fetch(self, url, dest=None, progress=None):
         req = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept": "application/vnd.github+json"})
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.urlopen(req, timeout=30, context=tls.context()) as r:
             if dest is None:
                 return r.read()
             total = int(r.headers.get("Content-Length") or 0)

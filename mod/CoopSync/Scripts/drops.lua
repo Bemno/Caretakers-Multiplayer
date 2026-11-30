@@ -553,11 +553,6 @@ local function scrapOk(name)
     return false
 end
 
-local function fastened(actor)
-    local ok, parent = pcall(function() return actor:GetAttachParentActor() end)
-    return ok and parent and parent:IsValid()
-end
-
 local function pickUpInstead(ctx)
     local actor = ctx:get():GetOwner()
     if not (actor and actor:IsValid() and isDynamic(actor)) then return end
@@ -566,7 +561,9 @@ local function pickUpInstead(ctx)
     log("skrotas: %s (%s)", actor:GetFName():ToString(), name)
     if not item then return end
     local weapon = name:find("DA_Weapon_", 1, true) ~= nil
-    if not weapon and (scrapOk(name) or not fastened(actor)) then return end
+    -- Loose copies were broken too (the host's crafted parts arrived loose at
+    -- the guest, 2026-11-30), so only rubbish and loot are left to the game.
+    if not weapon and scrapOk(name) then return end
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) or dist(pawn:K2_GetActorLocation(), actor:K2_GetActorLocation()) > PICKUP_RADIUS then return end
     if weapon then
