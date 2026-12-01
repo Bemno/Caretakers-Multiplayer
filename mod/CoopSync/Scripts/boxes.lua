@@ -302,8 +302,10 @@ function M.tick()
     local me = pawn:K2_GetActorLocation()
     for _, cand in ipairs(candidates) do
         local inv = StaticFindObject(cand.path)
-        if inv and inv:IsValid() then
-            local owner = inv:GetOwner()
+        local owner = inv and inv:IsValid() and inv:GetOwner()
+        -- A detonated sea mine left its inventory without an owner, and the error
+        -- stopped every box's sync each poll (bench 2026-12-01).
+        if owner and owner:IsValid() then
             local l = owner:K2_GetActorLocation()
             local dx, dy, dz = l.X - me.X, l.Y - me.Y, l.Z - me.Z
             if dx * dx + dy * dy + dz * dz < RANGE * RANGE then

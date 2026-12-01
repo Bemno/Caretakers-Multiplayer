@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.28 — 2026-12-01
+
+Boxes keep syncing after sea mines explode. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.
+
+- Fixed: after a sea mine exploded, changes to boxes and containers stopped reaching the other player. The leftover of the exploded mine made the box sync stop on every check; it is now skipped.
+
 ## 0.2.27 — 2026-12-01
 
 Version 0.2.27: The boat no longer goes into a rodeo when the net is lowered or raised. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.
