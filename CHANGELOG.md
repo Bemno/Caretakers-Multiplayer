@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.27 — 2026-12-01
+
+Version 0.2.27: The boat no longer goes into a rodeo when the net is lowered or raised. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.
+
+- Fixed: the boat bucked back and forth for minutes after lowering or raising the net, even when playing alone. The mod's tilt limit kept levelling the boat while the net pulled the stern down; it now only applies for a few seconds after the mod itself has placed the boat, and the game's own buoyancy handles the rest.
+
 ## 0.2.26 — 2026-12-01
 
 The other player now moves much more smoothly: their legs keep step with the ground, they change gait together with their body, and they no longer jump back now and then. Built lamps and dropped cables are also fixed. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.

@@ -731,9 +731,12 @@ local function samePose(q, p)
         and math.abs(wrap(q.roll - p.roll)) < SKIP_ANGLE
 end
 
+local placedAt = {}         -- key -> last time the mod put the boat itself (follow or hold)
+
 local function follow(key, actor, s)
     local buf = s.buf
     if not buf or #buf == 0 or not clockOffset[key] then return end
+    placedAt[key] = now()
     setOwnMovement(key, actor, false)
     -- A boat moored in the other game: the hull's physics off here too. With it on,
     -- this copy drifted between frames and was put back half the frames, and the
@@ -1281,6 +1284,7 @@ local function holdAll()
         local actor = boats[key]
         if actor and actor:IsValid() and not M.peerControls(key) then
             local x, y, yaw = heldPose(h)
+            placedAt[key] = now()
             M.moveActor(actor, { X = x, Y = y, Z = h.z }, Rot(h.pitch, yaw, h.roll))
             stillBody(actor)
         else
@@ -1305,12 +1309,17 @@ end
 -- than this; in singleplayer it hardly leans at all.
 -- At full throttle the bow rides at 10-11 degrees, and a 10 degree limit held
 -- it down every frame: the boat shook and climbed into the air (2026-11-18).
+-- Only for TILT_WINDOW seconds after the mod last put the boat: a lowered net
+-- pitches the boat past 25 degrees in the game's own play, and levelling it every
+-- few frames made it buck for minutes, alone in the world (player report 30/11).
 local MAX_TILT = 25
+local TILT_WINDOW = 15
 local tiltLog = { at = 0, n = 0, worst = 0 }
 
 local function limitTilt()
     for key, actor in pairs(boats) do
-        if not M.native and not hold[key] and key:sub(1, 2) == "id" and actor:IsValid() and not M.peerControls(key) then
+        if not M.native and not hold[key] and key:sub(1, 2) == "id" and actor:IsValid() and not M.peerControls(key)
+            and now() - (placedAt[key] or -100) < TILT_WINDOW then
             local root = actor.RootComponent
             local r = root:K2_GetComponentRotation()
             local pitch, roll = RotP(r) or 0, r.Roll or 0
