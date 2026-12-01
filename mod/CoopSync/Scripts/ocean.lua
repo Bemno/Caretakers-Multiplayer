@@ -23,6 +23,16 @@ local known = {}               -- save id -> true: loot seen before
 local suspects = {}            -- guest: save id -> first seen
 local stoppedAreas = {}
 
+-- Night water egg sacks rise from the deep on their own buoyancy. The guest's
+-- copies lost it and fell kilometres under the sea while the host's floated up
+-- (bench 2026-12-01), so 2an saw almost none. The host sends the place of the
+-- sacks it sent once a second; the guest's copy has no physics and follows.
+local SACK_SECONDS, SACK_MOVE = 1, 20
+local sentSacks = {}           -- host: wire id -> actor path
+local sackSent = {}            -- host: wire id -> last place sent
+local sackFollow = {}          -- guest: wire id -> { comp, from, to, t0, span }
+local lastSacks = -100
+
 local function f1(v) return string.format("%.1f", v or 0) end
 
 -- Every loose item in the world is gone through: the class is looked up once
@@ -120,6 +130,7 @@ local function hostScan(baseline)
             if not baseline and not isLinked(x.id) and not props.sentDrops[x.id] and not nearOwnPawn(x.actor) then
                 local l, r = x.actor:K2_GetActorLocation(), x.actor:K2_GetActorRotation()
                 props.markOwn(x.id)
+                if x.sack then sentSacks[props.wire(x.id)] = x.actor:GetFullName():match("%S+%s+(%S+)") end
                 net.send("drop", props.wire(x.id), x.item:GetFullName():match("%S+%s+(%S+)"), f1(l.X), f1(l.Y), f1(l.Z),
                     f1(RotP(r)), f1(r.Yaw), f1(r.Roll), 1, "w")
                 sent = sent + 1
@@ -177,16 +188,81 @@ local function guestScan(baseline)
     end
 end
 
+local function sendSacks()
+    if now() - lastSacks < SACK_SECONDS then return end
+    lastSacks = now()
+    local parts = {}
+    for id, path in pairs(sentSacks) do
+        local a = StaticFindObject(path)
+        if not (a and a:IsValid()) then
+            sentSacks[id], sackSent[id] = nil, nil
+        else
+            local l = a:K2_GetActorLocation()
+            local was = sackSent[id]
+            if not was or (l.X - was.X) ^ 2 + (l.Y - was.Y) ^ 2 + (l.Z - was.Z) ^ 2 > SACK_MOVE ^ 2 then
+                sackSent[id] = { X = l.X, Y = l.Y, Z = l.Z }
+                parts[#parts + 1] = string.format("%s:%s:%s:%s", id, f1(l.X), f1(l.Y), f1(l.Z))
+            end
+        end
+    end
+    if #parts > 0 then net.send("sackp", table.concat(parts, ";")) end
+end
+
+local function receiveSacks(msg)
+    for id, x, y, z in (msg[3] or ""):gmatch("([^:;]+):([%d%.%-]+):([%d%.%-]+):([%d%.%-]+)") do
+        pcall(function()
+            local to = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
+            local f = sackFollow[id]
+            if not (f and f.comp:IsValid()) then
+                local pc = props.findById(id)
+                local owner = pc and pc:GetOwner()
+                local root = owner and owner:IsValid() and owner.RootComponent
+                if not (root and root:IsValid()) then return end
+                root:SetSimulatePhysics(false)
+                root:K2_SetWorldLocation(to, false, {}, true)
+                sackFollow[id] = { comp = root, from = to, to = to, t0 = now(), span = SACK_SECONDS }
+                log("äggsäck %s följer värden", id)
+                return
+            end
+            local t = now()
+            local k = math.min(1, (t - f.t0) / f.span)
+            f.from = { X = f.from.X + (f.to.X - f.from.X) * k, Y = f.from.Y + (f.to.Y - f.from.Y) * k, Z = f.from.Z + (f.to.Z - f.from.Z) * k }
+            f.to, f.t0 = to, t
+        end)
+    end
+end
+
+local function followSacks()
+    local t = now()
+    for id, f in pairs(sackFollow) do
+        local ok = pcall(function()
+            if not f.comp:IsValid() then error("borta") end
+            local k = math.min(1, (t - f.t0) / f.span)
+            f.comp:K2_SetWorldLocation({ X = f.from.X + (f.to.X - f.from.X) * k, Y = f.from.Y + (f.to.Y - f.from.Y) * k,
+                Z = f.from.Z + (f.to.Z - f.from.Z) * k }, false, {}, true)
+        end)
+        if not ok then sackFollow[id] = nil end
+    end
+end
+
+function M.handle(msg)
+    if msg[1] ~= "sackp" then return false end
+    if not isHost then pcall(receiveSacks, msg) end
+    return true
+end
+
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule, host)
     net, log, localPC, now, props, isHost = netModule, logFn, localPCFn, nowFn, propsModule, host
 end
 
 function M.reset()
     worldSince, lastScan, known, suspects, stoppedAreas, sackPaths, itemCache = nil, -100, {}, {}, {}, {}, {}
+    sentSacks, sackSent, sackFollow, lastSacks = {}, {}, {}, -100
 end
 
 function M.tick()
     worldSince = worldSince or now()
+    if isHost then pcall(sendSacks) else followSacks() end
     if now() - lastScan < SCAN_SECONDS then return end
     lastScan = now()
     if not isHost then pcall(stopAreas) end

@@ -292,6 +292,11 @@ local function grabbed()
     -- boat.lua and power.lua sync their values.
     local lever = StaticFindObject("/Script/Voyage.VoyageModuleGenericSwitchActor")
     if lever and lever:IsValid() and owner:IsA(lever) then return nil end
+    -- Vehicles (the gyro) are vehicles.lua's. Grabbed by 2an and handed over like
+    -- a crate, the host's gyro got the crate's physics, flew 19 m in a second
+    -- and was destroyed in both games (user 2026-12-01).
+    local vehicle = StaticFindObject("/Script/Voyage.VoyageVehiclePawn")
+    if vehicle and vehicle:IsValid() and owner:IsA(vehicle) then return nil end
     local pc = owner:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
     if not (pc and pc:IsValid()) then return comp, nil end
     return comp, idOf(pc)
@@ -642,7 +647,11 @@ end
 
 local function watchTick(id, w)
     local comp = w.comp
-    if not comp:IsValid() then watching[id] = nil return end
+    local okO, gone = pcall(function()
+        local o = comp:GetOwner()
+        return not comp:IsValid() or comp:IsBeingDestroyed() or not (o and o:IsValid())
+    end)
+    if not okO or gone then watching[id] = nil return end
     if StaticFindObject(MISC):IsPrimitiveWelded(comp) then
         watching[id] = nil
         sendWeld(comp, id)

@@ -844,6 +844,10 @@ local function setLevel(m, t, want)
     else
         -- AddResource takes a negative amount exactly (RemoveResource lagged, arkiv).
         m:AddResource(t, d)
+        -- Not on a VoyageCustomModuleComponent (the gyro's fuel): the guest flew,
+        -- the host stayed at 284 and the two sent their levels every 4 s (2026-12-01).
+        local now2 = m:GetTotalResourcesAmountForType(t)
+        if math.abs(now2 - want) > math.max(1, want * 0.02) and now2 > want then m:RemoveResource(t, now2 - want, 2) end
     end
 end
 
@@ -901,6 +905,86 @@ local function sendCharges()
         end) end
     end
     flush()
+end
+
+-- Machine on/off ----------------------------------------------------------
+-- A machine's on/off is the module's desired state (0 off, 2 on). Its button
+-- is a Generic_Switch child, but SetDesiredModuleState turns the machine on
+-- without the button moving or StateUpdated firing (bench 2026-12-01), and
+-- machines were not synced for the user although every button flipped from a
+-- script was (user 2026-12-01). So the desired state of modules near the
+-- players is read once a second and a change is sent as mstate.
+-- seen: module key -> desired state last seen or set here
+local MS = { RADIUS = 6000, SECONDS = 1, LIST_SECONDS = 10, SLICES = 5 }
+local function resetModuleStates()
+    MS.list, MS.building, MS.slice, MS.lastList, MS.lastPoll, MS.seen = {}, nil, nil, -100, -100, {}
+end
+resetModuleStates()
+
+local function listModuleStates()
+    if not MS.slice then
+        if now() - MS.lastList < MS.LIST_SECONDS then return end
+        MS.lastList = now()
+        MS.slice, MS.building = 0, {}
+    end
+    local slice = MS.slice
+    MS.slice = slice + 1 < MS.SLICES and slice + 1 or nil
+    local centres = {}
+    local pawn = localPC().Pawn
+    if pawn and pawn:IsValid() then centres[#centres + 1] = pawn:K2_GetActorLocation() end
+    local puppet = puppetOf()
+    if puppet and puppet:IsValid() then centres[#centres + 1] = puppet:K2_GetActorLocation() end
+    local character = StaticFindObject("/Script/Engine.Character")
+    local ok, found = pcall(FindObjects, 0, "VoyageModuleComponent", "", 0, 0x30, false)
+    for _, m in ipairs((ok and found) or {}) do
+        if inSlice(m, slice, MS.SLICES) then pcall(function()
+            if not m:IsValid() then return end
+            local a = m:GetOwner()
+            if not (a and a:IsValid()) then return end
+            local l = a:K2_GetActorLocation()
+            local near = false
+            for _, c in ipairs(centres) do
+                if (c.X - l.X) ^ 2 + (c.Y - l.Y) ^ 2 + (c.Z - l.Z) ^ 2 < MS.RADIUS ^ 2 then near = true break end
+            end
+            if not near or a:IsA(character) then return end
+            -- Levers, throttle and wheel have their own sync (switch, boat.lua).
+            local cls = a:GetClass():GetFName():ToString()
+            if cls:find("Generic_Switch", 1, true) or cls:find("BP_Throttle", 1, true) or cls:find("BP_Steering", 1, true) then return end
+            local path = pathOf(m)
+            if path:find("Default__", 1, true) then return end
+            MS.building[#MS.building + 1] = { path = path, key = keyOf(a) }
+        end) end
+    end
+    if not MS.slice then MS.list, MS.building = MS.building, nil end
+end
+
+local function pollModuleStates()
+    if now() - MS.lastPoll < MS.SECONDS then return end
+    MS.lastPoll = now()
+    for _, e in ipairs(MS.list) do
+        pcall(function()
+            local m = StaticFindObject(e.path)
+            if not (m and m:IsValid()) then return end
+            local st = m:GetDesiredModuleState()
+            local was = MS.seen[e.key]
+            MS.seen[e.key] = st
+            if was == nil or was == st then return end
+            net.send("mstate", e.key, st)
+            log("maskin %s -> läge %d", e.key, st)
+        end)
+    end
+end
+
+local function handleModuleState(msg)
+    local key, st = msg[3], tonumber(msg[4])
+    if not st then return end
+    local a = resolve(key)
+    local m = a and a:GetComponentByClass(StaticFindObject(MODULE_CLASS))
+    if not (m and m:IsValid()) then log("maskin %s finns inte här", key) return end
+    MS.seen[key] = st
+    if m:GetDesiredModuleState() == st then return end
+    m:SetDesiredModuleState(st)
+    log("maskin %s satt till läge %d (nu %s)", key, st, tostring(m:GetDesiredModuleState()))
 end
 
 -- A module the host has and this game has not (not streamed in here) sent
@@ -1411,7 +1495,11 @@ local function bodyEnd(sockKey)
     if ownerKey and ownerKey:find("BP_FirstPersonCharacter", 1, true) then return "-" end
     local owner = ownerKey and resolve(ownerKey)
     local pawn = localPC().Pawn
-    if owner and pawn and pawn:IsValid() and owner:GetAddress() == pawn:GetAddress() then return "-" end
+    -- Only the character is the body: flying the gyro the pawn is the gyro, its
+    -- mooring sockets read as our body and the host's hook lines never came
+    -- (user 2026-12-01).
+    if owner and pawn and pawn:IsValid() and owner:GetAddress() == pawn:GetAddress()
+        and pawn:IsA(StaticFindObject("/Script/Engine.Character")) then return "-" end
     return sockKey
 end
 
@@ -1588,7 +1676,25 @@ local function sendSnapshot()
             n = n + 1
         end
     end
-    log("läge skickat: %d kablar, %d brytare", cablesSent, n)
+    -- Machines too (user 2026-12-01: everything the host turned on before 2an
+    -- joined should be on for 2an), in batches like the charges.
+    local okM, mods = pcall(FindObjects, 0, "VoyageModuleComponent", "", 0, 0x30, false)
+    local batch, machines = {}, 0
+    for _, m in ipairs((okM and mods) or {}) do
+        pcall(function()
+            if not m:IsValid() then return end
+            local a = m:GetOwner()
+            if not (a and a:IsValid()) or m:GetFullName():find("Default__", 1, true) then return end
+            local cls = a:GetClass():GetFName():ToString()
+            if cls:find("Generic_Switch", 1, true) or cls:find("BP_Throttle", 1, true) or cls:find("BP_Steering", 1, true)
+                or cls:find("FirstPersonCharacter", 1, true) then return end
+            batch[#batch + 1] = keyOf(a) .. "=" .. m:GetDesiredModuleState()
+            machines = machines + 1
+            if #batch >= CHARGE_BATCH then net.send("mstates", table.concat(batch, ";")) batch = {} end
+        end)
+    end
+    if #batch > 0 then net.send("mstates", table.concat(batch, ";")) end
+    log("läge skickat: %d kablar, %d brytare, %d maskinlägen", cablesSent, n, machines)
 end
 
 -- Module interface ----------------------------------------------------------
@@ -1832,6 +1938,79 @@ local function handleShape(msg)
     shapeWanted[key] = { pts = pts, t = now() }
 end
 
+-- Cable flow shown on both sides. A machine works only in the game where the
+-- material went in, so only there did the generator burn petrol and its cables
+-- show flow (user 2026-12-01). Each game sends the cables where its game has
+-- flow once a second (cflow); the other sets the same flow every frame for a
+-- while, as peerpower does for the body cable. Cables shown for the peer are
+-- not sent back.
+-- A cable not found here is left alone for a while: looking it up again every
+-- second scanned every saved object and the guest lagged 300 ms (2026-12-01).
+local FLOW = { SECONDS = 1, HOLD = 1.6, MIN = 0.02, last = -100, forced = {}, hooked = false, miss = {} }
+
+function FLOW.frame()
+    local t = now()
+    for key, f in pairs(FLOW.forced) do
+        if t > f.untilT then
+            FLOW.forced[key] = nil
+        else
+            local c = StaticFindObject(f.path)
+            if c and c:IsValid() then
+                c.FlowStrength = f.s
+                c.FlowDirection = f.d
+            else
+                FLOW.forced[key] = nil
+            end
+        end
+    end
+end
+
+function FLOW.send()
+    if not FLOW.hooked then
+        FLOW.hooked = true
+        pcall(function() require("boat").addFrame(function() pcall(FLOW.frame) end) end)
+    end
+    if now() - FLOW.last < FLOW.SECONDS then return end
+    FLOW.last = now()
+    local parts, centres = {}, {}
+    local pawn, puppet = localPC().Pawn, puppetOf()
+    if pawn and pawn:IsValid() then centres[#centres + 1] = pawn:K2_GetActorLocation() end
+    if puppet and puppet:IsValid() then centres[#centres + 1] = puppet:K2_GetActorLocation() end
+    for _, c in ipairs(allCables()) do
+        pcall(function()
+            local st = c.FlowStrength
+            if not st or math.abs(st) < FLOW.MIN then return end
+            local l, near = c.SphereA:K2_GetComponentLocation(), false
+            for _, p in ipairs(centres) do
+                if (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2 < MS.RADIUS ^ 2 then near = true break end
+            end
+            if not near then return end
+            local key = keyOf(c)
+            if FLOW.forced[key] then return end
+            parts[#parts + 1] = string.format("%s=%.2f=%d", key, st, c.FlowDirection or 0)
+        end)
+    end
+    if #parts > 0 then net.send("cflow", table.concat(parts, ";")) end
+end
+
+function FLOW.receive(msg)
+    local t = now()
+    for key, st, d in (msg[3] or ""):gmatch("([^;=]+)=([%d%.%-]+)=([%d%-]+)") do
+        pcall(function()
+            local f = FLOW.forced[key]
+            if not f then
+                if FLOW.miss[key] and t - FLOW.miss[key] < MISS_SECONDS then return end
+                local c = resolve(key)
+                if not (c and c:IsValid()) then FLOW.miss[key] = t return end
+                FLOW.miss[key] = nil
+                f = { path = pathOf(c) }
+                FLOW.forced[key] = f
+            end
+            f.s, f.d, f.untilT = tonumber(st), tonumber(d), t + FLOW.HOLD
+        end)
+    end
+end
+
 function M.tick()
     worldSince = worldSince or now()
     if now() - worldSince < 0 then return end
@@ -1880,6 +2059,12 @@ function M.tick()
             local puppet = puppetOf()
             if not (c and c:IsValid()) then follow[key] = nil return end
             if not (puppet and puppet:IsValid()) then return end
+            -- The plugged end in the vehicle this player flies: the end pinned to
+            -- the puppet's hand every frame held the gyro down (2026-12-01).
+            local pawn = localPC().Pawn
+            local other = f.side == "SphereA" and c.ConnectorMeshB or c.ConnectorMeshA
+            local okS, sock = pcall(function() return c:GetSocket(other) end)
+            if okS and sock and sock:IsValid() and pawn and pawn:IsValid() and sock:GetOwner():GetAddress() == pawn:GetAddress() then return end
             -- The other player's hand on the puppet (their weapon's socket when
             -- they hold one); a point above the puppet sat nowhere near it.
             local okG, gear = pcall(require, "gear")
@@ -1909,6 +2094,12 @@ function M.tick()
     local together = puppet and puppet:IsValid()
     local okF, errF = part("form", function() if together then sendShapes() end applyWantedShapes() end)
     if not okF then log("kabelform-fel: %s", tostring(errF)) end
+    if together then
+        local okFl, errFl = part("kabelflöde", FLOW.send)
+        if not okFl then log("kabelflödes-fel: %s", tostring(errFl)) end
+        local okMs, errMs = part("maskinlägen", function() listModuleStates() pollModuleStates() end)
+        if not okMs then log("maskinläges-fel: %s", tostring(errMs)) end
+    end
     if isHost and together then
         local okC, errC = part("laddning", sendCharges)
         if not okC then log("el-fel: %s", tostring(errC)) end
@@ -1944,6 +2135,29 @@ end
 
 function M.handle(msg)
     if msg[1] == "switch" then handleSwitch(msg) return true end
+    if msg[1] == "cflow" then pcall(FLOW.receive, msg) return true end
+    if msg[1] == "mstates" then
+        local changed = 0
+        for key, st in (msg[3] or ""):gmatch("([^;=]+)=([%d%-]+)") do
+            pcall(function()
+                local a = resolve(key)
+                local m = a and a:GetComponentByClass(StaticFindObject(MODULE_CLASS))
+                if not (m and m:IsValid()) then return end
+                MS.seen[key] = tonumber(st)
+                if m:GetDesiredModuleState() ~= tonumber(st) then
+                    m:SetDesiredModuleState(tonumber(st))
+                    changed = changed + 1
+                end
+            end)
+        end
+        if changed > 0 then log("maskinlägen från värden: %d ändrade", changed) end
+        return true
+    end
+    if msg[1] == "mstate" then
+        local ok, err = pcall(handleModuleState, msg)
+        if not ok then log("maskinläges-fel: %s", tostring(err)) end
+        return true
+    end
     if msg[1] == "cable" then handleCable(msg) return true end
     if msg[1] == "sockact" then handleSocketAct(msg) return true end
     if msg[1] == "cdir" then handleDir(msg) return true end
@@ -1976,6 +2190,8 @@ function M.reset()
     lastShapeRound, shapeQueue, shapeSent, shapeWanted, shapeLast, shapeLogged, shapeBuilt, shapeSkip = -100, {}, {}, {}, {}, {}, {}, {}
     snapshotWanted, worldSince, readySent = false, nil, false
     pass, chargeSlice = nil, nil
+    resetModuleStates()
+    FLOW.forced, FLOW.last, FLOW.miss = {}, -100, {}
 end
 
 return M

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.29 — 2026-12-01
+
+Fixes a crash when the other player took out a tool, and syncs machines, cable flow and night egg sacks. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.
+
+- Fixed a crash ("Loading is stuck, flush will never finish") that could hit either player when the other one took out a tool such as the repair or dismantle tool.
+- Turning machines on or off (fabricator, recycler, generator, pump, motor) now shows for both players.
+- Fuel and power flowing through cables now shows for both players, not only for the one who loaded the machine.
+- Night egg sacks in the water now rise to the surface for the guest too, instead of sinking out of sight.
+- The other player now sits in the seat of the gyrocopter and other vehicles, instead of standing in the middle of it.
+- The guest's inventory is now saved per world when the host saves to a new slot, and is no longer wiped while sitting in a vehicle.
+
 ## 0.2.28 — 2026-12-01
 
 Boxes keep syncing after sea mines explode. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.

@@ -25,6 +25,7 @@ local remote = {}           -- key -> { buf = { {t, l, r} } }
 local physicsOff = {}       -- key -> true while this game's copy follows
 local lastScan = -100
 local driving               -- key of the vehicle this player drives
+local peerDrives = {}       -- key -> time of the last veh saying the other player drives it
 
 local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
@@ -120,12 +121,19 @@ function M.frame()
     end
 end
 
+-- The other player sits in a vehicle (a veh with driving set in the last second).
+function M.peerSeated()
+    local t = now()
+    for _, at in pairs(peerDrives) do if at and t - at < 1 then return true end end
+    return false
+end
+
 function M.init(netModule, logFn, localPCFn, nowFn, boatModule)
     net, log, localPC, now, boat = netModule, logFn, localPCFn, nowFn, boatModule
 end
 
 function M.reset()
-    vehicles, owner, sent, remote, physicsOff, lastScan, driving = {}, {}, {}, {}, {}, -100, nil
+    vehicles, owner, sent, remote, physicsOff, lastScan, driving, peerDrives = {}, {}, {}, {}, {}, -100, nil, {}
 end
 
 function M.tick()
@@ -139,6 +147,7 @@ function M.tick()
     end
     if mine ~= driving then
         log("fordon: %s", mine and ("jag kör " .. mine) or ("lämnade " .. tostring(driving)))
+        if mine and peerDrives[mine] and now() - peerDrives[mine] < 2 then log("fordon %s: jag satte mig fast den andra sitter i den", mine) end
         driving = mine
     end
     if mine and owner[mine] ~= "me" then
@@ -173,6 +182,18 @@ function M.handle(msg)
     end
     local a = actorOf(key)
     if a then setPhysics(key, a, false) end
+    -- One pilot: the copy of a vehicle the other player sits in is marked taken
+    -- here, so this player cannot get into the same seat (user 2026-12-01).
+    -- IsPossessed alone did not stop the second player (user 2026-12-01): the
+    -- copy's own interaction (enter) is switched off as well.
+    local drives = msg[10] == "1"
+    if a and drives ~= (peerDrives[key] ~= nil) then
+        pcall(function() a.IsPossessed = drives end)
+        local okI, errI = pcall(function() a.InteractiveObject:SetInteractiveState(not drives) end)
+        log("fordon %s: den andra %s, kopian upptagen %s, insteg %s", key, drives and "sitter i" or "klev ur", tostring(a.IsPossessed),
+            okI and (drives and "av" or "på") or tostring(errI))
+    end
+    peerDrives[key] = drives and now() or nil
     local st = tonumber(msg[11]) or now()
     local rem = remote[key] or { buf = {} }
     local off = now() - st

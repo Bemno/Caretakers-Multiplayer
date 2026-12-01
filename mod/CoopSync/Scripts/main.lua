@@ -751,7 +751,9 @@ local function ownBody(pawn)
     -- At the wheel the boat is the pawn and the character rides mounted on it
     -- (bMountCharacterWithVehicle): the boat's own place was sent and the other
     -- saw the driver standing mid-deck (user 2026-11-21).
-    if bodyIsPawn and not pawnIsChar and boat.isBoat(pawn) then
+    -- The same for every vehicle: in the gyro the puppet sat mid-rear, at the
+    -- vehicle's own place, for the other player (user 2026-12-01).
+    if bodyIsPawn and not pawnIsChar then
         local okD, d = pcall(function() return pawn:GetDriver() end)
         if okD and d and d:IsValid() then return d, true end
     end
@@ -862,7 +864,7 @@ local function handle(msg)
         if msg[1] ~= "pos" and #early < EARLY_MAX then early[#early + 1] = msg end
         return
     end
-    if doors.handle(msg) or ladders.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg, puppet) or drone.handle(msg) or power.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) then return end
+    if doors.handle(msg) or ladders.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg, puppet) or drone.handle(msg) or power.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) then return end
     local kind = msg[1]
     if kind == "pos" then
         local s = tonumber(msg[2])
@@ -994,6 +996,7 @@ local worldModules = {
     { "build", function() return build.tick() end, "bygge-fel" },
     { "weather", function() return weather.tick() end, "väder-fel" },
     { "ocean", function() return ocean.tick() end, "hav-fel" },
+    { "anim", function() return anim.load() end, "anim-fel" },
     { "npc", function() return npc.tick() end, "npc-fel" },
     { "swarms", function() return swarms.tick() end, "svärm-fel" },
     { "boxes", function() return boxes.tick() end, "lådor-fel" },
@@ -1158,6 +1161,7 @@ peerpower.init(net, log, localPC, realTime, function() return puppet end, peerin
 lamp.init(net, log, localPC, realTime, console, function() return puppet end)
 phone.init(net, log, realTime, function() return role == "host" end)
 anim.init(net, log)
+anim.seated = function() return vehicles.peerSeated() end
 paint.init(net, log, realTime, function() return role == "host" end)
 gear.init(net, log, localPC, realTime, function() return puppet end)
 -- The character even while driving: from the boat pawn the paint and gear came out

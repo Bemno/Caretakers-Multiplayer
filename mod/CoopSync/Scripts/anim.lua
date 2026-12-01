@@ -19,7 +19,11 @@ local ASSETS = {
     ladderDown = "/Game/Animations/UTA/AnimSeq_Traversal_Ladder_Slide_Down_Loop.AnimSeq_Traversal_Ladder_Slide_Down_Loop",
     aim = "/Game/Animations/Rifle/AS_Rifle_Aim.AS_Rifle_Aim",
     craft = "/Game/Animations/Crafting/AnimationSequence_Survival_Build_Crafting_GenericMovements_Loop.AnimationSequence_Survival_Build_Crafting_GenericMovements_Loop",
+    -- The game's seated idle (jet ski); the puppet stood upright in the gyro seat (user 2026-12-01).
+    seated = DIR .. "Manny/MM_Jetski_Idle.MM_Jetski_Idle",
 }
+-- Set by main: true while the other player sits in a vehicle (not the boat).
+M.seated = function() return false end
 -- The blueprint lays the crafting arms over the body by CraftWeight; one
 -- sequence at a time can only show them standing still.
 local CRAFT_WEIGHT, CRAFT_STILL = 0.3, 30
@@ -109,16 +113,30 @@ local blend = { x = 0, y = 0 }
 local cache = {}
 local lastLog = 0
 
-local function asset(key)
-    local a = cache[key]
+-- Animations are played from the frame hook, and LoadAsset there flushes async
+-- loading: "Loading is stuck, flush will never finish" took down the host and
+-- the guest when the other player's dismantle montage was not loaded yet
+-- (2026-12-01, since 0.2.26). The frame only finds what is loaded; the rest is
+-- loaded by M.load from the mod loop.
+local toLoad = {}   -- path -> cache key
+
+local function find(cacheKey, path)
+    local a = cache[cacheKey]
     if a and a:IsValid() then return a end
-    local path = ASSETS[key]
     a = StaticFindObject(path)
-    if not (a and a:IsValid()) then
+    if a and a:IsValid() then cache[cacheKey] = a return a end
+    toLoad[path] = cacheKey
+end
+
+local function asset(key) return find(key, ASSETS[key]) end
+
+function M.load()
+    for path, cacheKey in pairs(toLoad) do
+        toLoad[path] = nil
         local ok, loaded = pcall(LoadAsset, path)
-        a = ok and loaded or nil
+        if ok and loaded and loaded:IsValid() then cache[cacheKey] = loaded
+        else log("docka: kunde inte ladda %s", path) end
     end
-    if a and a:IsValid() then cache[key] = a return a end
 end
 
 local action        -- montage path waiting to be played on the puppet
@@ -135,7 +153,11 @@ end
 
 function M.handle(msg)
     if msg[1] == "amon" then
-        if msg[3] and msg[3]:find("^/Game/") then action, actionAt = msg[3], os.clock() end
+        if msg[3] and msg[3]:find("^/Game/") then
+            action, actionAt = msg[3], os.clock()
+            find(action, action)
+            M.load()
+        end
         return true
     end
     if msg[1] ~= "anim" then return false end
@@ -151,6 +173,7 @@ local function has(flag) return want.flags:find(flag, 1, true) ~= nil end
 
 -- Which asset, and the blend position or play rate for it.
 local function choose(moved)
+    if M.seated() then return "seated" end
     if has("L") then
         local down = want.ladder < 0
         return down and "ladderDown" or "ladderUp", nil, math.min(1.5, math.abs(want.ladder) / LADDER_RATE_REF)
@@ -175,16 +198,7 @@ end
 -- Called every frame with the puppet's mesh. Returns false before the first
 -- state has arrived (an older mod on the other side), so the caller keeps its
 -- speed-based animation.
-local function montage(path)
-    local a = cache[path]
-    if a and a:IsValid() then return a end
-    a = StaticFindObject(path)
-    if not (a and a:IsValid()) then
-        local ok, loaded = pcall(LoadAsset, path)
-        a = ok and loaded or nil
-    end
-    if a and a:IsValid() then cache[path] = a return a end
-end
+local function montage(path) return find(path, path) end
 
 -- The puppet plays a montage whole body, once, then goes back to locomotion.
 local function applyAction(skc, delay)

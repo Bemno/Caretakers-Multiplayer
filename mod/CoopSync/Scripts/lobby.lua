@@ -163,7 +163,12 @@ local function nextSaveName()
 end
 
 local function setWorld(name)
+    local was = home
     world, home = name, originOf(name)
+    -- The guest keeps its inventory per world name: told only at join, it went
+    -- on writing the old name after the host saved into another slot and
+    -- started empty there next time (user 2026-12-01).
+    if role == "host" and was and home ~= was then pcall(net.send, "worldname", home) end
 end
 
 local function readModList()

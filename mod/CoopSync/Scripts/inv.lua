@@ -112,7 +112,7 @@ local function survival(p) return p:GetComponentByClass(StaticFindObject(SURV)) 
 -- never frees (see boat.moveActor): an inventory whose item counts, last slot
 -- and battery have not changed is read in full again only every FULL_EVERY.
 local FULL_EVERY = 900
-local lastPrint, lastFull = nil, -1e9
+local lastPrint, lastFull, lastPath = nil, -1e9, nil
 
 local function fingerprint()
     local parts = {}
@@ -128,11 +128,14 @@ end
 local function save(path, extra)
     if not path then return end
     local okF, fp = pcall(fingerprint)
-    if okF and fp == lastPrint and os.time() - lastFull < FULL_EVERY then return end
+    -- A new file (the host saved into another slot, so the world has a new name)
+    -- is written even if nothing changed: skipped, the new slot's file stayed an
+    -- old one and 2an lost the grinder and backpack at the next start (2026-12-01).
+    if okF and fp == lastPrint and path == lastPath and os.time() - lastFull < FULL_EVERY then return end
     local lines, unreadable = snapshot()
     -- A partial file would lose the rest of the guest's things next time.
     if unreadable > 0 then return end
-    lastPrint, lastFull = okF and fp or nil, os.time()
+    lastPrint, lastFull, lastPath = okF and fp or nil, os.time(), path
     if type(extra) == "function" then extra = extra() end
     if extra then table.insert(lines, 1, extra) end
     local f = io.open(path, "w")
@@ -378,6 +381,10 @@ function M.tick(now)
     if not okW then pendingWorn = nil log("inventarie: tillstånd på marken: %s", tostring(errW)) end
     local p = localPC().Pawn
     if not (p and p:IsValid()) then return end
+    -- In a vehicle (gyro, boat wheel, drone) the pawn is the vehicle: its empty
+    -- boxes were read as the player's inventory and the file written empty
+    -- (user 2026-12-01). Nothing is read or written until back in the body.
+    if not p:IsA(StaticFindObject("/Script/Engine.Character")) then return end
     if lobby.role() == "host" then return hostTick(now, p) end
     if lobby.role() ~= "guest" or not lobby.guestKey() then return end
     includeVault = false
