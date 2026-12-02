@@ -66,3 +66,44 @@ jobs:
         with:
           name: release-files
           path: dist/Caretakers-Multiplayer-*
+
+  # Linux launcher (installer-linux/): AppImage built on Debian 12 so it runs on older distros too.
+  appimage:
+    needs: build
+    runs-on: ubuntu-latest
+    container: debian:bookworm
+    steps:
+      - name: Build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential curl ca-certificates git pkg-config file desktop-file-utils
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@v4
+
+      - name: Version
+        run: |
+          if [ '${{ github.ref_type }}' = tag ]; then v='${{ github.ref_name }}'; echo "VERSION=${v#v}" >> "$GITHUB_ENV"; else echo "VERSION=0.0.0" >> "$GITHUB_ENV"; fi
+
+      - name: Build AppImage
+        run: installer-linux/build-appimage.sh "$VERSION"
+
+      - name: Attest build provenance
+        if: github.ref_type == 'tag'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: installer-linux/dist/Caretakers-Multiplayer-Setup-${{ env.VERSION }}.AppImage
+
+      - name: Add to release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apt-get install -y --no-install-recommends gh
+          gh release upload '${{ github.ref_name }}' installer-linux/dist/Caretakers-Multiplayer-Setup-${{ env.VERSION }}.AppImage --clobber --repo '${{ github.repository }}'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-appimage
+          path: installer-linux/dist/Caretakers-Multiplayer-Setup-${{ env.VERSION }}.AppImage
