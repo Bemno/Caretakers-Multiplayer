@@ -2,7 +2,7 @@
 
 Made out of love for The Last Caretaker. Built for my two kids; perhaps someone else would like to give it a try.
 
-Linux (Steam + Proton, experimental)
+Windows and Linux (Steam + Proton, experimental)
 
 Beta: tested with 2 players, not much yet over Steam between two computers. Expect bugs. Testers and feedback are very welcome.
 
