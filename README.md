@@ -2,6 +2,8 @@
 
 Made out of love for The Last Caretaker. Built for my two kids; perhaps someone else would like to give it a try.
 
+Windows and Linux (Steam + Proton, experimental)
+
 Beta: tested with 2 players, also over Steam between two computers. Expect bugs. Testers and feedback are very welcome.
 
 Unofficial fan mod, not affiliated with the developers of The Last Caretaker.
