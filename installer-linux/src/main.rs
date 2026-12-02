@@ -18,39 +18,30 @@ const AMBER: Color32 = Color32::from_rgb(0xF2, 0xA3, 0x3A);
 const OK: Color32 = Color32::from_rgb(0x4F, 0xC3, 0xA1);
 const ERR: Color32 = Color32::from_rgb(0xE5, 0x64, 0x5A);
 
-fn de() -> bool {
-    std::env::var("LC_ALL").or_else(|_| std::env::var("LANG")).is_ok_and(|l| l.starts_with("de"))
-}
-
 fn t(key: &'static str) -> &'static str {
-    let d = de();
     match key {
-        "sub" => if d { "Linux-Launcher" } else { "Linux launcher" },
-        "game" => if d { "SPIEL" } else { "GAME" },
+        "sub" => "Linux launcher",
+        "game" => "GAME",
         "mod" => "MOD",
-        "missing" => if d { "Steam-Installation nicht gefunden" } else { "Steam install not found" },
-        "pick" => if d { "Ordner wählen …" } else { "Choose folder …" },
-        "change" => if d { "Ändern" } else { "Change" },
-        "bad_dir" => if d { "In diesem Ordner liegt The Last Caretaker nicht (Voyage.exe fehlt)." } else { "The Last Caretaker is not in this folder (Voyage.exe missing)." },
-        "none" => if d { "Nicht installiert" } else { "Not installed" },
-        "checking" => if d { "Suche neueste Version …" } else { "Checking latest version …" },
-        "offline" => if d { "Neueste Version nicht abrufbar" } else { "Could not check for updates" },
-        "uptodate" => if d { "Auf dem neuesten Stand" } else { "Up to date" },
-        "install" => if d { "Installieren" } else { "Install" },
-        "update" => if d { "Aktualisieren" } else { "Update" },
-        "reinstall" => if d { "Neu installieren" } else { "Reinstall" },
-        "play" => if d { "Starten" } else { "Play" },
-        "step_ue4ss" => "UE4SS …",
-        "step_mod" => if d { "Mod herunterladen …" } else { "Downloading mod …" },
-        "step_files" => if d { "Dateien kopieren …" } else { "Copying files …" },
-        "step_wine" => if d { "Proton einrichten …" } else { "Configuring Proton …" },
-        "step_done" => if d { "Fertig" } else { "Done" },
-        "installed_ok" => if d { "Installiert. Spiel jetzt starten!" } else { "Installed. You can start the game now!" },
-        "no_prefix" => if d {
-            "Installiert, aber Proton-Prefix fehlt. Starte das Spiel einmal über Steam und installiere erneut, oder setze die Startoption: WINEDLLOVERRIDES=\"dwmapi=n,b\" %command%"
-        } else {
-            "Installed, but the Proton prefix is missing. Start the game once from Steam and install again, or set the launch option: WINEDLLOVERRIDES=\"dwmapi=n,b\" %command%"
-        },
+        "missing" => "Steam install not found",
+        "pick" => "Choose folder …",
+        "change" => "Change",
+        "bad_dir" => "The Last Caretaker is not in this folder (Voyage.exe missing).",
+        "none" => "Not installed",
+        "checking" => "Checking latest version …",
+        "offline" => "Could not check for updates",
+        "uptodate" => "Up to date",
+        "install" => "Install",
+        "update" => "Update",
+        "reinstall" => "Reinstall",
+        "play" => "Play",
+        "step_ue4ss" => "Downloading UE4SS …",
+        "step_mod" => "Downloading mod …",
+        "step_files" => "Copying files …",
+        "step_wine" => "Configuring Proton …",
+        "step_done" => "Done",
+        "installed_ok" => "Installed. You can start the game now!",
+        "no_prefix" => "Installed, but the Proton prefix is missing. Start the game once from Steam and install again, or set the launch option: WINEDLLOVERRIDES=\"dwmapi=n,b\" %command%",
         _ => key,
     }
 }
