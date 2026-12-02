@@ -561,12 +561,29 @@ end
 -- crate and the guest fell through the whole boat.
 local fastenWithoutWeld
 
+-- Under way a weld changes the moving hull's body: a piece dropped on the deck at
+-- full throttle was welded in, the boat jerked the same second and lay 27/22
+-- degrees against the quay when the piece was taken away again (player report
+-- 2026-12-02), like machine output at the outlet before (2026-11-27).
+M.underwaySpeed = 50
+local function underway(parent)
+    local v = parent:GetOwner():GetVelocity()
+    return math.sqrt(v.X * v.X + v.Y * v.Y) > M.underwaySpeed
+end
+
 local function weldInto(comp, parent)
     pcall(function() comp:GetOwner():SetActorEnableCollision(true) end)
     -- On a boat whose physics runs in the other game the hull is placed every
     -- frame; each piece welded in shifted its body and the whole boat shook
     -- until the piece was picked up (2026-11-18). Fastened without welding.
     local okO, foreign = pcall(function() return not ownsBoatPhysics(parent:GetOwner()) end)
+    local okU, moving = pcall(underway, parent)
+    if okU and moving and not (okO and foreign) then
+        fastenWithoutWeld(comp, parent)
+        log("båten är under gång: fäst utan svetsning")
+        local pa = comp:GetAttachParent()
+        return pa ~= nil and pa:IsValid() and pa:GetAddress() == parent:GetAddress(), false
+    end
     if okO and foreign then
         fastenWithoutWeld(comp, parent)
         local pa = comp:GetAttachParent()

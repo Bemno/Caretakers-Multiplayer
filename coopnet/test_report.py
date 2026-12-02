@@ -2,6 +2,7 @@ import json
 import os
 import time
 
+import re
 import report
 
 
@@ -347,3 +348,13 @@ def test_scrub_linux_home():
 
 def test_platform_names_the_os():
     assert report.platform().startswith("os=windows build=")
+
+
+def test_header_names_transport_and_controllers(tmp_path):
+    post = FakePost()
+    p = _game(tmp_path, "one")
+    s = report.Sender("https://discord.test/hook", p, time.time() - 60, post=post, spawn=lambda f: f(), transport=lambda: "steam")
+    s.command(SEND)
+    payload = json.loads(post.calls[0][1].split(b'Content-Type: application/json\r\n\r\n')[1].split(b"\r\n--")[0])
+    assert "net=steam" in payload["content"]
+    assert re.search(r"pads=(\d|\?)", payload["content"])

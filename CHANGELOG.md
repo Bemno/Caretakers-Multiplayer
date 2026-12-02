@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.31 — 2026-12-02
+
+Fixes the boat jerking and tipping over when something is dropped on the deck while driving, and bug reports from the game now tell us much more. Still a beta for 2 players; feedback is very welcome.
+
+- Boat: items dropped on the deck while the boat is moving are fastened to it instead of being welded into the hull, which could make the boat jerk and tip over (thanks Zanek31 for the report and screenshot)
+- Bug reports: the header now shows Steam or LAN, fps, ping between the players, window mode and whether a controller is plugged in
+- Bug reports: both games write down the boat's tilt, speed, anchors and mooring, where each player is and what they did in the last 30 seconds when a report is sent
+
 ## 0.2.30 — 2026-12-02
 
 Linux support (experimental) with a new AppImage launcher by WeslieDE, sharks no longer wait at the boat when a world loads, and vehicle damage is shared. Still a beta for 2 players; feedback is very welcome.

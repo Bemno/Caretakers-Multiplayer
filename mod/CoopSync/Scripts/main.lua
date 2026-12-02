@@ -65,6 +65,7 @@ local peerinv = require("peerinv")
 local peerpower = require("peerpower")
 local text = require("text")
 local bugreport = require("bugreport")
+local reportstate = require("reportstate")
 -- Local additions on the developer's machine (not released): lokal\ next to Scripts.
 local function localModule(name)
     local f = loadfile("ue4ss/Mods/CoopSync/lokal/" .. name .. ".lua")
@@ -818,6 +819,7 @@ end
 
 -- Echo test: the host pings, the guest answers, the host reports round trips.
 local pingSent, pongs, rttSum, rttMax, lastPing = 0, 0, 0, 0, 0
+local rttLast
 
 local worldSince
 -- The guest keeps the host's world messages until its own world has settled
@@ -897,6 +899,7 @@ local function handle(msg)
         if rtt > rttMax then rttMax = rtt end
         if pongs % 20 == 0 then
             log("eko: %d skickade, %d svar, snitt %.0f ms, max %.0f ms (senaste 20)", pingSent, pongs, rttSum / 20, rttMax)
+            rttLast = { avg = rttSum / 20, max = rttMax }
             rttSum, rttMax = 0, 0
         end
     end
@@ -1042,6 +1045,7 @@ local function tick()
     if levelName() == "Empty" then worldSince = nil posReady, posBuf = false, {} death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() return end
     worldSince = worldSince or realTime()
     updateSettle()
+    timed("rapportnot", reportstate.tick)
     if role == "guest" and levelName() == "VoyageWorld2" then
         local since = realTime() - worldSince
         local p = localPC().Pawn
@@ -1148,6 +1152,7 @@ menu.init(lobby, log, localPC, friends)
 death.init(log, localPC, function() return puppet end)
 pausemenu.init(log, localPC, lobby)
 bugreport.init(log)
+reportstate.init(localPC, function() return puppet end, function() return role end, levelName, function() return rttLast end)
 prog.init(net, log, localPC, realTime)
 inv.init(log, localPC, lobby, ioName, props)
 build.init(net, log, realTime, props, console, localPC)

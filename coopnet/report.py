@@ -150,6 +150,18 @@ def platform():
     return f"os=linux wine={get().decode('ascii', 'replace')}"
 
 
+def gamepads():
+    """pads=N: XInput controllers plugged in (a controller can keep the game's menus
+    from taking the mouse and keyboard; player report 2026-12-02)."""
+    import ctypes
+    try:
+        xi = ctypes.WinDLL("xinput1_4")
+    except OSError:
+        return "pads=?"
+    state = ctypes.create_string_buffer(16)
+    return f"pads={sum(1 for i in range(4) if xi.XInputGetState(i, state) == 0)}"
+
+
 def scrub(text, names):
     text = USER_RE.sub("<user>", text)
     text = HOME_RE.sub("<home>", text)
@@ -232,8 +244,9 @@ class Sender:
     """report|<seq>|send|<id>|<now|last>|<names>|<header>|<text> and
     report|<seq>|dismiss and report|<seq>|names|<a,b> from Lua; answers report|0|sent|failed|disabled."""
 
-    def __init__(self, webhook, paths, session_start, post=http_post, spawn=_thread, clock=time.monotonic):
+    def __init__(self, webhook, paths, session_start, post=http_post, spawn=_thread, clock=time.monotonic, transport=lambda: "?"):
         self.webhook, self.paths, self.session_start = webhook, paths, session_start
+        self.transport = transport
         self.post, self.spawn, self.clock = post, spawn, clock
         self.events, self.lock = [], threading.Lock()
         self.done_ids, self.last_send = set(), None
@@ -324,7 +337,7 @@ class Sender:
             data, dropped = build_zip(src, names)
             role = (re.search(r"role=(\w+)", header) or [None, self.paths.io_name])[1]
             content = (f"**Bug report {rid}** ({which}, crash: {'yes' if info.get('crashed') else 'no'})\n"
-                       f"{scrub(header, names)} {environment(self.paths)} {platform()}\n> {scrub(text.strip(), names) or '(no text)'}")
+                       f"{scrub(header, names)} net={self.transport()} {environment(self.paths)} {platform()} {gamepads()}\n> {scrub(text.strip(), names) or '(no text)'}")
             if dropped:
                 content += f"\nLeft out (too big): {', '.join(dropped)}"
             body, ctype = multipart({"content": content[:2000], "allowed_mentions": {"parse": []}},

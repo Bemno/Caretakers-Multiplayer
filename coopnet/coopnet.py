@@ -181,7 +181,9 @@ class Bridge:
         self.social = social.Social()
         self.social.peer_fn = lambda: self.game.peer_id() if hasattr(self.game, "peer_id") else None
         self.updater = None
-        self.reporter = report.Sender(report.load_webhook(), report.Paths(io_dir, os.environ.get("LOCALAPPDATA", "")), time.time())
+        kinds = {"SteamLink": "steam", "LanLink": "lan", "UdpLink": "udp"}
+        self.reporter = report.Sender(report.load_webhook(), report.Paths(io_dir, os.environ.get("LOCALAPPDATA", "")), time.time(),
+                                      transport=lambda: kinds.get(type(self.game).__name__, type(self.game).__name__))
 
     def to_lua(self, lines):
         with open(self.in_path, "ab") as f:

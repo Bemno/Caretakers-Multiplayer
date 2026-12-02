@@ -1449,6 +1449,7 @@ local function diagnose(t, dt, luaMs)
         diag.base = (mb and mb:IsValid()) and (mb:GetOwner():GetClass():GetFName():ToString() .. "/" .. mb:GetFName():ToString()) or "ingen"
     end) end
     if t - diag.at >= 5 then
+        if diag.at > 0 then M.fps = diag.frames / (t - diag.at) end
         if diag.frames > 0 then
             log("diagnos: %d bildrutor, längsta %.0f ms, %d över 25 ms, mod %.2f ms snitt %.2f max per bildruta, gubbe mot båt max %.1f cm/bildruta, bas %s, %s",
                 diag.frames, diag.maxDt * 1000, diag.slow, diag.luaSum / diag.frames, diag.luaMax, diag.relMax, diag.base,
@@ -1762,6 +1763,21 @@ M.keyOf = keyOf
 function M.find(key)
     local b = boats[key]
     if b and usable(key, b) then return b end
+end
+
+-- For bug reports: each boat's tilt, speed, anchors and who moves it.
+function M.describe()
+    local out = {}
+    for key, b in pairs(boats) do
+        if usable(key, b) then
+            local r, v = b:K2_GetActorRotation(), b:GetVelocity()
+            local okA, anch = pcall(function() return b.AnchorsDropped end)
+            out[#out + 1] = string.format("%s lutning %.0f/%.0f grader (pitch/roll), fart %.0f cm/s, ankare %s, %s%s",
+                key, RotP(r) or 0, r.Roll, math.sqrt(v.X ^ 2 + v.Y ^ 2 + v.Z ^ 2), okA and tostring(anch) or "?",
+                M.peerControls(key) and "den andra styr" or "jag styr", M.moored and string.format(", förtöjd med %d linor", #M.mooringCables) or "")
+        end
+    end
+    return #out > 0 and table.concat(out, "; ") or "ingen båt"
 end
 
 -- No hull damage while a line is in and for a while after the last is out: the
