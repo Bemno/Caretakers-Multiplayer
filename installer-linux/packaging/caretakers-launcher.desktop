@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Caretakers Multiplayer
+Comment=Install, update and start the co-op mod for The Last Caretaker
+Exec=caretakers-launcher
+Icon=caretakers-launcher
+Categories=Game;
+Terminal=false
+StartupWMClass=tk.weslie.CaretakersLauncher
