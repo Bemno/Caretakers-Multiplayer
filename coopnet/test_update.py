@@ -81,3 +81,55 @@ def test_bad_checksum_is_refused(tmp_path):
 
 def test_game_dir(tmp_path):
     assert update.game_dir(mod(tmp_path)) == tmp_path
+
+
+def _zip(version):
+    import io, zipfile
+    buf = io.BytesIO()
+    base = "Voyage/Binaries/Win64/ue4ss/Mods/CoopSync"
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(f"{base}/Scripts/main.lua", f"-- {version}")
+        z.writestr(f"{base}/coopnet/coopnet.exe", b"MZ new")
+        z.writestr(f"{base}/update.ini", f"[update]\nversion={version}\n")
+        z.writestr("../outside.txt", "no")
+    return buf.getvalue()
+
+
+def wine_release(tag, data):
+    return {"tag_name": tag, "assets": [
+        {"name": f"Caretakers-Multiplayer-Setup-{tag[1:]}.exe", "browser_download_url": "https://x/setup.exe", "digest": "sha256:00"},
+        {"name": f"Caretakers-Multiplayer-{tag[1:]}-manual.zip", "browser_download_url": f"https://x/Caretakers-Multiplayer-{tag[1:]}-manual.zip",
+         "size": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()},
+    ]}
+
+
+def test_wine_installs_the_manual_zip(tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(update.os, "startfile", started.append, raising=False)
+    d = mod(tmp_path)
+    (d / "coopnet").mkdir()
+    (d / "coopnet" / "coopnet.exe").write_bytes(b"MZ old")
+    data = _zip("0.3.0")
+    u = update.Updater(d, fake(wine_release("v0.3.0", data), data), wine=True)
+    u.check()
+    assert events(u) == ["update|0|available|0.3.0"]
+    u.command(["get"])
+    assert events(u)[-1] == "update|0|ready|0.3.0"
+    assert u.ready.endswith("-manual.zip")
+    assert u.install()
+    assert (d / "coopnet" / "coopnet.exe").read_bytes() == b"MZ new"
+    assert (d / "coopnet" / "coopnet.exe.old").read_bytes() == b"MZ old"
+    assert "version=0.3.0" in (d / "update.ini").read_text()
+    assert (d / "Scripts" / "main.lua").read_text() == "-- 0.3.0"
+    assert not (tmp_path.parent / "outside.txt").exists()
+    assert started == ["steam://rungameid/1783560"]
+    update.Updater(d, fake(wine_release("v0.3.0", data), data), wine=True)
+    assert not list(d.rglob("*.old"))
+
+
+def test_wine_without_ini_reads_release_lua(tmp_path):
+    d = mod(tmp_path, version=None)
+    (d / "Scripts").mkdir()
+    (d / "Scripts" / "release.lua").write_text('return "0.2.30"\n')
+    assert update.Updater(d, fake(release("v0.3.0")), wine=True).version == (0, 2, 30)
+    assert not update.Updater(d, fake(release("v0.3.0")), wine=False).enabled

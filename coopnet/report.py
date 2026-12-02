@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 import urllib.request
@@ -25,6 +26,8 @@ TEXT_EXT = (".log", ".txt", ".xml", ".runtime-xml", ".json", ".ini")
 MIN_GAP = 60
 AGENT = "CaretakersMultiplayer (https://github.com/Bemno/Caretakers-Multiplayer)"
 USER_RE = re.compile(r"[A-Za-z]:[\\/]+users[\\/]+[^\\/\s\"'<>|]+", re.I)
+# Under Proton the Linux home shows up as Z:\home\<name> or /home/<name>.
+HOME_RE = re.compile(r"(?:[A-Za-z]:)?[\\/]+(?:var[\\/]+)?home[\\/]+[^\\/\s\"'<>|]+", re.I)
 SID_RE = re.compile(r"7656119\d{10}")
 CRASH_ID_RE = re.compile(r"<(MachineId|LoginId|EpicAccountId|UserName)>[^<]*</\1>")
 IP_RE = re.compile(r"(?<![\d.])(?!0\.0\.0\.0|127\.)(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
@@ -135,8 +138,21 @@ def environment(paths, steamapps=None):
     return f"build={build} ue4ss={ue4ss}"
 
 
+def platform():
+    """os=windows build=N, or os=linux wine=X under Proton (Wine's ntdll exports wine_get_version)."""
+    import ctypes
+    try:
+        get = ctypes.WinDLL("ntdll").wine_get_version
+    except (OSError, AttributeError):
+        win = getattr(sys, "getwindowsversion", None)
+        return f"os=windows build={win().build}" if win else "os=?"
+    get.restype = ctypes.c_char_p
+    return f"os=linux wine={get().decode('ascii', 'replace')}"
+
+
 def scrub(text, names):
     text = USER_RE.sub("<user>", text)
+    text = HOME_RE.sub("<home>", text)
     text = SID_RE.sub(lambda m: "sid-" + hashlib.sha256(m.group().encode()).hexdigest()[:8], text)
     text = CRASH_ID_RE.sub(r"<\1></\1>", text)
     text = IP_RE.sub("<ip>", text)
@@ -308,7 +324,7 @@ class Sender:
             data, dropped = build_zip(src, names)
             role = (re.search(r"role=(\w+)", header) or [None, self.paths.io_name])[1]
             content = (f"**Bug report {rid}** ({which}, crash: {'yes' if info.get('crashed') else 'no'})\n"
-                       f"{scrub(header, names)} {environment(self.paths)}\n> {scrub(text.strip(), names) or '(no text)'}")
+                       f"{scrub(header, names)} {environment(self.paths)} {platform()}\n> {scrub(text.strip(), names) or '(no text)'}")
             if dropped:
                 content += f"\nLeft out (too big): {', '.join(dropped)}"
             body, ctype = multipart({"content": content[:2000], "allowed_mentions": {"parse": []}},

@@ -561,6 +561,41 @@ function M.frame()
     end
 end
 
+-- A shark is saved where it was and comes back there: one that circled the boat
+-- (the host aims it at the guest in the water) was at the boat again at every
+-- load (2026-11-23). The host removes sharks near a boat once per load; the
+-- guest hides what the host lacks. Looks for 20 s once the boats are found (a
+-- shark may turn active a little later), gives up without boats after a minute.
+local CLEAR_RADIUS, CLEAR_WINDOW, CLEAR_GIVEUP = 10000, 20, 60
+local clearedAt, clearSince
+M.boats = nil                -- function returning the boats (set by main.lua)
+
+local function clearNearBoat()
+    clearSince = clearSince or now()
+    if clearedAt and now() - clearedAt > CLEAR_WINDOW then return end
+    if now() - clearSince > CLEAR_GIVEUP and not clearedAt then return end
+    local boats = M.boats and M.boats() or {}
+    if next(boats) == nil then return end
+    clearedAt = clearedAt or now()
+    local spots = {}
+    for _, b in pairs(boats) do spots[#spots + 1] = b:K2_GetActorLocation() end
+    for key, a in pairs(npcs) do
+        pcall(function()
+            if not a:IsValid() or not a:GetClass():GetFName():ToString():find("Shark", 1, true) then return end
+            local l = a:K2_GetActorLocation()
+            for _, s in ipairs(spots) do
+                local d = dist(l, s)
+                if d < CLEAR_RADIUS then
+                    log("npc: haj %s %.0f m från båten vid laddningen, tas bort", key, d / 100)
+                    npcs[key] = nil
+                    a:K2_DestroyActor()
+                    return
+                end
+            end
+        end)
+    end
+end
+
 -- --------------------------------------------------------------------------
 
 function M.init(netModule, logFn, localPCFn, nowFn, consoleFn, host)
@@ -571,12 +606,14 @@ function M.reset()
     npcs, lastScan, lastList, remote, hostList, hostListAt = {}, -100, -100, {}, nil, nil
     copies, tamed, hidden, pending, clockOffset = {}, {}, {}, nil, {}
     owner, lastSwitch, healthSeen, deadKeys = {}, {}, {}, {}
+    clearedAt, clearSince = nil, nil
 end
 
 local lastMirror = -100
 function M.tick()
     scan()
     if isHost then
+        clearNearBoat()
         sendAll()
         local ok, err = pcall(hunt)
         if not ok then log("npc-jakt-fel: %s", tostring(err)) end

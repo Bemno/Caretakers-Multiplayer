@@ -98,6 +98,54 @@ local function send(key, a)
         string.format("%.3f", t))
 end
 
+-- Condition: the gyro was "all broken" in one game only (user 2026-12-01). A vehicle's
+-- condition is its module's durability. The owner (driver) sends every change (repairs
+-- by the other player reach the owner through repair.lua); the other game repairs up
+-- with Repair or, lower, takes ApplyDamage (bench 2026-12-02: 10 damage took 20 off the
+-- gyro) and repairs any overshoot. The game then cuts the gyro's petrol to 0.8 per
+-- durability, as it did in the driver's game.
+local DUR_EVERY, DUR_STEP = 1, 0.5
+local durSeen, durSet, durAt = {}, {}, -100
+
+local function moduleOf(a)
+    local m = a:GetComponentByClass(StaticFindObject("/Script/Voyage.VoyageModuleComponent"))
+    if m and m:IsValid() then return m end
+end
+
+local function sendDurability()
+    if now() - durAt < DUR_EVERY then return end
+    durAt = now()
+    for key in pairs(vehicles) do
+        local a = actorOf(key)
+        local m = a and moduleOf(a)
+        if m then
+            local d = m:GetDurability()
+            local last = durSeen[key]
+            durSeen[key] = d
+            local echo = durSet[key] and math.abs(d - durSet[key]) < DUR_STEP
+            if last and math.abs(d - last) >= DUR_STEP and not echo and owner[key] == "me" then
+                durSet[key] = nil
+                net.send("vdur", key, f1(d))
+            end
+        end
+    end
+end
+
+local function setDurability(key, want)
+    local a = actorOf(key)
+    local m = a and moduleOf(a)
+    if not (m and want) then return end
+    local cur = m:GetDurability()
+    if cur > want + DUR_STEP then
+        StaticFindObject("/Script/Engine.Default__GameplayStatics"):ApplyDamage(a, cur - want, nil, nil, nil)
+        cur = m:GetDurability()
+    end
+    if cur < want - DUR_STEP then m:Repair(want - cur) end
+    durSet[key] = want
+    durSeen[key] = m:GetDurability()
+    log("fordon %s: skick %.1f från den andra, här nu %.1f", key, want, durSeen[key])
+end
+
 local function wrap(a) return (a + 180) % 360 - 180 end
 
 local function lerp(a, b, k) return a + (b - a) * k end
@@ -134,6 +182,7 @@ end
 
 function M.reset()
     vehicles, owner, sent, remote, physicsOff, lastScan, driving, peerDrives = {}, {}, {}, {}, {}, -100, nil, {}
+    durSeen, durSet, durAt = {}, {}, -100
 end
 
 function M.tick()
@@ -157,6 +206,8 @@ function M.tick()
         if a then setPhysics(mine, a, true) end
         log("fordon %s: jag kör, jag äger", mine)
     end
+    local okD, errD = pcall(sendDurability)
+    if not okD then log("fordon-skick: %s", tostring(errD)) end
     for key, who in pairs(owner) do
         if who == "me" then
             local a = actorOf(key)
@@ -169,6 +220,11 @@ function M.tick()
 end
 
 function M.handle(msg)
+    if msg[1] == "vdur" then
+        local ok, err = pcall(setDurability, msg[3], tonumber(msg[4]))
+        if not ok then log("fordon-skick: %s", tostring(err)) end
+        return true
+    end
     if msg[1] ~= "veh" then return false end
     local key = msg[3]
     if key == driving then return true end      -- the driver keeps it

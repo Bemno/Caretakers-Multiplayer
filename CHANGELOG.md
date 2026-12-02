@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.30 — 2026-12-02
+
+Linux support (experimental) with a new AppImage launcher by WeslieDE, sharks no longer wait at the boat when a world loads, and vehicle damage is shared. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.
+
+- Linux (Steam + Proton, experimental): new `Caretakers-Multiplayer-Setup-x.y.z.AppImage` launcher by WeslieDE that installs, updates and starts the mod
+- The in-game update button now also works on Linux
+- Bug reports now show whether they come from Windows or Linux
+- Sharks no longer circle the boat every time a world is loaded
+- Vehicle damage (gyrocopter and others) is the same for both players
+
 ## 0.2.29 — 2026-12-01
 
 Fixes a crash when the other player took out a tool, and syncs machines, cable flow and night egg sacks. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.

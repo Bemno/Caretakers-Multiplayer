@@ -12,6 +12,7 @@ Get the latest version under [Releases](https://github.com/Bemno/Caretakers-Mult
 
 - **Installer:** run `Caretakers-Multiplayer-Setup-x.y.z.exe`. It finds the game through Steam's library list. Windows may say *Windows protected your PC* because the mod is not code signed. Click **More info**, then **Run anyway**.
 - **Manual:** install [UE4SS v4.0.0](https://github.com/UE4SS-RE/RE-UE4SS/releases/tag/v4.0.0) into `Voyage\Binaries\Win64`, then extract `Caretakers-Multiplayer-x.y.z-manual.zip` into the game folder (the one with `Voyage.exe`).
+- **Linux** (Steam + Proton, experimental): run `Caretakers-Multiplayer-Setup-x.y.z.AppImage` (make it executable first). It installs, updates and starts the mod. Made by [WeslieDE](https://github.com/WeslieDE); see [installer-linux](installer-linux/README.md).
 
 Start the game and click **Multiplayer**. Both players need the same version.
 

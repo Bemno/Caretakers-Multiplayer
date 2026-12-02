@@ -15,7 +15,9 @@ INSTALL = """**Install**
 3. If the game folder isn't found, pick the one with `Voyage.exe`.
 4. Start the game and click **Multiplayer**. Both players need the same version.
 
-**Manual install** (no installer): install [UE4SS v4.0.0](https://github.com/UE4SS-RE/RE-UE4SS/releases/tag/v4.0.0) into `Voyage\\Binaries\\Win64`, then extract `Caretakers-Multiplayer-{v}-manual.zip` into the game folder (the one with `Voyage.exe`) and let it merge the `Voyage` folder."""
+**Manual install** (no installer): install [UE4SS v4.0.0](https://github.com/UE4SS-RE/RE-UE4SS/releases/tag/v4.0.0) into `Voyage\\Binaries\\Win64`, then extract `Caretakers-Multiplayer-{v}-manual.zip` into the game folder (the one with `Voyage.exe`) and let it merge the `Voyage` folder.
+
+**Linux** (Steam + Proton, experimental, made by WeslieDE): download `Caretakers-Multiplayer-Setup-{v}.AppImage`, make it executable and run it. It installs, updates and starts the mod."""
 
 VERIFY = """**Verify the download**
 These files were built by GitHub Actions from the source code in this repo at tag `v{v}` ([build log]({run})). Nothing is built on a private computer. The installer carries the official, unmodified UE4SS v4.0.0, downloaded and checked against its SHA-256 during the build.

@@ -1153,6 +1153,7 @@ inv.init(log, localPC, lobby, ioName, props)
 build.init(net, log, realTime, props, console, localPC)
 build.peerLocation = function() return puppet and puppet:IsValid() and puppet:K2_GetActorLocation() or nil end
 npc.peer = function() return puppet end
+npc.boats = boat.list
 loading.init(log, localPC, console)
 mapicons.init(net, log, realTime)
 peerinv.init(net, log, localPC, realTime, boxes, console, function() return puppet end)

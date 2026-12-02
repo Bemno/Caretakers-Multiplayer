@@ -337,3 +337,13 @@ def test_environment_without_files(tmp_path):
 def test_steamapps_above_the_game():
     p = report.Paths(r"D:\Lib\steamapps\common\Voyage\Voyage\Binaries\Win64\ue4ss\Mods\CoopSync\io\main", "x")
     assert report.steamapps_of(p) == r"D:\Lib\steamapps"
+
+
+def test_scrub_linux_home():
+    assert report.scrub(r"Z:\home\kalle\.steam\steam", []) == r"<home>\.steam\steam"
+    assert report.scrub("open /home/kalle/.local/share/Steam", []) == "open <home>/.local/share/Steam"
+    assert report.scrub("/var/home/kalle/x", []) == "<home>/x"
+
+
+def test_platform_names_the_os():
+    assert report.platform().startswith("os=windows build=")

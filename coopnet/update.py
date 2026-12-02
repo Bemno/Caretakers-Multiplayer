@@ -10,9 +10,12 @@ import hashlib
 import json
 import os
 import pathlib
+import re
+import shutil
 import tempfile
 import threading
 import urllib.request
+import zipfile
 
 import tls
 
@@ -35,13 +38,35 @@ def read_ini(path):
     return dict(cp["update"])
 
 
-def pick_setup(release):
+def under_wine():
+    try:
+        import ctypes
+        return hasattr(ctypes.WinDLL("ntdll"), "wine_get_version")
+    except (OSError, AttributeError):
+        return False
+
+
+def pick_setup(release, wine=False):
+    """The Windows installer, or under Wine (Linux, Proton) the manual zip:
+    the installer's Windows logic does not fit a Proton prefix."""
     for a in release.get("assets", []):
-        if a.get("name", "").startswith(SETUP_PREFIX) and a["name"].endswith(".exe"):
+        name = a.get("name", "")
+        if name.endswith("-manual.zip") if wine else (name.startswith(SETUP_PREFIX) and name.endswith(".exe")):
             digest = a.get("digest") or ""
             if digest.startswith("sha256:"):
                 return a["browser_download_url"], digest[7:].lower(), a.get("size", 0)
     return None
+
+
+def release_version(mod_dir):
+    """The Linux launcher installs without update.ini; Scripts/release.lua
+    (return "x.y.z") carries the version in every release."""
+    try:
+        text = pathlib.Path(mod_dir, "Scripts", "release.lua").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    m = re.search(r'"([\d.]+)"', text)
+    return {"version": m.group(1)} if m else None
 
 
 def game_dir(mod_dir):
@@ -50,9 +75,14 @@ def game_dir(mod_dir):
 
 
 class Updater:
-    def __init__(self, mod_dir, fetch=None):
+    def __init__(self, mod_dir, fetch=None, wine=None):
         self.mod_dir = mod_dir
+        self.wine = under_wine() if wine is None else wine
+        if mod_dir:
+            remove_old(game_dir(mod_dir))
         ini = read_ini(os.path.join(mod_dir, "update.ini")) if mod_dir else None
+        if not ini and self.wine and mod_dir:
+            ini = release_version(mod_dir)
         self.enabled = bool(ini) and ini.get("enabled", "1") != "0"
         self.version = parse_version(ini.get("version", "")) if ini else None
         self.fetch = fetch or self._fetch
@@ -112,7 +142,7 @@ class Updater:
     def _check(self):
         release = json.loads(self.fetch(API))
         latest = parse_version(release.get("tag_name", ""))
-        asset = pick_setup(release)
+        asset = pick_setup(release, self.wine)
         if not latest or not asset:
             return
         print(f"coopnet: senaste version {latest}, egen {self.version}", flush=True)
@@ -127,7 +157,7 @@ class Updater:
     def _download(self):
         url, sha, size = self.asset
         version = ".".join(map(str, self.latest))
-        dest = pathlib.Path(tempfile.gettempdir()) / f"{SETUP_PREFIX}{version}.exe"
+        dest = pathlib.Path(tempfile.gettempdir()) / url.rsplit("/", 1)[-1]
         step = [-1]
 
         def progress(got, total):
@@ -157,8 +187,44 @@ class Updater:
         installer starts the game through Steam (runasoriginaluser)."""
         if not self.ready:
             return False
+        if self.wine:
+            return self._install_zip()
         import ctypes
         params = f'/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTGAME=1 /DIR="{game_dir(self.mod_dir)}"'
         r = ctypes.windll.shell32.ShellExecuteW(None, "runas", self.ready, params, None, 0)
         print(f"coopnet: installerar {self.ready}: {r}", flush=True)
         return r > 32
+
+    def _install_zip(self):
+        """Linux: the manual zip over the game folder. coopnet.exe is still
+        running, so every existing file is moved aside first (*.old, removed at
+        the next start); then the game is started again through Steam."""
+        game = game_dir(self.mod_dir)
+        with zipfile.ZipFile(self.ready) as z:
+            for info in z.infolist():
+                parts = pathlib.PurePosixPath(info.filename).parts
+                if info.is_dir() or not parts or parts[0] != "Voyage" or ".." in parts:
+                    continue
+                dest = game.joinpath(*parts)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if dest.exists():
+                    old = dest.with_name(dest.name + ".old")
+                    old.unlink(missing_ok=True)
+                    dest.replace(old)
+                with z.open(info) as src, open(dest, "wb") as f:
+                    shutil.copyfileobj(src, f)
+        print(f"coopnet: installerade {self.ready} i {game}", flush=True)
+        try:
+            os.startfile("steam://rungameid/1783560")
+        except OSError as e:
+            print(f"coopnet: kunde inte starta spelet igen: {e}", flush=True)
+        return True
+
+
+def remove_old(game):
+    mod = pathlib.Path(game) / "Voyage" / "Binaries" / "Win64" / "ue4ss" / "Mods" / "CoopSync"
+    for p in mod.rglob("*.old") if mod.is_dir() else ():
+        try:
+            p.unlink()
+        except OSError:
+            pass
