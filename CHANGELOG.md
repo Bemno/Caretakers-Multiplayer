@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.33 — 2026-12-05
+
+Fixes boats that would not drive because the engines ended up on for one player and off for the other, and quests now count for both players. Still a beta for 2 players; feedback is very welcome.
+
+- Engines: one press of an engine switch now turns the engine on or off the same way for both players (it could end up off for one of them until both flipped it)
+- Quests: a quest finished by one player is now finished for the other too, so it no longer starts over after the next load
+- Quests are written to the log, so bug reports show what happened to them
+
 ## 0.2.32 — 2026-12-05
 
 Doors, elevators, egg sacks and cables now match much better between the two players. Still a beta for 2 players; feedback is very welcome.

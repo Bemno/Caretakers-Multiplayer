@@ -30,6 +30,7 @@ local net = require("net")
 local spy = require("spy")
 local doors = require("doors")
 local ladders = require("ladders")
+local quests = require("quests")
 local props = require("props")
 local drops = require("drops")
 local power = require("power")
@@ -866,7 +867,7 @@ local function handle(msg)
         if msg[1] ~= "pos" and #early < EARLY_MAX then early[#early + 1] = msg end
         return
     end
-    if doors.handle(msg) or ladders.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg, puppet) or drone.handle(msg) or power.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) then return end
+    if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg, puppet) or drone.handle(msg) or power.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) then return end
     local kind = msg[1]
     if kind == "pos" then
         local s = tonumber(msg[2])
@@ -1036,7 +1037,7 @@ local function tick()
         -- Left a world (the guest follows the host to a reload or another world):
         -- nothing of the old world carries over into the next one.
         early = {}
-        props.reset() power.reset() drops.reset() doors.reset() ladders.reset() prog.reset()
+        props.reset() power.reset() drops.reset() doors.reset() ladders.reset() prog.reset() quests.reset()
     end
     if levelName() == "Empty" then settledAt, calmSince, lastTickAt = nil, nil, nil end
     -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
@@ -1067,6 +1068,7 @@ local function tick()
     armFallGuard()
     doors.flush()
     timed("stegar", ladders.tick, realTime())
+    timed("uppdrag", quests.tick, realTime())
     timed("däck", refreshDeck)
     posReady = true
     -- Sent from the frame hook; here only when that has stopped running.
@@ -1113,6 +1115,7 @@ net.init(ioName)
 log("laddad (%s), roll %s, sparplats %s, ansluter %s", ioName, tostring(cmdRole), tostring(slot), tostring(join))
 doors.init(net, log)
 ladders.init(net, log)
+quests.init(net, log, localPC)
 props.init(net, log, localPC, realTime)
 drops.init(net, log, localPC, realTime, props)
 local npcFrameAdded = false

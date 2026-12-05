@@ -118,6 +118,12 @@ end
 
 local switchQueue = {}
 
+-- Buttons of one module whose names differ only in a trailing number.
+local function groupOf(key)
+    if key:sub(1, 1) ~= "c" then return nil end
+    return "group " .. (key:gsub("%d+$", ""))
+end
+
 -- The hook only queues the path; all work happens on the mod tick. A UObject
 -- kept from a hook until a later tick crashed UE4SS when Lua collected it.
 local function onSwitch(ctx)
@@ -138,6 +144,16 @@ local function processSwitch(path)
     -- IsOn lags the lever, so a quick on-off from the peer looked like local
     -- changes and the two games bounced the switch between them.
     if (quietSwitch[key] or 0) > now() then return end
+    -- An engine's two buttons (SwitchEngine, SwitchEngine1) move together: one press
+    -- is sent once, or the peer toggled the engine twice (bench 2026-12-05).
+    local g = groupOf(key)
+    if g then
+        for _, k in ipairs({ "sent " .. g, "got " .. g }) do
+            local q = quietSwitch[k]
+            if q and q.untilT > now() and q.on == on then return end
+        end
+        quietSwitch["sent " .. g] = { untilT = now() + 0.5, on = on }
+    end
     net.send("switch", key, on and 1 or 0)
     log("brytare %s -> %s", key, on and "på" or "av")
 end
@@ -175,25 +191,49 @@ local function handleSwitch(msg)
     quietSwitch["want " .. key] = on
     if sw:IsOn() == on then return end
     quietSwitch[key] = now() + 1.5
-    -- TurnON/TurnOFF alone left the lever unchanged; ToggleSwitch is what the
-    -- player's interaction calls.
-    local ok, err = pcall(function() sw:ToggleSwitch() end)
-    if not ok then
-        log("brytare %s: ToggleSwitch %s, provar TurnON/OFF", key, tostring(err))
-        if on then sw:TurnON() else sw:TurnOFF() end
-    end
-    log("brytare %s satt %s (direkt %s)", key, on and "på" or "av", tostring(sw:IsOn()))
+    local g = groupOf(key)
     local path = pathOf(sw)
+    if g then
+        local m = quietSwitch["members " .. g] or {}
+        m[key] = true
+        quietSwitch["members " .. g] = m
+    end
+    -- The engine's second button arriving 30-60 ms after the first found IsOn still
+    -- lagging and toggled the engine back off: engines on in one game, off in the
+    -- other until both players flipped them (issue #3, bench 2026-12-05).
+    local got = g and quietSwitch["got " .. g]
+    if got and got.untilT > now() and got.on == on then
+        log("brytare %s: knappen bredvid har redan satt %s", key, on and "på" or "av")
+    else
+        if g then quietSwitch["got " .. g] = { untilT = now() + 1.5, on = on } end
+        -- TurnON/TurnOFF alone left the lever unchanged; ToggleSwitch is what the
+        -- player's interaction calls.
+        local ok, err = pcall(function() sw:ToggleSwitch() end)
+        if not ok then
+            log("brytare %s: ToggleSwitch %s, provar TurnON/OFF", key, tostring(err))
+            if on then sw:TurnON() else sw:TurnOFF() end
+        end
+        log("brytare %s satt %s (direkt %s)", key, on and "på" or "av", tostring(sw:IsOn()))
+    end
     ExecuteInGameThreadWithDelay(3000, function()
         local s = StaticFindObject(path)
         if not (s and s:IsValid()) then return end
         local isOn = s:IsOn()
+        local want = quietSwitch["want " .. key]
         log("brytare %s efter 1,5 s: %s", key, tostring(isOn))
-        if isOn and quietSwitch["want " .. key] == false then
+        if isOn and want == false then
             quietSwitch[key] = now() + 1.5
             -- TurnOFF, not ToggleSwitch: toggling a push button presses it again.
             pcall(function() s:TurnOFF() end)
             log("brytare %s satt kvar på fast den andra släppt, slås av: %s", key, tostring(s:IsOn()))
+        elseif g and want ~= nil and isOn ~= want and (quietSwitch["healed " .. g] or 0) < now()
+            and quietSwitch["members " .. g] and next(quietSwitch["members " .. g], next(quietSwitch["members " .. g])) then
+            -- Only buttons that come in pairs: a lone push button springs back by design.
+            quietSwitch["healed " .. g] = now() + 2
+            quietSwitch[key] = now() + 1.5
+            quietSwitch["got " .. g] = { untilT = now() + 1.5, on = want }
+            pcall(function() s:ToggleSwitch() end)
+            log("brytare %s blev %s fast den andra har %s, växlas igen", key, isOn and "på" or "av", want and "på" or "av")
         end
     end)
 end
