@@ -169,6 +169,10 @@ local function handleSwitch(msg)
     local key, on = msg[3], msg[4] == "1"
     local sw = resolveSwitch(key)
     if not sw then log("brytare %s finns inte här", key) return end
+    -- A push button (elevator Up/Stop) sends on and off within a second; the off
+    -- found IsOn still lagging and was dropped, so Stop stayed on here (bench
+    -- 2026-12-05). The latest wish is checked again below.
+    quietSwitch["want " .. key] = on
     if sw:IsOn() == on then return end
     quietSwitch[key] = now() + 1.5
     -- TurnON/TurnOFF alone left the lever unchanged; ToggleSwitch is what the
@@ -182,7 +186,15 @@ local function handleSwitch(msg)
     local path = pathOf(sw)
     ExecuteInGameThreadWithDelay(3000, function()
         local s = StaticFindObject(path)
-        if s and s:IsValid() then log("brytare %s efter 1,5 s: %s", key, tostring(s:IsOn())) end
+        if not (s and s:IsValid()) then return end
+        local isOn = s:IsOn()
+        log("brytare %s efter 1,5 s: %s", key, tostring(isOn))
+        if isOn and quietSwitch["want " .. key] == false then
+            quietSwitch[key] = now() + 1.5
+            -- TurnOFF, not ToggleSwitch: toggling a push button presses it again.
+            pcall(function() s:TurnOFF() end)
+            log("brytare %s satt kvar på fast den andra släppt, slås av: %s", key, tostring(s:IsOn()))
+        end
     end)
 end
 
@@ -1853,16 +1865,113 @@ end
 local SHAPE_CHECK = 1.5
 local shapeSkip = {}         -- key -> until time: copies made again after a failed build
 
+-- The shape is written straight into the cable component's particles, as Not The Last
+-- Caretaker does: the copy stays plugged in, where BuildFromSpline unplugged both ends
+-- and a run of follow-up faults came of it (bench kabelpunkter.lua 2026-12-05). Off the
+-- boat a written copy is frozen (bDisableSimulation, set before writing or the engine
+-- moved the points once more) and thawed when an end moves, so it does not settle anew
+-- and twitch; on the boat it keeps simulating, the hull moves under it.
+local FZ = { list = {}, MOVE = 8, checked = 0, followAt = -100 }   -- list: key -> { path, at = ends }, copies held still
+
+function FZ.ends(c)
+    local a, b = c.SphereA:K2_GetComponentLocation(), c.SphereB:K2_GetComponentLocation()
+    return { a.X, a.Y, a.Z, b.X, b.Y, b.Z }
+end
+
+function FZ.onBoat(c)
+    for _, conn in ipairs({ c.ConnectorMeshA, c.ConnectorMeshB }) do
+        local s = c:GetSocket(conn)
+        if s and s:IsValid() then
+            local o = s:GetOwner()
+            for _ = 1, 6 do
+                if not (o and o:IsValid()) then break end
+                if o:IsA(StaticFindObject("/Script/Voyage.VoyageBoatPawn")) or o:GetFullName():find("BP_Boat_", 1, true) then return true end
+                o = o:GetAttachParentActor()
+            end
+        end
+    end
+    return false
+end
+
+function FZ.thaw(key)
+    local f = FZ.list[key]
+    FZ.list[key] = nil
+    if not f then return end
+    pcall(function()
+        local c = StaticFindObject(f.path)
+        if c and c:IsValid() then
+            c.Cable.bDisableSimulation = false
+            c.Cable:WakeUp()
+        end
+    end)
+end
+
+function FZ.thawMoved()
+    if now() - FZ.checked < 0.5 then return end
+    FZ.checked = now()
+    for key, f in pairs(FZ.list) do
+        local ok, still = pcall(function()
+            local c = StaticFindObject(f.path)
+            if not (c and c:IsValid()) or follow[key] or not c:IsConnected() then return false end
+            local e = FZ.ends(c)
+            for i = 1, 6 do if math.abs(e[i] - f.at[i]) > FZ.MOVE then return false end end
+            return true
+        end)
+        if not (ok and still) then FZ.thaw(key) end
+    end
+end
+
+function FZ.write(key, c, pts, freeze)
+    local cc = c.Cable
+    if freeze then cc.bDisableSimulation = true end
+    local ps = cc.Particles
+    local n = #ps
+    if n < 2 then return false end
+    local a = c.SphereA:K2_GetComponentLocation()
+    local function d2(p) return (p.X - a.X) ^ 2 + (p.Y - a.Y) ^ 2 + (p.Z - a.Z) ^ 2 end
+    local rev = d2(pts[#pts]) < d2(pts[1])
+    for i = 1, n do
+        local f = (i - 1) / (n - 1)
+        if rev then f = 1 - f end
+        local q = f * (#pts - 1) + 1
+        local k = math.min(math.floor(q), #pts - 1)
+        local u, p, r = q - k, pts[k], pts[k + 1]
+        local x, y, z = p.X + (r.X - p.X) * u, p.Y + (r.Y - p.Y) * u, p.Z + (r.Z - p.Z) * u
+        local pos, old = ps[i].position, ps[i].OldPosition
+        pos.X, pos.Y, pos.Z = x, y, z
+        old.X, old.Y, old.Z = x, y, z
+    end
+    cc:WakeUp()
+    if cc:IsVisible() then
+        cc:SetVisibility(false, false)
+        cc:SetVisibility(true, false)
+    end
+    if freeze then FZ.list[key] = { path = pathOf(c), at = FZ.ends(c) } end
+    return true
+end
+
 local function applyShape(key, pts)
     local c = resolve(key)
     if not c then return false end
     if not isCopyOf(c) or (shapeSkip[key] or 0) > now() then return true end
     local a, b = plugsOf(c)
     if a == "-" or b == "-" then return false end
-    -- A cable into a player's body never stayed plugged in after the build: each one
-    -- was made a second time ("urkopplad efter formen", bench 2026-11-27). It hangs
-    -- off a player anyway, so it keeps the game's own shape.
+    -- A cable into a player's body hangs off a moving player: it keeps the game's own
+    -- shape (built along the other's shape it never stayed plugged in, bench 2026-11-27).
     if a:sub(1, 1) == "@" or b:sub(1, 1) == "@" then return true end
+    if follow[key] then return true end
+    if type(shapeBuilt[key]) == "table" and not moved(pts, shapeBuilt[key]) then return true end
+    local okB, boat = pcall(FZ.onBoat, c)
+    local okW, wrote = pcall(FZ.write, key, c, pts, not (okB and boat))
+    if okW and wrote then
+        shapeBuilt[key] = pts
+        if not shapeLogged[key] then
+            shapeLogged[key] = true
+            log("kabel %s: formen skriven (%d punkter, %s), nu %s", key, #pts, (okB and boat) and "på båten" or "fryst", stateOf(c))
+        end
+        return true
+    end
+    if not okW then log("kabel %s: punkterna gick inte att skriva (%s), bygger efter spline", key, tostring(wrote)) end
     local path = pathOf(c)
     if shapeBuilt[key] == path then return true end
     local spl = splineOf(c)
@@ -1924,6 +2033,7 @@ end
 
 function M.wantShape(key, pts)
     shapeBuilt[key] = nil
+    FZ.thaw(key)
     shapeWanted[key] = { pts = pts, t = now() }
 end
 
@@ -2011,6 +2121,46 @@ function FLOW.receive(msg)
     end
 end
 
+-- The copy's loose end follows the other player's hand every frame (from boat.lua's
+-- frame hook); moved only on the module's turn it jerked behind the puppet
+-- (player report 2026-12-02 "cable not fluid"). The tick keeps it going until the
+-- frame hook runs.
+function FZ.followEnds()
+    for key, f in pairs(follow) do
+        local okF = pcall(function()
+            local c = StaticFindObject(f.path)
+            local puppet = puppetOf()
+            if not (c and c:IsValid()) then follow[key] = nil return end
+            if not (puppet and puppet:IsValid()) then return end
+            -- The plugged end in the vehicle this player flies: the end pinned to
+            -- the puppet's hand every frame held the gyro down (2026-12-01).
+            local pawn = localPC().Pawn
+            local other = f.side == "SphereA" and c.ConnectorMeshB or c.ConnectorMeshA
+            local okS, sock = pcall(function() return c:GetSocket(other) end)
+            if okS and sock and sock:IsValid() and pawn and pawn:IsValid() and sock:GetOwner():GetAddress() == pawn:GetAddress() then return end
+            -- The other player's hand on the puppet (their weapon's socket when
+            -- they hold one); a point above the puppet sat nowhere near it.
+            local okG, gear = pcall(require, "gear")
+            local hand
+            if f.back then
+                hand = puppet.SkeletalMeshComponent:GetSocketLocation(FName("PowerSocket"))
+            else
+                hand = okG and gear.weaponSocketPoint(puppet)
+            end
+            if not hand then
+                hand = puppet:K2_GetActorLocation()
+                hand.Z = hand.Z + 100
+            end
+            c[f.side]:K2_SetWorldLocation(hand, false, {}, true)
+        end)
+        if not okF then follow[key] = nil end
+    end
+end
+function M.frame()
+    FZ.followAt = now()
+    FZ.followEnds()
+end
+
 function M.tick()
     worldSince = worldSince or now()
     if now() - worldSince < 0 then return end
@@ -2053,35 +2203,7 @@ function M.tick()
             if not okD then log("kabel-fel: %s", tostring(errD)) end
         end
     end
-    for key, f in pairs(follow) do
-        local okF = pcall(function()
-            local c = StaticFindObject(f.path)
-            local puppet = puppetOf()
-            if not (c and c:IsValid()) then follow[key] = nil return end
-            if not (puppet and puppet:IsValid()) then return end
-            -- The plugged end in the vehicle this player flies: the end pinned to
-            -- the puppet's hand every frame held the gyro down (2026-12-01).
-            local pawn = localPC().Pawn
-            local other = f.side == "SphereA" and c.ConnectorMeshB or c.ConnectorMeshA
-            local okS, sock = pcall(function() return c:GetSocket(other) end)
-            if okS and sock and sock:IsValid() and pawn and pawn:IsValid() and sock:GetOwner():GetAddress() == pawn:GetAddress() then return end
-            -- The other player's hand on the puppet (their weapon's socket when
-            -- they hold one); a point above the puppet sat nowhere near it.
-            local okG, gear = pcall(require, "gear")
-            local hand
-            if f.back then
-                hand = puppet.SkeletalMeshComponent:GetSocketLocation(FName("PowerSocket"))
-            else
-                hand = okG and gear.weaponSocketPoint(puppet)
-            end
-            if not hand then
-                hand = puppet:K2_GetActorLocation()
-                hand.Z = hand.Z + 100
-            end
-            c[f.side]:K2_SetWorldLocation(hand, false, {}, true)
-        end)
-        if not okF then follow[key] = nil end
-    end
+    if now() - FZ.followAt > 0.2 then FZ.followEnds() end
     local okM, errM = part("förtöjningskopior", keepMooringCopies)
     if not okM then log("kabel-fel: %s", tostring(errM)) end
     local okA, errA = part("adoptera", adoptPending)
@@ -2092,7 +2214,7 @@ function M.tick()
     -- 15-20 ms a second on them (bench log 2026-11-26).
     local puppet = puppetOf()
     local together = puppet and puppet:IsValid()
-    local okF, errF = part("form", function() if together then sendShapes() end applyWantedShapes() end)
+    local okF, errF = part("form", function() if together then sendShapes() end applyWantedShapes() FZ.thawMoved() end)
     if not okF then log("kabelform-fel: %s", tostring(errF)) end
     if together then
         local okFl, errFl = part("kabelflöde", FLOW.send)
@@ -2185,6 +2307,7 @@ function M.reset()
     cableStates, lastPoll, baselineAt, settling = nil, 0, nil, {}
     mooringCopies, mooringPlugged, emptiedAt, returned, lastMooringCheck = {}, {}, {}, {}, 0
     follow, givenAway, lastCharge, chargeSent, typesOf, agreed = {}, {}, -100, {}, {}, {}
+    FZ.list = {}
     goneEarly, consumedOf, looseInfo, retries, dirStates, chargeMiss = {}, {}, {}, {}, {}, {}
     spawnLog, skippedMooring, blockedEnds, deferred, limited, missingSince = {}, {}, {}, {}, {}, {}
     lastShapeRound, shapeQueue, shapeSent, shapeWanted, shapeLast, shapeLogged, shapeBuilt, shapeSkip = -100, {}, {}, {}, {}, {}, {}, {}

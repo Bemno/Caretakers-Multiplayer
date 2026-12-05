@@ -26,6 +26,7 @@ local made = {}          -- address -> true for every button the mod put in the 
 local hidden = {}        -- address -> visibility of a game button hidden on the list page
 local listSig
 local boxAddr, focusBox     -- the report text box, while the report page is open
+local focusLog = false
 local SLOTS = 10
 
 -- The menu sits inside the game's overlay widget, so it is never "in the
@@ -289,6 +290,9 @@ function M.mouse(msg)
         log("pausmeny: klick, över %s", hoverWas and tostring(ours[hoverWas]) or "-")
     end
     if msg[3] == "1" and hoverWas and ours[hoverWas] then pending = ours[hoverWas] end
+    -- Players clicked the report box again and again without it taking text (three
+    -- reports 2-4/12, not on the bench): every click off our buttons focuses it again.
+    if msg[3] == "1" and boxAddr and not (hoverWas and ours[hoverWas]) then focusBox, focusLog = true, true end
 end
 
 -- Keys typed into the report box must not also work as the mod's key binds.
@@ -396,6 +400,11 @@ function M.tick()
     if focusBox then
         local w = reportBox(menu)
         if w and pcall(function() w.EditableTextBox:SetKeyboardFocus() end) then focusBox = false end
+        if focusLog and w then
+            focusLog = false
+            local okF, has = pcall(function() return w.EditableTextBox:HasKeyboardFocus() end)
+            log("pausmeny: rutan fokus %s, %d tecken", okF and tostring(has) or "?", #typedReport(menu))
+        end
     end
     pollHover(menu)
 end

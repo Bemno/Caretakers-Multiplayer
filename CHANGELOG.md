@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.32 — 2026-12-05
+
+Doors, elevators, egg sacks and cables now match much better between the two players. Still a beta for 2 players; feedback is very welcome.
+
+- Doors: a door dragged open by hand now follows smoothly for the other player, in both directions
+- Elevators: rides stop at the same height for both players, and the Stop button no longer stays pressed for the other player
+- Egg sacks that burst for the host now burst for the second player too
+- Cables keep their shape for the other player without being unplugged, and a cable the other player holds follows their hand more smoothly
+- Things the game unloads far away are no longer removed for the other player
+- Bug reports: more details about the text box in the Esc menu
+
 ## 0.2.31 — 2026-12-02
 
 Fixes the boat jerking and tipping over when something is dropped on the deck while driving, and bug reports from the game now tell us much more. Still a beta for 2 players; feedback is very welcome.

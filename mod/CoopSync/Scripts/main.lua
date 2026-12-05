@@ -1128,10 +1128,11 @@ local function setRole(r)
         if posReady and realTime() - lastPosSent >= POS_INTERVAL then timed("pos", sendOwnPosition) end
         placePuppet()
         animateFrame()
-    end) boat.addFrame(npc.frame) boat.addFrame(props.frame) boat.addFrame(vehicles.frame) end
+    end) boat.addFrame(npc.frame) boat.addFrame(props.frame) boat.addFrame(vehicles.frame) boat.addFrame(power.frame) end
     weather.init(net, log, localPC, realTime, props, console, r == "host")
     ocean.init(net, log, localPC, realTime, props, r == "host")
     swarms.init(net, log, localPC, realTime, r == "host", function() return puppet end)
+    doors.host = r == "host"
     npc.init(net, log, localPC, realTime, console, r == "host")
     boxes.init(net, log, localPC, realTime, props, r == "host")
     machines.init(net, log, localPC, realTime, props, boxes, r == "host")

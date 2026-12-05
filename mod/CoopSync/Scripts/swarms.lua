@@ -261,14 +261,18 @@ end
 -- its stopped spawner's and removed, and the host's sack was never hit: 2an saw
 -- the creatures for a frame and nothing came (user 2026-11-21). The guest's hit
 -- goes to the host's sack (same level path), whose hatchlings come back as copies.
-local EGG_CLASSES = { "BP_EggSack01", "BP_EggSack02", "BP_EggSack02_Child" }
+-- Only BP_EggSack01 has its own functions; every other sack (01_Child, 02, 02_Child,
+-- 02_Tiny, 03, 04 ...) inherits them, so one hook covers all. Hooking 02 and
+-- 02_Child failed every session ("no UFunction", dump 2026-12-05, build 27024100).
+local EGG_CLASSES = { "BP_EggSack01" }
 local eggHooked, eggHits, eggTry = {}, {}, -100
 local function hookEggs()
     if #eggHooked == #EGG_CLASSES or now() - eggTry < 5 then return end
     eggTry = now()
     for _, n in ipairs(EGG_CLASSES) do
         local target = string.format("/Game/Blueprints/AI/Characters/%s.%s_C:ReceiveAnyDamage", n, n)
-        if not eggHooked[n] and StaticFindObject(target) then
+        local fn = StaticFindObject(target)
+        if not eggHooked[n] and fn and fn:IsValid() then
             local ok, err = pcall(RegisterHook, target, function(ctx, dmg)
                 pcall(function()
                     local path = pathOf(ctx:get())
@@ -284,6 +288,30 @@ local function hookEggs()
             eggHooked[#eggHooked + 1] = n
         end
     end
+end
+
+-- A sack burst in the host's game stood whole at the guest (Not The Last Caretaker
+-- syncs the sack's state; we only forwarded hits). The host hooks DestroyEgg and sends
+-- the sack; the guest bursts its own, whose hatchlings the guest removes as before.
+local burstHooked, burstTry = false, -100
+local function hookBurst()
+    if burstHooked or now() - burstTry < 5 then return end
+    burstTry = now()
+    local target = "/Game/Blueprints/AI/Characters/BP_EggSack01.BP_EggSack01_C:DestroyEgg"
+    local fn = StaticFindObject(target)
+    if not (fn and fn:IsValid()) then return end
+    burstHooked = true
+    local ok, err = pcall(RegisterHook, target, function(ctx, full)
+        pcall(function()
+            local egg = ctx:get()
+            -- Fully destroyed, the actor is gone (renamed) by now: "borta" in props.lua takes it away.
+            if not (egg and egg:IsValid()) or not egg:GetFName():ToString():find("EggSack", 1, true) then return end
+            local okF, f = pcall(function() return full:get() end)
+            net.send("swed", pathOf(egg), (okF and f) and "1" or "0")
+            log("svärm: äggsäck %s sprack, till gästen", pathOf(egg):match("[^.]+$"))
+        end)
+    end)
+    log("svärm: sprickkrok %s", ok and "ok" or tostring(err))
 end
 
 local function nearSpawner(x, y, z)
@@ -375,7 +403,7 @@ function M.tick()
     startedAt = startedAt or now()
     local h = handler()
     if not h then return end
-    if isHost then hostScan(h) else guestScan(h) end
+    if isHost then hookBurst() hostScan(h) else guestScan(h) end
 end
 
 function M.handle(msg)
@@ -471,6 +499,15 @@ function M.handle(msg)
         else
             log("svärm: äggsäck %s finns inte här", tostring(msg[3]))
         end
+        return true
+    elseif kind == "swed" then
+        if isHost then return true end
+        local egg = StaticFindObject(msg[3])
+        if not (egg and egg:IsValid()) then log("svärm: sprucken äggsäck %s finns inte här", tostring(msg[3])) return true end
+        local okD, done = pcall(function() return egg.EggSackInfo.bDestroyed end)
+        if okD and done then return true end
+        local ok, err = pcall(function() egg:DestroyEgg(msg[4] == "1") end)
+        log("svärm: äggsäck %s sprack hos värden: %s", msg[3]:match("[^.]+$"), ok and "spräckt här" or tostring(err))
         return true
     elseif kind == "swk" then
         if not isHost then return true end
