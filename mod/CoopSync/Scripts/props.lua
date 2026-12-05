@@ -1571,6 +1571,20 @@ function M.handle(msg)
     return true
 end
 
+-- The host sends its world to a guest that joins (again): the guest's world is the
+-- save just made, where every thing carries its plain save id. Marks of things made
+-- here and pairings with the guest's ids from before the save named nothing in the
+-- guest's new world: after the guest restarted, moved and scrapped things no longer
+-- reached the other game in either direction (issue #4 point 5, 2026-12-05).
+function M.peerJoined()
+    local n = 0
+    for _ in pairs(ownNew) do n = n + 1 end
+    for _ in pairs(toPeer) do n = n + 1 end
+    aliased, pairedLocal, ownNew, toPeer, removedByPeer = {}, {}, {}, {}, {}
+    remote, missing, early = {}, {}, {}
+    log("föremål: gästen får världen, %d egna märken och parningar glömda", n)
+end
+
 -- A new world in the same game run (the guest following the host to another
 -- world, a rejoin): ids, pairings and indexed components of the old world
 -- must not carry over. A freed address with the same save id kept pointing at

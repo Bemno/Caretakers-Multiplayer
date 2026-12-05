@@ -2137,7 +2137,8 @@ function FLOW.send()
             if not near then return end
             local key = keyOf(c)
             if FLOW.forced[key] then return end
-            parts[#parts + 1] = string.format("%s=%.2f=%d", key, st, c.FlowDirection or 0)
+            -- FlowDirection is not always a whole number; %d threw on it (player log 2026-12-05).
+            parts[#parts + 1] = string.format("%s=%.2f=%d", key, st, math.floor((tonumber(c.FlowDirection) or 0) + 0.5))
         end)
     end
     if #parts > 0 then net.send("cflow", table.concat(parts, ";")) end

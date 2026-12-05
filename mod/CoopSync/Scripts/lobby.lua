@@ -34,6 +34,12 @@ local firstSave = false          -- a new world: its first save fills its own sl
 local saveWatch                  -- the save asked for last, until the game has written it
 local inWorldSince, lastSave = nil, 0
 local hostSaved = false          -- guest: the host saved (hsaved), save too
+-- The guest's copy of the host's world, "<host name>-<world>", saved each time the host
+-- saves: either player can host it later and each keeps their own things (user
+-- 2026-12-05, a player wanted to swap host). In the guest's copy the guest is the player.
+local hostCopy
+local function namePart(n) return ((n or ""):gsub("[%c\\/:*?\"<>|%.%s]", "_")) end
+local function copyPrefix(n) local p = namePart(n) return (p ~= "" and p or "Host") .. "-" end
 local guestWaiting, sendState = false, nil   -- host: nil | "saving" | "sending"
 local saveRequestedAt = 0
 local joining, lastHello, joinPeer = false, 0, nil
@@ -294,6 +300,20 @@ function M.deleteWorld(name) net.send("save", "delete", name) end
 function M.role() return role end
 function M.world() return world end
 function M.home() return home end
+-- A guest in a world copied from one it hosted itself ("<own name>-<world>"): the
+-- world it came from, whose host file holds its things (user 2026-12-05).
+function M.ownOrigin()
+    if role ~= "guest" or not hostWorld then return nil end
+    local p = copyPrefix(M.playerName)
+    if hostWorld:sub(1, #p) == p and #hostWorld > #p then return hostWorld:sub(#p + 1) end
+end
+function M.hostCopy() return hostCopy end
+-- The same host's world by its player name: the key above follows the way in (Steam
+-- id, LAN address, which changes), and a friend coming back another way started empty.
+function M.guestNameKey()
+    if role ~= "guest" or not hostWorld or not M.peerName or M.peerName == "" then return nil end
+    return "namn_" .. namePart(M.peerName) .. "_" .. hostWorld:gsub("[^%w_-]", "_")
+end
 -- The guest keeps its own inventory per host and world.
 function M.guestKey()
     if role ~= "guest" or not hostWorld then return nil end
@@ -440,6 +460,9 @@ function M.saveNow(name)
     end
     M.saveResult = "saving"
     setWorld(name)
+    -- The guest's copy follows the host's own saves too.
+    hostSaved = false
+    net.send("hsaved", M.playerName or "", home or "")
     return true
 end
 
@@ -553,6 +576,10 @@ end
 local sendName                   -- the save made for the guest
 local function hostSend()
     local path = coopDir() .. sendName .. ".sav"
+    -- The guest loads this save, where everything carries its plain save id: the
+    -- host's pairings and "made here" marks from before would name things the
+    -- guest's new world does not know (issue #4 point 5, 2026-12-05).
+    if M.onSendWorld then pcall(M.onSendWorld) end
     net.send("worldname", home)
     net.send("sendfile", path, CLIENT .. ".sav")
     sendState = "sending"
@@ -590,7 +617,7 @@ local function leave()
     if role == "host" then net.send("hostbye") end
     net.send("save", "guard", "off")
     net.send("steam", "leave")
-    role, world, home, hostWorld, joinPeer, M.peerName, M.hostMode = nil, nil, nil, nil, nil, nil, nil
+    role, world, home, hostWorld, joinPeer, M.peerName, M.hostMode, hostCopy = nil, nil, nil, nil, nil, nil, nil, nil
     firstSave, saveWatch, M.saveResult = false, nil, nil
     guestWaiting, sendState, wasInMp, onTitleSince, sentName = false, nil, false, nil, nil
     followHost = false
@@ -741,10 +768,11 @@ function M.tick()
         lastSave, hostSaved = os.time(), false
         if role == "host" then
             requestSave(sub, nextSaveName(), "")
-            net.send("hsaved")
+            net.send("hsaved", M.playerName or "", home or "")
         else
-            local ok, res = pcall(function() return sub:RequestSaveGame("Coop/" .. CLIENT) end)
-            log("sparar Coop/%s: %s", CLIENT, ok and tostring(res) or tostring(res))
+            local slot = hostCopy or CLIENT
+            local ok, res = pcall(function() return sub:RequestSaveGame("Coop/" .. slot) end)
+            log("sparar Coop/%s: %s", slot, ok and tostring(res) or tostring(res))
         end
     end
 end
@@ -753,6 +781,7 @@ function M.handle(msg)
     local kind = msg[1]
     if kind == "hsaved" then
         hostSaved = true
+        if role == "guest" and msg[4] and msg[4] ~= "" then hostCopy = copyPrefix(msg[3] ~= "" and msg[3] or M.peerName) .. msg[4] end
         return true
     elseif kind == "hello" then
         if role == "host" then

@@ -22,6 +22,11 @@ local function filePath()
     return key and ("ue4ss/Mods/CoopSync/io/" .. ioName .. "/inv_" .. key .. ".txt")
 end
 
+local function namePath()
+    local key = lobby.guestNameKey()
+    return key and ("ue4ss/Mods/CoopSync/io/" .. ioName .. "/inv_" .. key .. ".txt")
+end
+
 -- The host's own player, kept by the mod: after a death the game saves the
 -- world without the player (inventories, vault, battery, health all reset).
 local function hostFilePath()
@@ -390,7 +395,24 @@ function M.tick(now)
     includeVault = false
     if not restored then
         restored = true
-        local ok, err = pcall(restore, filePath(), true)
+        local path = filePath()
+        -- Joined another way than last time (LAN instead of Steam, a new address): the
+        -- same host's file by its name (issue #4 point 2, 2026-12-05).
+        if not hasLines(path) and hasLines(namePath()) then
+            log("inventarie: inget sparat för %s, tar %s (samma värd och värld)", tostring(path), namePath())
+            path = namePath()
+        end
+        -- Back as the guest in a copy of a world it hosted itself: its things are in
+        -- its own host file for that world (user 2026-12-05, swapping host).
+        local origin = lobby.ownOrigin()
+        if origin and not hasLines(path) then
+            local own = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/spelare_" .. origin .. ".txt"
+            if hasLines(own) then
+                log("inventarie: förra värdens egna saker från %s", own)
+                path = own
+            end
+        end
+        local ok, err = pcall(restore, path, true)
         if not ok then log("inventarie-fel vid återställning: %s", tostring(err)) end
         lastSave = now
         return
@@ -399,6 +421,16 @@ function M.tick(now)
         lastSave = now
         local ok, err = pcall(save, filePath())
         if not ok then log("inventarie-fel vid sparning: %s", tostring(err)) end
+        local np = namePath()
+        if ok and np then
+            local src = io.open(filePath(), "r")
+            local data = src and src:read("*a")
+            if src then src:close() end
+            if data and data ~= "" then
+                local dst = io.open(np, "w")
+                if dst then dst:write(data) dst:close() end
+            end
+        end
     end
 end
 

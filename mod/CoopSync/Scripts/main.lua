@@ -858,6 +858,7 @@ end
 
 local function handle(msg)
     if msg[1] == "mouse" then pcall(death.mouse, msg) pcall(pausemenu.mouse, msg) end
+    if msg[1] == "key" then pcall(pausemenu.key, msg) return end
     -- coopnet's own lines carry sequence 0; anything else came from the other game.
     if msg[2] ~= "0" then hostlost.heard() end
     if msg[1] == "hostbye" then hostlost.hostBye() return end
@@ -1150,6 +1151,7 @@ lobby.init(net, log, levelName, setRole, ioName)
 -- Back on the title screen after a session: the sync stops (a guest role left
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
 lobby.onLeave = function() role = nil grafik.leave() end
+lobby.onSendWorld = function() props.peerJoined() power.reset() end
 friends.init(net, log, lobby, ioName)
 hostlost.init(log, localPC, lobby)
 menu.init(lobby, log, localPC, friends)

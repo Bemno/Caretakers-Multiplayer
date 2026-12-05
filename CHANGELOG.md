@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.35 — 2026-12-06
+
+Quest steps now count for both players, the boat keeps its anchor down when a moored world loads, and the friend keeps their things after restarting or joining another way. Still a beta for 2 players; feedback is very welcome.
+
+- Quest steps done by either player now count for both, so a quest finishes when the steps are done between you
+- A boat saved moored with the anchor down keeps the anchor down when the world loads
+- Moved and scrapped items sync again after the friend restarts the game and rejoins
+- The friend keeps their inventory when joining another way (Steam or LAN)
+- The bug report box takes typing even when the game steals keyboard focus
+- The friend keeps a copy of the host's world, so you can swap who hosts and each keeps their own character and things
+- Cable flow direction is rounded before it is sent between the games
+
 ## 0.2.34 — 2026-12-05
 
 Fixes boats that stayed stuck with full throttle, and machine output on a boat the other player drives no longer hangs frozen at the outlet. Still a beta for 2 players; feedback is very welcome.

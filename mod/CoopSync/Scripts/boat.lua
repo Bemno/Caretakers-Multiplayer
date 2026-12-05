@@ -1087,14 +1087,39 @@ local function keepAnchorsUp(key, actor, why)
     end
 end
 
+-- A world saved moored with an anchor down loads that way: the rule above lifted the
+-- anchor as soon as the world loaded (issue #4 point 9, bench log 2026-12-05 "ankarna
+-- upp (förtöjd, båten)" at load). Seen within LOAD_DECIDE s of the boat's first rule
+-- pass, the saved anchors stay as they are until the lines are let go.
+local LOAD_DECIDE = 60
+local firstRuleAt, loadHold = {}, {}
+local function anyAnchorDown(key, actor)
+    local ok, down = pcall(function() return actor.AnchorsDropped end)
+    if ok and down then return true end
+    for _, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+        if part.module and anchorDown(part) then return true end
+    end
+    return false
+end
+
 local function anchorRules(key, actor)
     local okS, errS = pcall(stowRaisedAnchors, key, actor, hold[key] ~= nil)
     if not okS then log("båt %s: ankarstuvning: %s", key, tostring(errS)) end
+    firstRuleAt[key] = firstRuleAt[key] or now()
     if #M.mooringCables > 0 then
-        keepAnchorsUp(key, actor, "förtöjd")
+        if loadHold[key] == nil and now() - firstRuleAt[key] < LOAD_DECIDE then
+            local okD, down = pcall(anyAnchorDown, key, actor)
+            loadHold[key] = okD and down or false
+            if loadHold[key] then log("båt %s: laddad förtöjd med ankaret nere, ankaret ligger kvar", key) end
+        end
+        if not loadHold[key] then keepAnchorsUp(key, actor, "förtöjd") end
+    elseif loadHold[key] then
+        loadHold[key] = false
     end
     local on = math.abs(control(actor, "GetThrottleActual")) > ANCHOR_THROTTLE
-    if on and not throttleOn[key] and #M.mooringCables == 0 then
+    -- Only throttle given in this session: a boat saved with the lever forward had its
+    -- anchors lifted as soon as the world loaded (issue #4 point 9, 2026-12-05).
+    if on and throttleOn[key] == false and #M.mooringCables == 0 then
         anchorLiftAt[key] = nil
         keepAnchorsUp(key, actor, "gas")
     end
@@ -2001,6 +2026,7 @@ function M.reset()
     movementOff, clockOffset, catchup, orderedBoats, hold, rest, hulls = {}, {}, {}, {}, {}, {}, {}
     boats, lastScan, remote, peerAuthority, described, lastPawnClass, bodies, bodySearch, lastSent = {}, -100, {}, {}, {}, nil, {}, {}, {}
     anchorParts, soft, throttleOn, anchorLiftAt, lastSet, trapLast, restartAnchors = {}, {}, {}, {}, {}, {}, {}
+    firstRuleAt, loadHold = {}, {}
     liftTimes, anchorRestUntil, anchorHeld, moduleHeld = {}, {}, {}, {}
     wantControls, lastControls, lastControlSend, orderedPawn, lastRel = {}, {}, 0, nil, nil
     guardUntil, guardHealth, healthSent = 0, {}, {}
