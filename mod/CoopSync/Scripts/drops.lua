@@ -142,8 +142,13 @@ local function onBeginPlay(ctx)
             local near = p and math.sqrt((l.X - p.X) ^ 2 + (l.Y - p.Y) ^ 2 + (l.Z - p.Z) ^ 2) <= DROP_RADIUS
             -- A machine's output appears wherever the player is; on the
             -- following boat it bounced around (2026-11-16).
-            if not near and M.machines then near = M.machines.nearMachine(l, MACHINE_RADIUS) ~= nil end
+            local machine = M.machines and M.machines.nearMachine(l, MACHINE_RADIUS)
+            near = near or machine ~= nil
             if near and props.deckBoat(l, actor) and not props.ownsPhysicsAt(l) then
+                if machine and M.machines.runsJob(machine) then
+                    entry.hide = true
+                    props.hideOutput(actor)
+                end
                 actor.RootComponent:SetSimulatePhysics(false)
                 local r = actor:K2_GetActorRotation()
                 local okF, floor = pcall(onFloor, actor, l)
@@ -320,7 +325,9 @@ local function claimForPeer(actor, item, loc)
             if p.world then
                 pcall(function() root:SetSimulatePhysics(true) end)
             elseif p.machineOut and boatMoving(p.boat) and props.fastenOnBoat(root, p.boat) then
-                -- fastened above
+                -- The other game shows its copy only once told where this one lies.
+                props.sendProp(p.peerId, root)
+                net.send("rest", p.peerId)
             elseif p.machineOut and props.onBoat(p.loc) and props.ownsPhysicsAt(p.loc) then
                 -- Falls here like this game's own machine output; streamed until it rests.
                 -- One at a time: arriving in a burst, five copies at the outlet at once
@@ -403,6 +410,11 @@ local function examine(entry)
         if now() - entry.t < 1 then return "retry" end
         if not claimForPeer(actor, nil, actor:K2_GetActorLocation()) then
             log("släpp utan föremål: %s", actor:GetFullName())
+            -- Never sent, so nothing answers: fastened here like any frozen drop.
+            if entry.frozen then
+                props.weldOnBoat(actor.RootComponent, actor:K2_GetActorLocation())
+                props.revealOutput(actor, "utan föremål")
+            end
         end
         return
     end
@@ -481,6 +493,11 @@ local function examine(entry)
         -- game only follows (its physics off): the piece hung in the air as the boat
         -- moved on (2026-11-19). Fastened to the hull by the mod instead.
         if b and not props.ownsPhysicsAt(loc) then props.weldOnBoat(actor.RootComponent, loc) end
+        if entry.hide and kind == "m" then
+            pcall(function() actor:SetActorEnableCollision(false) end)
+        elseif entry.hide then
+            props.revealOutput(actor, "inte maskinens")
+        end
     elseif b and props.ownsPhysicsAt(loc) and not machine then
         props.watch(id, actor.RootComponent)
     else

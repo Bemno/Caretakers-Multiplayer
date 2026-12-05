@@ -27,6 +27,7 @@ local hidden = {}        -- address -> visibility of a game button hidden on the
 local listSig
 local boxAddr, focusBox     -- the report text box, while the report page is open
 local focusLog = false
+local boxLost, boxLen = 0, 0  -- focus losses and text length on the open report page
 local SLOTS = 10
 
 -- The menu sits inside the game's overlay widget, so it is never "in the
@@ -256,6 +257,7 @@ local function showReport(menu)
         box:SetVisibility(VISIBLE)
         made[box:GetAddress()] = true
         boxAddr, focusBox = box:GetAddress(), true
+        boxLost, boxLen = 0, 0
     end
     for _, action in ipairs({ "send", "back" }) do addButton(menu, panel, action, slot) end
     page = "report"
@@ -404,6 +406,23 @@ function M.tick()
             focusLog = false
             local okF, has = pcall(function() return w.EditableTextBox:HasKeyboardFocus() end)
             log("pausmeny: rutan fokus %s, %d tecken", okF and tostring(has) or "?", #typedReport(menu))
+        end
+    end
+    -- Players still could not type (reports 2-5/12, never on the bench): while the page
+    -- is open the box takes the focus back whenever something else has it, and each
+    -- loss and each change of the text is logged for the next report.
+    if boxAddr and page == "report" then
+        local w = reportBox(menu)
+        local okF, has = pcall(function() return w.EditableTextBox:HasKeyboardFocus() end)
+        if okF and not has then
+            boxLost = boxLost + 1
+            if boxLost == 1 or boxLost % 100 == 0 then log("pausmeny: rutan tappade fokus (%d gånger), tar tillbaka", boxLost) end
+            pcall(function() w.EditableTextBox:SetKeyboardFocus() end)
+        end
+        local n = #typedReport(menu)
+        if n ~= boxLen then
+            boxLen = n
+            log("pausmeny: rutan %d tecken", n)
         end
     end
     pollHover(menu)

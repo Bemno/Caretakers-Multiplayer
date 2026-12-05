@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.34 — 2026-12-05
+
+Fixes boats that stayed stuck with full throttle, and machine output on a boat the other player drives no longer hangs frozen at the outlet. Still a beta for 2 players; feedback is very welcome.
+
+- Loose pieces frozen inside the boat that held it in place are found and freed automatically, also in existing saves.
+- Recycler output on a boat the other player drives now appears only once it has landed, in the same spot for both players. Picked up by the other player first, it never shows.
+- The bug report text box takes the keyboard focus back while the report page is open, and logs more for the next report.
+
 ## 0.2.33 — 2026-12-05
 
 Fixes boats that would not drive because the engines ended up on for one player and off for the other, and quests now count for both players. Still a beta for 2 players; feedback is very welcome.

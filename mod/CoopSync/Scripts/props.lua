@@ -649,6 +649,48 @@ function M.weldOnBoat(comp, l, b)
     log("fryst släpp svetsat direkt på båten (fäst %s, svetsad %s)", tostring(attached), tostring(welded))
 end
 
+-- This game's machine output on the boat the other game drives is not shown
+-- until the other game's copy has fallen and come to rest; then it appears
+-- where that one lies (user 2026-12-05). Frozen at the outlet, unattached pieces
+-- wedged the hull and the boat stood still with full throttle (craftcore14).
+-- Picked up or used over there first, the gone message removes it unseen.
+local HIDDEN_SECONDS = 30
+-- By path: a held reference to an actor destroyed meanwhile crashed the game
+-- when touched 35 s later (bench 2026-12-05).
+local hiddenOutput = {}  -- actor address -> { path, untilT }
+
+function M.hideOutput(actor)
+    pcall(function() actor:SetActorHiddenInGame(true) end)
+    pcall(function() actor:SetActorEnableCollision(false) end)
+    hiddenOutput[actor:GetAddress()] = { path = actor:GetFullName():match("%S+%s+(%S+)"), untilT = now() + HIDDEN_SECONDS }
+end
+
+local function revealOutput(actor, why)
+    local ok, addr = pcall(function() return actor:GetAddress() end)
+    if not (ok and hiddenOutput[addr]) then return end
+    hiddenOutput[addr] = nil
+    pcall(function() actor:SetActorHiddenInGame(false) end)
+    log("maskinutmatning visas (%s): %s", why, actor:GetFName():ToString())
+end
+M.revealOutput = revealOutput
+
+local function revealLateOutput()
+    for addr, h in pairs(hiddenOutput) do
+        if now() > h.untilT then
+            hiddenOutput[addr] = nil
+            local a = h.path and StaticFindObject(h.path)
+            if a and a:IsValid() then
+                hiddenOutput[addr] = h
+                local root = a.RootComponent
+                local pa = root:GetAttachParent()
+                if pa and pa:IsValid() then pcall(function() a:SetActorEnableCollision(true) end)
+                else M.weldOnBoat(root, root:K2_GetComponentLocation()) end
+                revealOutput(a, "inget svar")
+            end
+        end
+    end
+end
+
 -- Machine output under way: welded at the outlet it shoved the hull sideways
 -- 6 m/s and stopped the boat (bench 2026-11-27), as on the guest 2026-11-18.
 function M.fastenOnBoat(comp, b)
@@ -834,11 +876,13 @@ function M.settle(id)
     if hull and atMachine then
         fastenWithoutWeld(rem.comp, hull)
         log("föremål %s vilar hos ägaren vid en maskin, fäst utan svetsning: %s", id, physState(rem.comp))
+        revealOutput(rem.comp:GetOwner(), "vilar hos den andra")
         return
     end
     if hull then
         local attached, welded = weldInto(rem.comp, hull)
         log("föremål %s vilar hos ägaren, svetsat här (fäst %s, svetsad %s)", id, tostring(attached), tostring(welded))
+        revealOutput(rem.comp:GetOwner(), "vilar hos den andra")
         return
     end
     -- On land the copy keeps physics: frozen, the game's grab could not lift it
@@ -846,6 +890,7 @@ function M.settle(id)
     pcall(function() rem.comp:SetCollisionEnabled(3) end)
     pcall(function() rem.comp:SetSimulatePhysics(true) end)
     log("föremål %s vilar hos ägaren, ligger här med fysik: %s", id, where(rem.comp))
+    revealOutput(rem.comp:GetOwner(), "vilar hos den andra")
 end
 
 local lastReweld = {}   -- id -> time
@@ -1036,7 +1081,81 @@ local function catchFallingBoxes()
     end
 end
 
+-- A loose piece left frozen inside the boat (no physics, collision on, fastened to
+-- nothing) is a fixed wall the hull runs into: fifteen pieces of scrap in the hold
+-- held a player's boat still at full throttle, saved that way, even without the mod
+-- (2026-12-05). The mod freezes pieces while it waits for the other game (a copy
+-- being carried, a drop on the boat it only follows); a word that never came left
+-- them so. One found frozen at the same place twice, STUCK_SECONDS apart, gets
+-- physics back where this game moves the boat, else is fastened to the hull.
+local STUCK_SECONDS, STUCK_PER_TICK, STUCK_NEAR = 10, 100, 3000
+local stuckSeen, stuckPass, lastStuckScan = {}, nil, -100
+
+local function stuckCheck(a, pass)
+    local l = a:K2_GetActorLocation()
+    local near = false
+    for _, c in ipairs(pass.boats) do
+        if (c.X - l.X) ^ 2 + (c.Y - l.Y) ^ 2 < STUCK_NEAR ^ 2 then near = true break end
+    end
+    if not near then return end
+    local root = a.RootComponent
+    if not root:IsValid() or pass.busy[root:GetAddress()] or root:IsSimulatingPhysics(FName("None")) then return end
+    local pa = root:GetAttachParent()
+    if (pa and pa:IsValid()) or not a:GetActorEnableCollision() then return end
+    local b = boatAt(l)
+    if not b then return end
+    local key = a:GetAddress()
+    local was = stuckSeen[key]
+    if not (was and (was.X - l.X) ^ 2 + (was.Y - l.Y) ^ 2 + (was.Z - l.Z) ^ 2 < 25) then
+        pass.seen[key] = { X = l.X, Y = l.Y, Z = l.Z }
+        return
+    end
+    if ownsBoatPhysics(b) then
+        root:SetSimulatePhysics(true)
+        root:WakeAllRigidBodies()
+        pass.freed = pass.freed + 1
+    else
+        local hull = hullOf(b)
+        if hull then fastenWithoutWeld(root, hull) pass.fastened = pass.fastened + 1 end
+    end
+end
+
+-- Spread over ticks: the whole list at once took 45 ms in a built-up world.
+local function freeStuckOnBoat()
+    if not stuckPass then
+        if now() - lastStuckScan < STUCK_SECONDS then return end
+        lastStuckScan = now()
+        local boats = {}
+        for _, b in pairs(require("boat").list()) do
+            pcall(function() boats[#boats + 1] = b:K2_GetActorLocation() end)
+        end
+        if #boats == 0 then return end
+        local busy = {}
+        for _, rem in pairs(remote) do pcall(function() busy[rem.comp:GetAddress()] = true end) end
+        local grabbedComp = grabbed()
+        if grabbedComp then busy[grabbedComp:GetAddress()] = true end
+        stuckPass = { list = FindAllOf("BP_DynamicMeshActor_C") or {}, i = 1, boats = boats, busy = busy, seen = {}, freed = 0, fastened = 0 }
+        return
+    end
+    local pass = stuckPass
+    local last = math.min(pass.i + STUCK_PER_TICK - 1, #pass.list)
+    for i = pass.i, last do
+        local a = pass.list[i]
+        pcall(function() if a:IsValid() then stuckCheck(a, pass) end end)
+    end
+    pass.i = last + 1
+    if pass.i <= #pass.list then return end
+    stuckSeen, stuckPass = pass.seen, nil
+    if pass.freed + pass.fastened > 0 then
+        log("frusna bitar i båten: %d fick fysik, %d fästa i skrovet", pass.freed, pass.fastened)
+    end
+end
+
 function M.tick()
+    local okSt, errSt = pcall(freeStuckOnBoat)
+    if not okSt then log("frusna bitar: %s", tostring(errSt)) end
+    local okHo, errHo = pcall(revealLateOutput)
+    if not okHo then log("dold utmatning: %s", tostring(errHo)) end
     local okG, errG = pcall(flushGone)
     if not okG then log("borta-fel: %s", tostring(errG)) end
     local okBx, errBx = pcall(pollBoxes)
@@ -1195,6 +1314,7 @@ local function handleGone(id)
     end
     removedByPeer[idOf(pc) or id] = true
     remote[id] = nil
+    hiddenOutput[owner:GetAddress()] = nil
     log("tar bort %s (id %s)", owner:GetFullName(), id)
     owner:K2_DestroyActor()
 end
@@ -1240,6 +1360,7 @@ local function handleWeld(msg)
     boxQuiet[root:GetAddress()] = now() + 2
     local attached, welded = weldInto(root, parent)
     log("svetsar %s på %s/%s: fäst %s, svetsad %s, %s", id, powner:GetFullName(), compName, tostring(attached), tostring(welded), physState(root))
+    revealOutput(owner, "svetsad hos den andra")
 end
 
 local function lerp(a, b, k) return a + (b - a) * k end
@@ -1461,6 +1582,7 @@ function M.reset()
     persistComps, byId, indexed, lastScan = {}, {}, {}, -100
     aliased, pairedLocal, ownNew, toPeer, removedByPeer = {}, {}, {}, {}, {}
     detached, boundsCache, watching, lastReweld, onBack, goneAt = {}, {}, {}, {}, {}, {}
+    hiddenOutput = {}
     muteUntil, stampOffset, goneQueue = 0, nil, {}
     boxes, boxListAt, boxPollAt, boxSeen, boxQuiet = {}, -100, -100, {}, {}
     live, held = false, false
