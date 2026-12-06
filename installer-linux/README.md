@@ -6,7 +6,7 @@ Small AppImage (about 4.5 MB) that installs, updates and starts the co-op mod fo
 - **Install / Update:** downloads the latest `-manual.zip` release and the pinned UE4SS build (both SHA-256 checked), copies them into the game folder and sets `dwmapi=native,builtin` in the game's Proton prefix. No launch option needed. If the prefix does not exist yet, start the game once from Steam and install again.
 - **Play:** starts the game through Steam (`steam://rungameid/1783560`).
 
-Download `Caretakers-Multiplayer-Setup-x.y.z.AppImage` from the [Releases](https://github.com/Bemno/Caretakers-Multiplayer/releases/latest), make it executable and run it. The in-game updater is left disabled on Linux (it would start the Windows installer); use this launcher to update.
+Download `Caretakers-Multiplayer-Setup-x.y.z.AppImage` from the [Releases](https://github.com/Bemno/Caretakers-Multiplayer/releases/latest), make it executable and run it. The in-game updater works on Linux too: on the Multiplayer page, Update to … downloads the manual zip under Proton instead of the Windows installer. Running this launcher again also updates.
 
 ## Build
 
