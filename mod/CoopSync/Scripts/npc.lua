@@ -106,15 +106,21 @@ local function actorFor(key)
 end
 
 local function sendOne(key, a)
-    local l, r = a:K2_GetActorLocation(), a:K2_GetActorRotation()
     local hs = healthSeen[key]
     if not hs or now() - hs.at >= HEALTH_EVERY then
         local okH, h = pcall(healthOf, a)
         hs = { h = okH and h or (hs and hs.h), at = now() }
         healthSeen[key] = hs
     end
+    -- A dead creature's mesh is a loose ragdoll and the game puts the actor
+    -- where the mesh is every frame, so the mesh's pose is what is sent: with
+    -- the actor's, the guest's wreck lay 22 m off where the copy had died, and
+    -- the actor flickered between the two (bench 2026-12-06).
+    local src = (hs.h and hs.h <= 0 and a.Mesh) or nil
+    local l = src and src:K2_GetComponentLocation() or a:K2_GetActorLocation()
+    local r = src and src:K2_GetComponentRotation() or a:K2_GetActorRotation()
     net.send("npc", key, pathOf(a:GetClass()), f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), f1(RotP(r)),
-        string.format("%.3f", now()), hs.h and f1(hs.h) or "", f1(r.Roll))
+        string.format("%.3f", require("boat").frameNow()), hs.h and f1(hs.h) or "", f1(r.Roll))
 end
 
 -- Host ---------------------------------------------------------------------
@@ -538,7 +544,8 @@ function M.frame()
                 local t = now()
                 clockOffset[key] = relaxOffset(clockOffset[key], buf, t - (r.relaxedAt or t))
                 r.relaxedAt = t
-                local renderT = t - clockOffset[key] - RENDER_DELAY
+                -- The frame's time, not the clock at the call (boat.frameNow, 2026-12-06).
+                local renderT = require("boat").frameNow() - clockOffset[key] - RENDER_DELAY
                 local s
                 for i = #buf - 1, 1, -1 do
                     local x, y = buf[i], buf[i + 1]
@@ -553,6 +560,10 @@ function M.frame()
                     end
                 end
                 s = s or buf[#buf]
+                if deadKeys[key] then
+                    a.Mesh:K2_SetWorldLocationAndRotation({ X = s.x, Y = s.y, Z = s.z }, Rot(s.pitch or 0, s.yaw, s.roll or 0), false, {}, true)
+                    return
+                end
                 require("boat").moveActor(a, { X = s.x, Y = s.y, Z = s.z }, Rot(s.pitch or 0, s.yaw, s.roll or 0))
                 -- The animation reads the movement component's velocity.
                 pcall(function() a.CharacterMovement.Velocity = { X = s.vx or 0, Y = s.vy or 0, Z = s.vz or 0 } end)

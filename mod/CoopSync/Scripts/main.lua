@@ -281,7 +281,8 @@ local function wrapYaw(a) return (a + 180) % 360 - 180 end
 local function puppetSample()
     local n = #posBuf
     if n == 0 or not posOffset then return target end
-    local t = realTime()
+    -- The frame's time, not the clock at the call: a frame is drawn for its own time.
+    local t = boat.frameNow()
     posOffset = boat.relaxOffset(posOffset, posBuf, t - (posRelaxedAt or t))
     posRelaxedAt = t
     local delay = math.min(PUPPET_DELAY_MAX, math.max(PUPPET_DELAY, jitterPeak + 0.06))
@@ -781,7 +782,10 @@ local function sendOwnPosition()
     local r = pawn:K2_GetActorRotation()
     local okD, d = pcall(onDeckNow, pawn, l, r)
     lastPosSent = realTime()
-    local st = string.format("%.3f", lastPosSent)
+    -- The pawn moves in its own tick after the frame hook, so what is read here is
+    -- where it was at the previous frame; stamped with the clock at the call, the
+    -- puppet moved unevenly for the other player (bench 2026-12-06, gubbjamn.lua).
+    local st = string.format("%.3f", boat.prevFrameNow())
     -- At the wheel the sent body is the boat, which has no mesh: the error
     -- was logged every frame (2026-11-18).
     local isChar = pawnIsChar or not bodyIsPawn or driver

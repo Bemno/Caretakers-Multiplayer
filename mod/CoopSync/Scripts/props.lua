@@ -524,18 +524,20 @@ M.physState = physState
 -- Positions are sent relative to the boat the crate is on: the boats are a
 -- little apart in the two games, and moving, world positions put the crate
 -- inside the hull.
-local function sendProp(id, comp)
+-- st: the frame time the pose belongs to (see boat.frameNow); by default the
+-- latest frame's, which is right outside the frame hook.
+local function sendProp(id, comp, st)
+    st = string.format("%.3f", st or require("boat").frameNow())
     local l = comp:K2_GetComponentLocation()
     local b = boatAt(l)
     if b then
         local kml = StaticFindObject(KML)
         local rel = kml:MakeRelativeTransform(comp:K2_GetComponentToWorld(), b:GetTransform())
         local t, r = rel.Translation, kml:Quat_Rotator(rel.Rotation)
-        net.send("prop", id, f1(t.X), f1(t.Y), f1(t.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), require("boat").keyOf(b),
-            string.format("%.3f", now()))
+        net.send("prop", id, f1(t.X), f1(t.Y), f1(t.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), require("boat").keyOf(b), st)
     else
         local r = comp:K2_GetComponentRotation()
-        net.send("prop", id, f1(l.X), f1(l.Y), f1(l.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), "", string.format("%.3f", now()))
+        net.send("prop", id, f1(l.X), f1(l.Y), f1(l.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), "", st)
     end
 end
 M.sendProp = sendProp
@@ -1429,7 +1431,8 @@ local function stamped(rem, t)
 end
 
 place = function(rem, t)
-    local p = stamped(rem, t) or current(rem, t)
+    -- Stamped poses by the frame's time: a frame is drawn for its own time (2026-12-06).
+    local p = stamped(rem, require("boat").frameNow()) or current(rem, t)
     local boat = require("boat")
     local b = rem.boatKey and boat.find(rem.boatKey)
     local loc, rot = p.loc, p.rot
@@ -1452,7 +1455,8 @@ function M.frame()
     catchFallingBoxes()
     if held and heldId and t - lastHeldSent >= HELD_INTERVAL then
         lastHeldSent = t
-        pcall(function() if held:IsValid() then sendProp(wire(heldId), held) end end)
+        -- In the frame hook the crate is where the previous frame left it, like the pawn.
+        pcall(function() if held:IsValid() then sendProp(wire(heldId), held, require("boat").prevFrameNow()) end end)
     end
     for id, rem in pairs(remote) do
         if rem.to and t >= (rem.lastUpdate or 0) then

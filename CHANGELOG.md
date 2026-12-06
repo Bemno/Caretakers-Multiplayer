@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.37 — 2026-12-06
+
+The other player, carried crates and sharks now move smoothly even with uneven frame rate, and dead enemies lie in the same place for both. Still a beta for 2 players; feedback is very welcome.
+
+- The other player no longer jerks or stops for a frame now and then when the frame rate is uneven
+- A crate the other player carries glides smoothly
+- Sharks and other enemies move smoothly for player 2
+- A dead enemy lay where player 2's copy died, up to 20 m from the host's, and flickered between the two; it now lies in the same place for both
+
 ## 0.2.36 — 2026-12-06
 
 Crates put down on a moored boat are now properly welded, and the boat moves smoothly for the player who follows even with uneven frame rate. Still a beta for 2 players; feedback is very welcome.

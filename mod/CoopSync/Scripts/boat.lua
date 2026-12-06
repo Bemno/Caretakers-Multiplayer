@@ -557,6 +557,7 @@ end
 -- One local: the chunk is at Lua's limit of 200.
 local FC = { SLEW = 0.05, RESET = 0.3 }
 function FC.update()
+    local last = FC.t
     FC.t = nil
     if not (FC.gs and FC.gs:IsValid()) then FC.gs = StaticFindObject("/Script/Engine.Default__GameplayStatics") end
     local pc = localPC()
@@ -579,8 +580,20 @@ function FC.update()
     end
     FC.rt = rt
     FC.t = rt + FC.off
+    FC.prevT, FC.at = last, c
 end
 function FC.now() return FC.t or now() end
+-- For main.lua's puppet: the frame's time, and the previous frame's for what a
+-- pawn shows at the hook (it moves after the hook, in its own tick). Outside
+-- the frame hook (menus, loading) the plain clock.
+function M.frameNow()
+    if FC.t and now() - FC.at < 0.1 then return FC.t end
+    return now()
+end
+function M.prevFrameNow()
+    if FC.prevT and now() - FC.at < 0.1 then return FC.prevT end
+    return now()
+end
 
 local function sample(key, buf)
     local renderT = FC.now() - clockOffset[key] - RENDER_DELAY
