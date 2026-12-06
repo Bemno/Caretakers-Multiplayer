@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.40 — 2026-12-06
+
+Player 2 keeps what they wear when they rejoin: weapons, grenades, injectors, headlight and backpack are put back on, like for the host. Still a beta for 2 players; feedback is very welcome.
+
+- When player 2 rejoined, the weapons, headlight and back unit they wore were laid on the ground behind the loading screen and were often lost. They are now worn again in the same holster and equipment slots, with their wear and attachments.
+
 ## 0.2.39 — 2026-12-06
 
 The other player is now shown as a real player character, moved by the game's own animation: swings and the scanner show on the upper body while the legs keep walking. Still a beta for 2 players; feedback is very welcome.

@@ -185,6 +185,34 @@ local function loadItem(path)
 end
 
 local pendingWorn  -- worn items laid down at restore, waiting for their state
+local pendingEquip -- worn items put in the backpack at restore, waiting to be moved to their slot
+
+local function equipTick()
+    if not pendingEquip or os.clock() < pendingEquip.at then return end
+    local items = pendingEquip.items
+    pendingEquip = nil
+    local byName = {}
+    for _, inv in ipairs(inventories()) do byName[inv:GetFName():ToString()] = inv end
+    local pack = byName.WeightInventory
+    if not pack then return end
+    for _, e in ipairs(items) do
+        local target = byName[e.comp]
+        local short = e.path:match("[^%.]+$") or e.path
+        local o = {}
+        local here = pack:IsSlotOccupied(e.packSlot) and pack:GetSlot(e.packSlot, o)
+        local s = here and (o.OutItemData or o)
+        if not (target and s and e.path:find(s.AssetName:ToString(), 1, true)) then
+            log("inventarie: %s ligger inte kvar i ryggsäcken plats %d, flyttas inte", short, e.packSlot)
+        elseif target:IsSlotOccupied(e.slot) then
+            log("inventarie: %s plats %d upptagen, %s blir kvar i ryggsäcken", e.comp, e.slot, short)
+        else
+            -- The actor it spawns on the player is not a drop for the other game.
+            props.dropQuietUntil = os.time() + 5
+            local ok, r = pcall(function() return target:TransferSlot(pack, e.packSlot, e.slot, e.count) end)
+            log("inventarie: %s på igen (%s plats %d): %s %s", short, e.comp, e.slot, tostring(ok), tostring(r))
+        end
+    end
+end
 
 local function restore(path, clear)
     local byName = {}
@@ -204,18 +232,28 @@ local function restore(path, clear)
         return
     end
     local n, failed = 0, 0
-    -- Adding to the equipment spawns the item's actor from inside the mod's
-    -- call, which crashed UE4SS (headlight), also in the backpack where the
-    -- game puts it on at once, and in a free vault slot next to another
-    -- headlight. Worn things are dropped in front of the player instead, to be
-    -- picked up and put on by hand.
-    local lines, worn = {}, {}
+    -- AddToSlot straight into the equipment or holster crashed (headlight, pistol,
+    -- 2026-11), and laid on the ground behind the loading view worn things were
+    -- lost (player report 2026-12-06). They go into the backpack, and the game's
+    -- own TransferSlot moves them to their slot a moment later (equipTick).
+    local lines, packedAt, wornLines = {}, {}, {}
     for line in f:lines() do
-        -- The weapon holster too: the guest died putting its pistol back (2026-11-15).
-        if line:match("^EquipmentComponent|") or line:match("^WeaponHolsterComponent|") then worn[#worn + 1] = line else lines[#lines + 1] = line end
+        if line:match("^EquipmentComponent|") or line:match("^WeaponHolsterComponent|") then
+            wornLines[#wornLines + 1] = line
+        else
+            lines[#lines + 1] = line
+        end
     end
+    -- Last, so their free backpack slots do not take the slots of the backpack's own lines.
+    for _, line in ipairs(wornLines) do
+        local comp, wslot = line:match("^([^|]*)|(%d+)|")
+        lines[#lines + 1] = (line:gsub("^[^|]*|%d+|", "WeightInventory|ledig|"))
+        packedAt[#lines] = { orig = line, comp = comp, slot = tonumber(wslot) }
+    end
+    local packFailed = {}
+    local toEquip = {}
     local wornItems = {}
-    for _, line in ipairs(worn) do
+    local function addWorn(line)
         local itemPath, count, flags, bytes = line:match("^[^|]*|%d+|([^|]*)|(%d+)|(%d+)|%-?%d+|(.*)$")
         local item = itemPath and loadItem(itemPath)
         local list = {}
@@ -224,7 +262,7 @@ local function restore(path, clear)
         end
         if item then wornItems[#wornItems + 1] = { item = item, count = tonumber(count), path = itemPath, flags = tonumber(flags), bytes = list } end
     end
-    for _, line in ipairs(lines) do
+    for li, line in ipairs(lines) do
         local name, slot, itemPath, count, flags, version, bytes = line:match("^([^|]*)|([%dledig]+)|([^|]*)|(%d+)|(%d+)|(%-?%d+)|(.*)$")
         local inv = name and byName[name]
         if inv and slot == "ledig" then slot = tostring(inv:GetNextEmptySlot()) end
@@ -254,13 +292,27 @@ local function restore(path, clear)
                 end)
                 log("inventarie: tillstånd för %s (%d byte): %s", itemPath:match("[^%.]+$") or itemPath, #list, okS and "ok" or tostring(errS))
             end
-            if okA and added and added > 0 then n = n + 1 else failed = failed + 1 log("inventarie: kunde inte lägga %s i %s: %s", itemPath, name, tostring(added)) end
+            if okA and added and added > 0 then
+                n = n + 1
+                local p = packedAt[li]
+                if p then toEquip[#toEquip + 1] = { comp = p.comp, slot = p.slot, packSlot = tonumber(slot), count = tonumber(count), path = itemPath } end
+            else
+                failed = failed + 1
+                log("inventarie: kunde inte lägga %s i %s: %s", itemPath, name, tostring(added))
+                packFailed[li] = true
+            end
         elseif line ~= "" then
             failed = failed + 1
+            packFailed[li] = true
             log("inventarie: hoppar över %s", line:sub(1, 120))
         end
     end
     f:close()
+    -- A full backpack: laid down as before rather than lost.
+    for li, p in pairs(packedAt) do
+        if packFailed[li] then log("inventarie: ryggsäcken tog inte %s, läggs på marken", p.comp) addWorn(p.orig) end
+    end
+    if #toEquip > 0 then pendingEquip = { at = os.clock() + 1, items = toEquip } end
     if #wornItems > 0 then
         -- Our own things laid down here are not drops for the other game.
         props.dropQuietUntil = os.time() + 5
@@ -384,6 +436,8 @@ end
 function M.tick(now)
     local okW, errW = pcall(wornTick)
     if not okW then pendingWorn = nil log("inventarie: tillstånd på marken: %s", tostring(errW)) end
+    local okE, errE = pcall(equipTick)
+    if not okE then log("inventarie: ta på igen: %s", tostring(errE)) end
     local p = localPC().Pawn
     if not (p and p:IsValid()) then return end
     -- In a vehicle (gyro, boat wheel, drone) the pawn is the vehicle: its empty
@@ -435,6 +489,6 @@ function M.tick(now)
 end
 
 -- A new world load starts over.
-function M.reset() restored, hostSeen, pendingWorn = false, nil, nil end
+function M.reset() restored, hostSeen, pendingWorn, pendingEquip = false, nil, nil, nil end
 
 return M
