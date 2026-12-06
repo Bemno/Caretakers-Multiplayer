@@ -358,3 +358,55 @@ def test_header_names_transport_and_controllers(tmp_path):
     payload = json.loads(post.calls[0][1].split(b'Content-Type: application/json\r\n\r\n')[1].split(b"\r\n--")[0])
     assert "net=steam" in payload["content"]
     assert re.search(r"pads=(\d|\?)", payload["content"])
+
+
+def test_now_report_takes_last_run_until_uploaded(tmp_path):
+    p = _game(tmp_path, "old")
+    report.snapshot(p, p.last_dir, time.time() - 600)
+    post = FakePost()
+    s = report.Sender("https://discord.test/hook", p, time.time() - 60, post=post, spawn=lambda f: f())
+    s.command(SEND)
+    assert sorted(os.listdir(os.path.join(p.now_dir, "prev"))) == ["UE4SS.log", "coopnet.log", "coopsync_main.log", "info.json"]
+    assert b"Previous run in prev/" in post.calls[0][1]
+    assert s._last_info()["uploaded"] and s.pending() is None
+    s.last_send = None
+    s.command(SEND[:1] + ["20261123-101700-ef56"] + SEND[2:])
+    assert len(post.calls) == 2
+    assert not os.path.exists(os.path.join(p.now_dir, "prev"))
+
+
+def test_now_report_without_last_run(tmp_path):
+    p = _game(tmp_path, "one")
+    assert report.add_previous(p, p.now_dir) is None
+
+
+def test_failed_post_keeps_last_run_for_next_report(tmp_path):
+    import urllib.error
+    p = _game(tmp_path, "old")
+    report.snapshot(p, p.last_dir, time.time() - 600)
+    s = report.Sender("https://discord.test/hook", p, time.time() - 60, post=FakePost(fail=urllib.error.URLError("x")), spawn=lambda f: f())
+    s.command(SEND)
+    assert not s._last_info().get("uploaded")
+
+
+def test_dismissed_last_run_still_goes_along(tmp_path):
+    p = _game(tmp_path, "old")
+    report.snapshot(p, p.last_dir, time.time() - 600)
+    s = report.Sender("https://discord.test/hook", p, time.time() - 60, post=FakePost(), spawn=lambda f: f())
+    s.command(["dismiss"])
+    s.command(SEND)
+    assert os.path.isdir(os.path.join(p.now_dir, "prev"))
+
+
+def test_prune_keeps_two_newest_crashes(tmp_path):
+    p = _game(tmp_path, "one")
+    for i in range(4):
+        d = os.path.join(p.ue4ss_dir, f"crash_{i}.dmp")
+        open(d, "w").write("x")
+        _age(d, 100 - i)
+        c = os.path.join(p.crashes, f"UECC-{i}")
+        os.makedirs(c)
+        _age(c, 100 - i)
+    assert report.prune(p) == 4
+    assert sorted(n for n in os.listdir(p.ue4ss_dir) if n.endswith(".dmp")) == ["crash_2.dmp", "crash_3.dmp"]
+    assert sorted(os.listdir(p.crashes)) == ["UECC-2", "UECC-3"]

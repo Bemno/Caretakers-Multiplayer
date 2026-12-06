@@ -274,10 +274,10 @@ local detached = {}   -- { child = path, parent = path }, queued by the hook
 -- own objects to the other game.
 -- pause holds until the world is left (reset): main arms every tick, and
 -- re-armed before the teardown ran, the host still sent its own pawn as gone.
-local armed, live, held = false, false, false
-function M.pause() live, held = false, true end
+local armed, live, paused = false, false, false
+function M.pause() live, paused = false, true end
 function M.arm()
-    if not held then live = true end
+    if not paused then live = true end
     if armed then return end
     armed = true
     local ok, err = pcall(RegisterEndPlayPreHook, function(ctx, reason)
@@ -619,7 +619,22 @@ local function weldInto(comp, parent)
     end
     pcall(function() comp:SetCollisionEnabled(3) end)
     pcall(function() comp:SetSimulatePhysics(true) end)
+    -- WeldPrimitive only welds into a hull with physics on; a moored boat's hull has
+    -- it off, and the crate was only attached, without physics or the hull's body
+    -- (13 435 of 13 559 welds in player logs). On just for the call: the weld stays
+    -- when it goes off again, and the boat does not move (bench 2026-12-06).
+    -- Only the hull itself: a built part on it would come loose with physics on.
+    local hullOff = false
+    pcall(function()
+        local hp = parent:GetAttachParent()
+        if parent:GetFName():ToString() == "VehicleMesh" and not (hp and hp:IsValid())
+            and not parent:IsSimulatingPhysics(FName("None")) then
+            parent:SetSimulatePhysics(true)
+            hullOff = true
+        end
+    end)
     local ok, res = pcall(function() return StaticFindObject(MISC):WeldPrimitive(parent, comp) end)
+    if hullOff then pcall(function() parent:SetSimulatePhysics(false) end) end
     local welded = StaticFindObject(MISC):IsPrimitiveWelded(comp)
     if not welded then
         log("WeldPrimitive gav %s, fäster med Unreals svetsning", ok and tostring(res) or tostring(res))
@@ -1219,6 +1234,10 @@ function M.tick()
             return StaticFindObject(MISC):IsPrimitiveWelded(held) or (pa ~= nil and pa:IsValid())
         end)
         if heldId and held:IsValid() and okF and fixed then
+            -- The game's weld keeps the loose collision of the hand (type 5); welded
+            -- crates here are type 22, which ignores the hull (bench 2026-12-06).
+            local okW, w = pcall(function() return StaticFindObject(MISC):IsPrimitiveWelded(held) end)
+            if okW and w then setWelded(held, true) end
             sendProp(wire(heldId), held)
             local okS, errS = pcall(sendWeld, held, heldId)
             if not okS then log("svets-fel: %s", tostring(errS)) end
@@ -1599,7 +1618,7 @@ function M.reset()
     hiddenOutput = {}
     muteUntil, stampOffset, goneQueue = 0, nil, {}
     boxes, boxListAt, boxPollAt, boxSeen, boxQuiet = {}, -100, -100, {}, {}
-    live, held = false, false
+    live, paused = false, false
 end
 
 return M

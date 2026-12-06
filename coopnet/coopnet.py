@@ -493,6 +493,9 @@ def main():
     try:
         if report.recover_unsaved(bridge.reporter.paths):
             print("coopnet: förra körningen sparades aldrig, last byggd av prev-loggarna", flush=True)
+        removed = report.prune(bridge.reporter.paths)
+        if removed:
+            print(f"coopnet: {removed} gamla kraschfiler borttagna (de 2 senaste behålls)", flush=True)
     except OSError as e:
         print(f"coopnet: förra körningens loggar gick inte att spara: {e}", flush=True)
     pending = bridge.reporter.pending() if bridge.reporter.webhook else b"report|0|disabled"

@@ -547,8 +547,43 @@ local function fitLine(buf, renderT)
     return at(sx, stx), at(sy, sty), at(syaw, styaw)
 end
 
+-- The frame hook runs a different time into each frame, but a frame is drawn
+-- for the frame's own time: played back by the clock at the call, the guest's
+-- boat moved with 30 % spread per drawn frame (4 % by the call; game build
+-- 27024100, bench 2026-12-06, bat.lua). Playback uses the frame's start in the
+-- mod's clock: the game's real time plus the smallest gap between the two.
+-- The game's real time falls behind over hitches (about 150 ms per 10 s on the
+-- guest); taken up in one step, the boat jumped 60 cm, so the gap glides up.
+-- One local: the chunk is at Lua's limit of 200.
+local FC = { SLEW = 0.05, RESET = 0.3 }
+function FC.update()
+    FC.t = nil
+    if not (FC.gs and FC.gs:IsValid()) then FC.gs = StaticFindObject("/Script/Engine.Default__GameplayStatics") end
+    local pc = localPC()
+    if not (FC.gs and FC.gs:IsValid() and pc and pc:IsValid()) then return end
+    local ok, rt = pcall(function() return FC.gs:GetRealTimeSeconds(pc) end)
+    if not ok or type(rt) ~= "number" then return end
+    local c = now()
+    local gap = c - rt
+    -- The game's real time starts again with each world; a long hitch is a jump anyway.
+    if not FC.off or rt < FC.rt or gap > FC.off + FC.RESET then
+        FC.off, FC.winMin, FC.prevMin, FC.winAt, FC.rt = gap, gap, gap, c, rt
+    end
+    if gap < FC.winMin then FC.winMin = gap end
+    if c - FC.winAt > 2 then FC.prevMin, FC.winMin, FC.winAt = FC.winMin, gap, c end
+    if gap < FC.off then
+        FC.off = gap
+    else
+        local target = math.min(FC.winMin, FC.prevMin)
+        if target > FC.off then FC.off = FC.off + math.min(target - FC.off, FC.SLEW * (rt - FC.rt)) end
+    end
+    FC.rt = rt
+    FC.t = rt + FC.off
+end
+function FC.now() return FC.t or now() end
+
 local function sample(key, buf)
-    local renderT = now() - clockOffset[key] - RENDER_DELAY
+    local renderT = FC.now() - clockOffset[key] - RENDER_DELAY
     local r = M.rawSample(key, buf, renderT)
     -- A copy: the raw sample may be an entry of the buffer itself.
     local p = { x = r.x, y = r.y, z = r.z, pitch = r.pitch, yaw = r.yaw, roll = r.roll }
@@ -750,7 +785,7 @@ local function follow(key, actor, s)
     clockOffset[key] = M.relaxOffset(clockOffset[key], buf, t - (s.relaxedAt or t))
     s.relaxedAt = t
     local p = sample(key, buf)
-    local renderT = now() - clockOffset[key] - RENDER_DELAY
+    local renderT = FC.now() - clockOffset[key] - RENDER_DELAY
     local q0 = placedCount.prevRaw
     if q0 then
         if renderT == q0.rt then
@@ -1638,6 +1673,7 @@ local function onFrame(fromHook)
     if t == lastFrame then return end
     local dt = t - lastFrame
     lastFrame = t
+    pcall(FC.update)
     local c0 = os.clock()
     if M.measure then pcall(measureFrame, t) end
     local c1 = os.clock()

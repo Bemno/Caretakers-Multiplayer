@@ -24,6 +24,7 @@ HEAD = 200_000
 LIMIT = 9_500_000   # Discord takes 10 MB per webhook call
 TEXT_EXT = (".log", ".txt", ".xml", ".runtime-xml", ".json", ".ini")
 MIN_GAP = 60
+KEEP_CRASHES = 2
 AGENT = "CaretakersMultiplayer (https://github.com/Bemno/Caretakers-Multiplayer)"
 USER_RE = re.compile(r"[A-Za-z]:[\\/]+users[\\/]+[^\\/\s\"'<>|]+", re.I)
 # Under Proton the Linux home shows up as Z:\home\<name> or /home/<name>.
@@ -82,6 +83,36 @@ def snapshot(paths, dest, since, exit_code=None, names=()):
     with open(os.path.join(dest, "info.json"), "w", encoding="utf-8") as f:
         json.dump(info, f)
     return info
+
+
+def add_previous(paths, dest):
+    """The last run goes along as prev/ until it has reached Discord once: a player
+    who restarted after the problem sent a report without it (report 2026-12-05)."""
+    try:
+        with open(os.path.join(paths.last_dir, "info.json"), encoding="utf-8") as f:
+            info = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if info.get("uploaded"):
+        return None
+    shutil.copytree(paths.last_dir, os.path.join(dest, "prev"), dirs_exist_ok=True)
+    return info
+
+
+def prune(paths, keep=KEEP_CRASHES):
+    """Each crash leaves a UE4SS dump (~60 MB) and a crash folder of the game's;
+    only the newest are kept, the reports never read older ones."""
+    dumps = glob.glob(os.path.join(paths.ue4ss_dir, "crash_*.dmp"))
+    dirs = glob.glob(os.path.join(paths.crashes, "UECC-*")) if os.path.isdir(paths.crashes) else []
+    removed = 0
+    for group in (dumps, dirs):
+        for old in sorted(group, key=os.path.getmtime, reverse=True)[keep:]:
+            try:
+                shutil.rmtree(old) if os.path.isdir(old) else os.remove(old)
+                removed += 1
+            except OSError:
+                pass
+    return removed
 
 
 def recover_unsaved(paths):
@@ -274,10 +305,11 @@ class Sender:
         except (OSError, ValueError):
             return None
 
-    def _mark_sent(self):
+    def _mark_sent(self, uploaded=False):
         info = self._last_info()
         if info:
             info["sent"] = True
+            info["uploaded"] = info.get("uploaded") or uploaded
             with open(self._info_path(), "w", encoding="utf-8") as f:
                 json.dump(info, f)
 
@@ -328,16 +360,22 @@ class Sender:
         try:
             if which == "last" and not os.path.isdir(self.paths.last_dir):
                 which = "now"
+            prev = None
             if which == "last":
                 src, info = self.paths.last_dir, self._last_info() or {}
             else:
                 src = self.paths.now_dir
                 info = snapshot(self.paths, src, self.session_start)
+                prev = add_previous(self.paths, src)
+                if prev:
+                    info = dict(info, names=info.get("names", []) + prev.get("names", []))
             names = names + [n for n in sorted(self.names) + info.get("names", []) if n not in names]
             data, dropped = build_zip(src, names)
             role = (re.search(r"role=(\w+)", header) or [None, self.paths.io_name])[1]
             content = (f"**Bug report {rid}** ({which}, crash: {'yes' if info.get('crashed') else 'no'})\n"
                        f"{scrub(header, names)} net={self.transport()} {environment(self.paths)} {platform()} {gamepads()}\n> {scrub(text.strip(), names) or '(no text)'}")
+            if prev:
+                content += f"\nPrevious run in prev/ (crash: {'yes' if prev.get('crashed') else 'no'})"
             if dropped:
                 content += f"\nLeft out (too big): {', '.join(dropped)}"
             body, ctype = multipart({"content": content[:2000], "allowed_mentions": {"parse": []}},
@@ -350,7 +388,7 @@ class Sender:
             detail = re.sub(r"[|\r\n]+", "/", str(e))[:120]
             self._event(f"report|0|failed|{rid}|{detail}")
             return
-        if which == "last":
-            self._mark_sent()
+        if which == "last" or prev:
+            self._mark_sent(uploaded=True)
         print(f"coopnet: felrapport {rid} skickad ({len(data)} byte)", flush=True)
         self._event(f"report|0|sent|{rid}")

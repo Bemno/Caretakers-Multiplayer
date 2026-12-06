@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.36 — 2026-12-06
+
+Crates put down on a moored boat are now properly welded, and the boat moves smoothly for the player who follows even with uneven frame rate. Still a beta for 2 players; feedback is very welcome.
+
+- Crates dropped on a moored boat were only attached, not welded into the boat; they are now welded as the game does it
+- The boat no longer jerks slightly frame to frame for the player who follows when their frame rate is uneven
+- Bug reports sent after a restart include the previous run's logs
+- Only the 2 newest crash dumps are kept
+- Nothing disappears for either player when the host loads another world while the other player holds a crate
+
 ## 0.2.35 — 2026-12-06
 
 Quest steps now count for both players, the boat keeps its anchor down when a moored world loads, and the friend keeps their things after restarting or joining another way. Still a beta for 2 players; feedback is very welcome.
