@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.39 — 2026-12-06
+
+The other player is now shown as a real player character, moved by the game's own animation: swings and the scanner show on the upper body while the legs keep walking. Still a beta for 2 players; feedback is very welcome.
+
+- The other player is a second player character instead of a mesh puppet: walking, sprinting, crouching, falling, swimming, diving, ladders, crafting and death use the game's own animation
+- Crowbar and fist swings and the scanner play on the upper body while the legs keep walking
+- The new character is never saved, takes no damage and is rebuilt if it breaks
+- It costs a little more CPU than the old puppet. If you lose FPS, put an empty file named `gammal_docka.txt` in `Mods\CoopSync\io` and restart the game to get the old puppet back, and tell us the difference
+- Linux README: the in-game updater works under Proton
+
 ## 0.2.38 — 2026-12-06
 
 The other player's sprint now keeps pace with the ground, the other player no longer runs on past the last position after a sharp turn, and the boat's speed is measured with the frame's time. Still a beta for 2 players; feedback is very welcome.

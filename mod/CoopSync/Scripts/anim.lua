@@ -291,4 +291,82 @@ function M.reset()
     playing, actionPlaying, action, lastRate, lastBlendSet = nil, nil, nil, nil, nil
 end
 
+-- The puppet as a second player character (main.lua PAWN_PUPPET): the game's
+-- own anim blueprint runs on it. Its movement component does not tick and only
+-- holds the velocity the legs read; the states the blueprint cannot see on a
+-- character without input (sprint, crouch, swimming, ladder...) are written
+-- over the blueprint's own right after its update (bench 2026-12-06, dockpawn5.lua).
+M.pawnMode = false
+
+function M.mesh(puppet)
+    if M.pawnMode then return puppet.Mesh end
+    return puppet.SkeletalMeshComponent
+end
+
+local ABP_UPDATE = "/Game/Characters/Mannequins/Animations/ABP_Manny_New.ABP_Manny_New_C:BlueprintUpdateAnimation"
+local pawnAi, override, hooked
+local function writeOverride(ctx)
+    if not (pawnAi and override) then return end
+    pcall(function()
+        local x = ctx:get()
+        if x:GetAddress() ~= pawnAi then return end
+        for k, v in pairs(override) do x[k] = v end
+    end)
+end
+
+local function hookPawn()
+    if hooked then return end
+    hooked = true
+    local ok, err = pcall(RegisterHook, ABP_UPDATE, writeOverride, writeOverride)
+    if not ok then log("docka: kroken på animationsblueprinten gick inte: %s", tostring(err)) end
+end
+
+local SEAT_SLOT = "DefaultSlot"
+local seatedPlaying = false
+
+-- Every frame with the puppet character. vel is its shown movement in its own
+-- frame (cm/s), delay how far behind the other player it is shown.
+function M.applyPawn(puppet, vel, delay)
+    local ai = puppet.Mesh:GetAnimInstance()
+    if not (ai and ai:IsValid()) then return end
+    hookPawn()
+    pawnAi = ai:GetAddress()
+    if action and os.clock() - actionAt >= (delay or 0) then
+        local m = montage(action)
+        if m then
+            ai:Montage_Play(m, 1.0, 0, 0.0, true)
+            log("docka: %s", action:match("([^/.]+)$"))
+        end
+        action = nil
+    end
+    local v = vel or { fwd = 0, right = 0, up = 0 }
+    local f, r = puppet:GetActorForwardVector(), puppet:GetActorRightVector()
+    local world = { X = f.X * v.fwd + r.X * v.right, Y = f.Y * v.fwd + r.Y * v.right, Z = v.up }
+    local cm = puppet.CharacterMovement
+    cm.Velocity = world
+    cm.Acceleration = world
+    puppet.RootComponent.ComponentVelocity = world
+    if not want then override = nil return end
+    override = {
+        Sprinting = has("S"), IsCrouching = has("C"), IsFalling = has("F"), IsSwimming = has("W"),
+        IsDiving = has("D"), IsClimbingLadder = has("L"), IsUsingLadder = has("L"), ClimbLadderSpeed = want.ladder,
+        IsAlive = not has("X"), CraftWeight = has("B") and 1 or 0,
+    }
+    local seated = M.seated()
+    if seated ~= seatedPlaying then
+        seatedPlaying = seated
+        if seated then
+            local a = asset("seated")
+            if a then pcall(function() ai:PlaySlotAnimationAsDynamicMontage(a, FName(SEAT_SLOT), 0.2, 0.2, 1.0, 100000, -1.0, 0.0) end)
+            else seatedPlaying = false end
+        else
+            pcall(function() ai:StopSlotAnimation(0.2, FName(SEAT_SLOT)) end)
+        end
+    end
+end
+
+function M.resetPawn()
+    pawnAi, override, seatedPlaying, action = nil, nil, false, nil
+end
+
 return M

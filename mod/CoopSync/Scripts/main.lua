@@ -176,6 +176,27 @@ local PUPPET_MESH = "/Game/Characters/Mechanical_Light_01_A/SKM_PlayerCharacter.
 local PUPPET_Z_OFFSET, PUPPET_YAW_OFFSET = -102, -90
 local PUPPET_FILE = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/puppet.txt"
 
+-- The puppet as a second player character (Not The Last Caretaker's way, bench
+-- 2026-12-06): the game's own anim blueprint moves its legs, upper body and
+-- montages. The old mesh puppet comes back with the file io/gammal_docka.txt in
+-- the mod folder, to compare the two.
+local PP = {
+    on = (function()
+        local f = io.open("ue4ss/Mods/CoopSync/io/gammal_docka.txt", "r")
+        if f then f:close() return false end
+        return true
+    end)(),
+    class = "/Game/Blueprints/BP_FirstPersonCharacter_New.BP_FirstPersonCharacter_New_C",
+    -- Taken off the spawned character: it must not be saved, stream the world
+    -- around itself, be seen by the AI or lay its post process over the view.
+    strip = {
+        "/Script/Voyage.VoyagePersistentActorComponent", "/Script/Engine.WorldPartitionStreamingSourceComponent",
+        "/Script/AIModule.AIPerceptionStimuliSourceComponent", "/Script/Engine.PostProcessComponent",
+    },
+    spawnedAt = -100,
+}
+anim.pawnMode = PP.on
+
 -- Locomotion: the game's own sequences for the player skeleton (SK_Mannequin),
 -- picked by how fast the other player moves. Speeds in cm/s.
 local ANIMS = {
@@ -373,6 +394,7 @@ end
 
 local puppetVel                 -- the puppet's own movement, in its own frame (cm/s)
 local function animatePuppet(dt)
+    if PP.on then return anim.applyPawn(puppet, puppetVel, puppetDelay) end
     if anim.apply(puppet.SkeletalMeshComponent, puppetVel, puppetDelay, dt) then return end
     local want = stateFor(speed)
     local skc = puppet.SkeletalMeshComponent
@@ -522,6 +544,73 @@ local function adoptPuppet()
     end
 end
 
+function PP.save(actor)
+    local f = io.open(PUPPET_FILE, "w")
+    if f then
+        f:write(actor:GetFullName():match("%S+%s+(%S+)") or "")
+        f:close()
+    end
+end
+
+-- The character's capsule answers only Pawn, as the mesh puppet's own capsule
+-- did: the players block each other, the boat, crates and the E trace pass.
+-- Its movement component does not tick (the puppet is placed, the component
+-- only holds the velocity the anim blueprint reads).
+function PP.spawn()
+    local cls = StaticFindObject(PP.class)
+    local me = localPC().Pawn
+    if not (cls and cls:IsValid() and me and me:IsValid()) then return end
+    local l = me:K2_GetActorLocation()
+    local a = me:GetWorld():SpawnActor(cls, { X = l.X, Y = l.Y, Z = l.Z + 400 }, { Pitch = 0, Yaw = 0, Roll = 0 })
+    if not (a and a:IsValid()) then log("docka: spelarkaraktären gick inte att skapa") return end
+    for _, path in ipairs(PP.strip) do
+        pcall(function()
+            local c = a:GetComponentByClass(StaticFindObject(path))
+            if c and c:IsValid() then c:K2_DestroyComponent(c) end
+        end)
+    end
+    -- The hidden head, arm and shoe meshes still animated every frame: about
+    -- 1.2 ms a frame for the host, 50 fps against 54 (bench 2026-12-06, dockdelar.lua).
+    local body = a.Mesh:GetAddress()
+    for _, e in ipairs(a:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.SkeletalMeshComponent")) or {}) do
+        pcall(function()
+            local c = e.get and e:get() or e
+            if c:GetAddress() ~= body and not c:IsVisible() then c:SetComponentTickEnabled(false) end
+        end)
+    end
+    pcall(function() a.bCanBeDamaged = false end)
+    pcall(function() a.SurvivalComponent:SetComponentTickEnabled(false) end)
+    pcall(function() a.CharacterMovement:SetComponentTickEnabled(false) end)
+    pcall(function() a.CharacterMovement:SetMovementMode(1, 0) end)
+    pcall(function()
+        local cap = a.RootComponent
+        cap:SetCollisionResponseToAllChannels(0)
+        cap:SetCollisionResponseToChannel(2, 2)
+        cap:SetGenerateOverlapEvents(false)
+        a.Mesh:SetCollisionEnabled(0)
+    end)
+    puppet = a
+    anim.reset()
+    anim.resetPawn()
+    local okM, errM = pcall(addMarker, a)
+    if not okM then log("markör-fel: %s", tostring(errM)) end
+    PP.save(a)
+    log("docka skapad som spelarkaraktär: %s", a:GetFullName())
+end
+
+-- Not The Last Caretaker rebuilds its character puppet when it died, fell into
+-- ragdoll or ended up away from where it was placed; the same here.
+function PP.broken()
+    local bad
+    pcall(function()
+        if not puppet:IsAlive() then bad = "död" return end
+        if puppet.Mesh:IsSimulatingPhysics(FName("None")) then bad = "ragdoll" return end
+        local m, l = puppet.Mesh:K2_GetComponentLocation(), puppet:K2_GetActorLocation()
+        if (m.X - l.X) ^ 2 + (m.Y - l.Y) ^ 2 + (m.Z - l.Z) ^ 2 > 450 * 450 then bad = "kroppen långt bort" end
+    end)
+    return bad
+end
+
 -- A hot reload starts a fresh Lua state, so the previous puppet is found by
 -- the name saved when it was adopted and removed.
 local function removeOldPuppet()
@@ -584,8 +673,10 @@ local function placePuppet()
     if q and math.abs(q.x - s.x) < 0.3 and math.abs(q.y - s.y) < 0.3 and math.abs(q.z - s.z) < 0.3
         and math.abs(wrapYaw(q.yaw - s.yaw)) < 0.3 then return end
     puppetPlaced = s
-    local rot = Rot(0, s.yaw + PUPPET_YAW_OFFSET, 0)
-    local loc = { X = s.x, Y = s.y, Z = s.z + PUPPET_Z_OFFSET }
+    -- The character stands where the other player's character stood (the
+    -- capsule centre); the mesh puppet's actor is at the feet, facing +Y.
+    local rot = Rot(0, s.yaw + (PP.on and 0 or PUPPET_YAW_OFFSET), 0)
+    local loc = { X = s.x, Y = s.y, Z = s.z + (PP.on and 0 or PUPPET_Z_OFFSET) }
     if s.boat then
         -- Placed in the world from the boat's pose (the attachment stays): the
         -- relative setter has a hit result out parameter that leaks in UE4SS.
@@ -610,6 +701,24 @@ end
 
 local function updatePuppet()
     if not target or (Coop and Coop.freezePuppet) then return end
+    if PP.on and puppet and puppet:IsValid() then
+        local bad = PP.broken()
+        if bad and os.time() - PP.spawnedAt >= 5 then
+            log("docka: %s, byggs om", bad)
+            puppet:K2_DestroyActor()
+            puppet = nil
+        end
+    end
+    if PP.on and not (puppet and puppet:IsValid()) then
+        puppet = nil
+        if os.time() - PP.spawnedAt >= 5 then
+            PP.spawnedAt = os.time()
+            local okP, errP = pcall(PP.spawn)
+            if not okP then log("docka: %s", tostring(errP)) end
+        end
+        if not puppet then return end
+        puppetOn, puppetPlaced = false, nil
+    end
     if not (puppet and puppet:IsValid()) then
         puppet = nil
         if puppetPending then collectCandidates() adoptPuppet() end

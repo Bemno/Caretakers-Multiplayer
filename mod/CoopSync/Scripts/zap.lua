@@ -4,6 +4,7 @@
 -- them every frame and sends the rays of each shot; the other game draws the
 -- same rays from spline meshes of its own for as long.
 local M = {}
+local anim = require("anim")
 local net, log, localPC, now
 
 local SPLINE_CLASS = "/Script/Engine.SplineMeshComponent"
@@ -272,7 +273,7 @@ local function handleWeaponFx(msg, puppet)
     local l, r = nums(msg[7] or ""), nums(msg[8] or "")
     if #l < 3 or #r < 3 then return end
     local c = StaticFindObject("/Script/Niagara.Default__NiagaraFunctionLibrary"):SpawnSystemAttached(sys,
-        puppet.SkeletalMeshComponent, FName(msg[6]), { X = l[1], Y = l[2], Z = l[3] }, { pitch = r[1], Pitch = r[1], Yaw = r[2], Roll = r[3] },
+        anim.mesh(puppet), FName(msg[6]), { X = l[1], Y = l[2], Z = l[3] }, { pitch = r[1], Pitch = r[1], Yaw = r[2], Roll = r[3] },
         0, false, true, 0, true)
     if c and c:IsValid() then puppetFx[key] = pathOf(c) end
 end

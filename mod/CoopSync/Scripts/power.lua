@@ -3,6 +3,7 @@
 -- Cables are experimental: the sender watches every cable's connection state,
 -- the receiver tries to reproduce it with TryEstablishConnection.
 local M = {}
+local anim = require("anim")
 
 local SWITCH_FN = "/Game/Blueprints/Modules/Utility/Switches/BP_Module_Generic_Switch.BP_Module_Generic_Switch_C:StateUpdated"
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
@@ -2184,7 +2185,7 @@ function FZ.followEnds()
             local okG, gear = pcall(require, "gear")
             local hand
             if f.back then
-                hand = puppet.SkeletalMeshComponent:GetSocketLocation(FName("PowerSocket"))
+                hand = anim.mesh(puppet):GetSocketLocation(FName("PowerSocket"))
             else
                 hand = okG and gear.weaponSocketPoint(puppet)
             end
