@@ -258,6 +258,10 @@ local function notePosGap(st)
     end
 end
 
+-- The puppet's extrapolation and its bench diagnosis (see PX.raw below).
+-- One local: the chunk is at Lua's limit of 200.
+local PX = { TAU = 0.05, CORR_TAU = 0.12, CORR_MAX = 100 }
+
 local function addPosSample(t)
     -- The other game loaded a world and its clock started over.
     if #posBuf > 0 and t.st < posBuf[#posBuf].st - 1 then posBuf, posOffset, jitterPeak, playLag = {}, nil, 0, nil posGap.lastRecv = nil end
@@ -272,11 +276,66 @@ local function addPosSample(t)
     -- arrival order, it put the puppet back and forth.
     if #posBuf > 0 and t.st <= posBuf[#posBuf].st and posBuf[#posBuf].boat == t.boat then return end
     if #posBuf > 0 and posBuf[#posBuf].boat ~= t.boat then posBuf = {} end
+    local pv = posBuf[#posBuf]
+    if PX.jumps and pv and pv.boat == t.boat and #PX.jumps < 40 then
+        local d = math.sqrt((t.x - pv.x) ^ 2 + (t.y - pv.y) ^ 2)
+        if d / math.max(t.st - pv.st, 0.001) > 700 then
+            PX.jumps[#PX.jumps + 1] = string.format("mottaget %.0f cm på %.0f ms stämpel, %.0f ms ankomst", d, (t.st - pv.st) * 1000, (off - (pv.off or off)) * 1000 + (t.st - pv.st) * 1000)
+        end
+    end
     posBuf[#posBuf + 1] = t
     if #posBuf > 30 then table.remove(posBuf, 1) end
 end
 
 local function wrapYaw(a) return (a + 180) % 360 - 180 end
+
+-- Past the newest position the puppet goes on, slowing (PX.TAU), so a late
+-- position after a sharp turn puts it back only a little, and that difference
+-- fades over PX.CORR_TAU. Straight on for up to 0.2 s, it could go 60 cm past
+-- at 300 cm/s and step back in one frame. PX.off gives the old way (A/B).
+
+function PX.raw(renderT)
+    local n = #posBuf
+    for i = n - 1, 1, -1 do
+        local a, b = posBuf[i], posBuf[i + 1]
+        if a.st <= renderT and renderT <= b.st then
+            local k = (renderT - a.st) / math.max(b.st - a.st, 0.001)
+            return { x = a.x + (b.x - a.x) * k, y = a.y + (b.y - a.y) * k, z = a.z + (b.z - a.z) * k,
+                yaw = a.yaw + wrapYaw(b.yaw - a.yaw) * k, boat = b.boat, a = a.a }
+        end
+    end
+    local last = posBuf[n]
+    if n >= 2 and renderT > last.st then
+        local prev = posBuf[n - 1]
+        local ahead = math.min(renderT - last.st, MAX_EXTRAPOLATE)
+        PX.n = (PX.n or 0) + 1
+        local k = (PX.off and ahead or PX.TAU * (1 - math.exp(-ahead / PX.TAU))) / math.max(last.st - prev.st, 0.001)
+        return { x = last.x + (last.x - prev.x) * k, y = last.y + (last.y - prev.y) * k, z = last.z + (last.z - prev.z) * k,
+            yaw = last.yaw, boat = last.boat, a = last.a, ex = true }
+    end
+    return renderT < posBuf[1].st and posBuf[1] or last
+end
+
+function PX.smooth(s, t)
+    if not s or PX.off then return s end
+    local p = PX.shown
+    if PX.ex and not s.ex and p and (p.boat or false) == (s.boat or false) then
+        local dx, dy, dz = p.x - s.x, p.y - s.y, p.z - s.z
+        if dx * dx + dy * dy + dz * dz < PX.CORR_MAX * PX.CORR_MAX then PX.corr = { x = dx, y = dy, z = dz, t = t, boat = s.boat or false } end
+    end
+    PX.ex = s.ex
+    local c = PX.corr
+    if c then
+        local f = math.exp(-(t - c.t) / PX.CORR_TAU)
+        if f < 0.02 or c.boat ~= (s.boat or false) then
+            PX.corr = nil
+        else
+            s = { x = s.x + c.x * f, y = s.y + c.y * f, z = s.z + c.z * f, yaw = s.yaw, boat = s.boat, a = s.a }
+        end
+    end
+    PX.shown = s
+    return s
+end
 
 local function puppetSample()
     local n = #posBuf
@@ -297,23 +356,19 @@ local function puppetSample()
         playLag = playLag - math.min(playLag - want, LAG_DOWN * dt)
     end
     puppetDelay = playLag - posOffset
-    local renderT = t - playLag
-    for i = n - 1, 1, -1 do
-        local a, b = posBuf[i], posBuf[i + 1]
-        if a.st <= renderT and renderT <= b.st then
-            local k = (renderT - a.st) / math.max(b.st - a.st, 0.001)
-            return { x = a.x + (b.x - a.x) * k, y = a.y + (b.y - a.y) * k, z = a.z + (b.z - a.z) * k,
-                yaw = a.yaw + wrapYaw(b.yaw - a.yaw) * k, boat = b.boat, a = a.a }
+    local out = PX.smooth(PX.raw(t - playLag), t)
+    -- Bench diagnosis (gubbjamn.lua sets PX.jumps): what changed in a frame where the puppet hopped.
+    local q = PX.last
+    if PX.jumps and q and out and (out.boat or false) == (q.boat or false) then
+        local d = math.sqrt((out.x - q.x) ^ 2 + (out.y - q.y) ^ 2)
+        if d > 20 then
+            PX.jumps[#PX.jumps + 1] = string.format("%.0f cm: t +%.0f ms, renderT +%.0f ms, offset %+.0f ms, lag %+.0f ms, buf %d, nyast %.0f ms före",
+                d, (t - q.t) * 1000, (t - playLag - q.rt) * 1000, (posOffset - q.off) * 1000, (playLag - q.lag) * 1000, n,
+                (posBuf[n].st - (t - playLag)) * 1000)
         end
     end
-    local last = posBuf[n]
-    if n >= 2 and renderT > last.st then
-        local prev = posBuf[n - 1]
-        local k = math.min(renderT - last.st, MAX_EXTRAPOLATE) / math.max(last.st - prev.st, 0.001)
-        return { x = last.x + (last.x - prev.x) * k, y = last.y + (last.y - prev.y) * k, z = last.z + (last.z - prev.z) * k,
-            yaw = last.yaw, boat = last.boat, a = last.a }
-    end
-    return renderT < posBuf[1].st and posBuf[1] or last
+    if out and PX.jumps then PX.last = { x = out.x, y = out.y, boat = out.boat, t = t, rt = t - playLag, off = posOffset, lag = playLag } end
+    return out
 end
 
 local puppetVel                 -- the puppet's own movement, in its own frame (cm/s)
@@ -1199,6 +1254,7 @@ ExecuteInGameThread(function() pcall(removeOldPuppet) end)
 Coop = {
     log = log, net = net, localPC = localPC, console = console,
     puppet = function() return puppet end,
+    px = PX,
     -- For timing tests (testbank/motor/mikro.lua).
     sendOwnPosition = sendOwnPosition, placePuppet = placePuppet, refreshDeck = refreshDeck,
     spy = spy,

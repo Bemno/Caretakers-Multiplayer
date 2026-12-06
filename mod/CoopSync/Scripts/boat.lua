@@ -360,9 +360,10 @@ local function f1(v) return string.format("%.1f", v or 0) end
 local lastSent = {}
 local JOLT_SPEED = 60
 
-local function measure(key, l, r)
-    local t = now()
+local function measure(key, l, r, t)
     local p = lastSent[key]
+    -- Two sends in one frame: the same pose, no new speed.
+    if p and t == p.t then return p.v, { Z = p.v.W } end
     local v = { X = 0, Y = 0, Z = 0, W = 0 }
     if p and t - p.t > 0.01 and t - p.t < 0.5 then
         local dt = t - p.t
@@ -442,7 +443,11 @@ local function sendState(key, actor, driving)
         log("båt %s: kursen hoppade %.1f° på %.0f ms (%.1f -> %.1f), gas %.3f roder %.3f", key, wrap(r.Yaw - prev.yaw),
             (now() - prev.t) * 1000, prev.yaw, r.Yaw, control(actor, "GetThrottleActual"), control(actor, "GetSteeringActual"))
     end
-    local v, w = measure(key, l, r)
+    -- Stamped with the frame's time: the pose read here is the last frame's. By the
+    -- clock at the call the speed of a boat at 9 m/s swung 60-500 cm/s back and forth
+    -- every send and was logged as jolts (player report 2026-12-02, 0.2.30).
+    local st = M.frameNow()
+    local v, w = measure(key, l, r, st)
     -- tested 2026-11-17: with both players aboard the moored boat it jolts now
     -- and then (the quay jumps for the host). A sudden change of the hull's
     -- speed is logged with its time, to set against the other log lines.
@@ -453,13 +458,13 @@ local function sendState(key, actor, driving)
             if now() - (lastJolt[key] or -100) > JOLT_QUIET then pcall(logJoltContext, key, actor, l, h) end
             lastJolt[key] = now()
             log("båt %s: ryck %.0f cm/s (%.0f %.0f %.0f) på %.0f ms, lutning %.1f/%.1f, gas %.2f", key, dv, dx, dy, dz,
-                (now() - prev.t) * 1000, RotP(r) or 0, r.Roll or 0, control(actor, "GetThrottleActual"))
+                (st - prev.t) * 1000, RotP(r) or 0, r.Roll or 0, control(actor, "GetThrottleActual"))
         end
     end
     local okA, anch = pcall(function() return actor.AnchorsDropped end)
     net.send("boat", key, f1(l.X), f1(l.Y), f1(l.Z), string.format("%.2f", RotP(r) or 0), string.format("%.2f", r.Yaw or 0),
         string.format("%.2f", r.Roll or 0), f1(v.X), f1(v.Y), f1(v.Z), f1(w.Z), (okA and anch) and 1 or 0, driving and 1 or 0,
-        string.format("%.3f", now()), string.format("%.3f", control(actor, "GetThrottleActual")),
+        string.format("%.3f", st), string.format("%.3f", control(actor, "GetThrottleActual")),
         string.format("%.3f", control(actor, "GetSteeringActual")), h and 1 or 0, modulesOrEmpty(key, actor))
 end
 

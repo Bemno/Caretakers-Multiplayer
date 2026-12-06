@@ -172,7 +172,12 @@ end
 local function has(flag) return want.flags:find(flag, 1, true) ~= nil end
 
 -- Which asset, and the blend position or play rate for it.
-local function choose(moved)
+-- Sprint is one sequence, not a blend space: its play rate follows the puppet's
+-- shown speed against the game's sprint speed, so the steps match the ground:
+-- MaxWalkSpeed 510 x MaxWalkSprintSpeedMultiplier 1.35 cm/s (bench 2026-12-06).
+local SPRINT_SPEED = 690
+
+local function choose(moved, vel)
     if M.seated() then return "seated" end
     if has("L") then
         local down = want.ladder < 0
@@ -191,7 +196,10 @@ local function choose(moved)
     local x, y = want.right, want.fwd
     if moved then x, y = moved.right, moved.fwd end
     if has("C") then return "crouch", { x = x, y = y } end
-    if has("S") and want.fwd > 50 then return "sprint" end
+    if has("S") and want.fwd > 50 then
+        local shown = vel and math.sqrt(vel.fwd ^ 2 + vel.right ^ 2)
+        return "sprint", nil, shown and math.max(0.7, math.min(1.4, shown / SPRINT_SPEED)) or 1
+    end
     return "move", { x = x, y = y }
 end
 
@@ -249,7 +257,7 @@ function M.apply(skc, vel, delay, dt)
     if not want then return false end
     if vel then learnRatio(vel) end
     local moved = vel and { fwd = vel.fwd * ratio, right = vel.right * ratio }
-    local key, pos, rate = choose(moved)
+    local key, pos, rate = choose(moved, vel)
     if key ~= playing then
         local a = asset(key)
         if not a then return false end
@@ -271,7 +279,7 @@ function M.apply(skc, vel, delay, dt)
             lastBlendSet = { x = blend.x, y = blend.y }
         end
     end
-    rate = rate or 1
+    rate = math.floor((rate or 1) * 20 + 0.5) / 20
     if rate ~= lastRate then
         pcall(function() skc:SetPlayRate(rate) end)
         lastRate = rate

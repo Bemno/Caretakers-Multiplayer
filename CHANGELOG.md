@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.38 — 2026-12-06
+
+The other player's sprint now keeps pace with the ground, the other player no longer runs on past the last position after a sharp turn, and the boat's speed is measured with the frame's time. Still a beta for 2 players; feedback is very welcome.
+
+- The other player's sprint animation plays at a rate that follows their speed (the game's sprint speed is 690 cm/s), so the legs match the ground
+- Past the newest position the other player slows down instead of running straight on, and a late position is eased in, so there is no small step back after a sharp turn
+- The boat's speed and timestamps use the frame's time: logs no longer show false jolts for a boat gliding at speed
+
 ## 0.2.37 — 2026-12-06
 
 The other player, carried crates and sharks now move smoothly even with uneven frame rate, and dead enemies lie in the same place for both. Still a beta for 2 players; feedback is very welcome.
