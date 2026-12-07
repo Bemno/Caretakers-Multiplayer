@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.45 — 2026-12-07
+
+Mod sync, full cable refunds and steady cables on a jumping boat, all contributed by Vxlancity (PR #8). Still a beta for 2 players; feedback is very welcome.
+
+- New: when the host has mods player 2 lacks, the Multiplayer menu asks first (which mods, how many MB, DLLs named), and on yes they are sent, installed with a backup and the game offers a restart (Vxlancity)
+- Fixed: the player who removes a cable through the other player's copy gets the whole length back, not a stub (Vxlancity)
+- Fixed: an item whose save id matched one of the host's removed items could not be thrown or moved (Vxlancity)
+- Fixed: the cables on deck no longer fly about when the boat docks or jumps at a quest change (Vxlancity)
+
 ## 0.2.44 — 2026-12-07
 
 A new Multiplayer options page, plus fixes for the cable socket on the other player and crooked builds. Still a beta for 2 players; feedback is very welcome.

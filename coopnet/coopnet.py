@@ -237,8 +237,8 @@ class Bridge:
         self.out_offset = 0
         self.out_file = None
         self.rx = transfer.Receiver(savedir)
-        # Mods live three levels up from io/<name>: ue4ss/Mods.
-        self.mods_dir = os.path.dirname(os.path.dirname(os.path.dirname(self.out_path)))
+        # io_dir is ue4ss/Mods/CoopSync/io/<name>: Mods is three levels up from it.
+        self.mods_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(io_dir))))
         self.mod_stage = os.path.join(self.mods_dir, modpack.DOWNLOAD)
         self.rx_mods = None            # made by modpack|want, after the click
         self.mod_received = None
