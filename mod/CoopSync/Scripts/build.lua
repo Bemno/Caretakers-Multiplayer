@@ -162,8 +162,12 @@ local function place(actor, loc, rot, m, i)
         -- A simulating root is not attached: the large player box stayed loose,
         -- was put at the world spot and bounced off out of sight (2026-11-19).
         pcall(function() actor.RootComponent:SetSimulatePhysics(false) end)
-        actor:K2_AttachToActor(parent, FName("None"), 0, 0, 0, false)
-        local pa = actor:GetAttachParentActor()
+        -- A mount that went stale between the lookup and the attach threw here, and
+        -- the piece was then never placed at all - it was missing in the other
+        -- player's world (0.2.44: "attempt to call a TrivialObject value"). The world
+        -- spot below is a better answer than nothing.
+        local okA = pcall(function() actor:K2_AttachToActor(parent, FName("None"), 0, 0, 0, false) end)
+        local pa = okA and actor:GetAttachParentActor()
         if pa and pa:IsValid() and pa:GetAddress() == parent:GetAddress() then
             actor.RootComponent:K2_SetRelativeLocationAndRotation({ X = n(1), Y = n(2), Z = n(3) },
                 Rot(n(4), n(5), n(6)), false, {}, true)

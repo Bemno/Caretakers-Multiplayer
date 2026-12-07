@@ -13,8 +13,13 @@ local net, log, localPC, now, puppetFn, peerinv, T, console
 local peerLevel, peerMax = nil, nil
 local lastLevel = -100
 
+-- At the wheel the pawn is the boat and has no module component; the call threw
+-- into the log every second and the other player's level stopped updating
+-- (0.2.44). Zero rather than nil, so the arithmetic at the call sites stays quiet.
 local function battery()
-    local pm = localPC().Pawn.PlayerModuleComponent
+    local pawn = localPC() and localPC().Pawn
+    local pm = pawn and pawn:IsValid() and pawn.PlayerModuleComponent
+    if not (pm and pm:IsValid()) then return nil, 0, 0 end
     return pm, pm:GetResourceAmount(ELECTRICITY), pm:GetMaxResourceAmount(ELECTRICITY)
 end
 

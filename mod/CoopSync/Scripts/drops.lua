@@ -61,7 +61,11 @@ local CRAFT_WAIT = 3
 local lastCrafting = -100
 local function noteCrafting()
     local ok, busy = pcall(function()
-        local fab = localPC().Pawn.VoyageFabricator
+        local pawn = localPC().Pawn
+        -- At the wheel the pawn is the boat and has no fabricator; a stale one threw
+        -- "TrivialObject" into the log on every tick (0.2.44).
+        local fab = pawn and pawn:IsValid() and pawn.VoyageFabricator
+        if not (fab and fab:IsValid()) then return false end
         return fab:IsFabricating() or fab:GetQueueLength() > 0
     end)
     if ok and busy then lastCrafting = now() end
@@ -192,8 +196,13 @@ local function inventoryOf(actor)
     if inv and inv:IsValid() then return inv end
 end
 
+-- A single-use module or a loot actor carries no inventory component of its own;
+-- indexing nil put an error into the report log on every such drop (0.2.44, host
+-- and guest). One piece of junk is one piece.
 local function countOf(actor, item)
-    local ok, n = pcall(function() return inventoryOf(actor):GetNumItems(item) end)
+    local inv = inventoryOf(actor)
+    if not inv then return 1 end
+    local ok, n = pcall(function() return inv:GetNumItems(item) end)
     return (ok and n and n > 0) and n or 1
 end
 
@@ -226,8 +235,10 @@ end
 
 -- The slot's ItemDataMap (a petrol backpack's fuel), boxes.mapEncode.
 local function mapOf(actor)
+    local inv = inventoryOf(actor)
+    if not inv then return "" end
     local out
-    inventoryOf(actor).Items:ForEach(function(_, v)
+    inv.Items:ForEach(function(_, v)
         if out then return end
         out = require("boxes").mapEncode(v:get().Data)
     end)
