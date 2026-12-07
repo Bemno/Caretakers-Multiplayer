@@ -432,7 +432,10 @@ local function examine(entry)
         -- still like a built one and was seen only by the one who placed it (user
         -- 2026-11-25). Built ones are build.lua's: a blueprint or ghost stood there.
         if not (okL and loose) then
-            if actor.bHidden or not M.build or M.build.claimedNear(loc) then return end
+            if actor.bHidden or not M.build then return end
+            -- Logged: a module put down from the inventory near a blueprint is taken for a build
+            -- and never sent (player report 7/12, placed things sometimes missing for the other).
+            if M.build.claimedNear(loc) then log("modul vid ett bygge, tas som bygge och skickas inte härifrån: %s", actor:GetFullName()) return end
             local pawn = localPC().Pawn
             if not (pawn and pawn:IsValid()) or dist(loc, pawn:K2_GetActorLocation()) > PLACED_RADIUS then return end
             entry.placed = true

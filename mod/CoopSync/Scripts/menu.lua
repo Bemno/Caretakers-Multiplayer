@@ -8,6 +8,7 @@ local M = {}
 local T = require("text")
 local net = require("net")
 local bugreport = require("bugreport")
+local options = require("options")
 local UEHelpers = require("UEHelpers")
 
 local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
@@ -226,6 +227,7 @@ local function entries()
         end)
         add(T("host"), function() page = "host" lobby.refresh() end)
         add(T("join_ip"), function() draft = lobby.loadLastIp() page = "joinip" end)
+        add(T("mp_options"), go("options"))
         local reqs = #friends.requests()
         -- The friend list goes over Steam.
         if not lobby.noSteam then
@@ -238,6 +240,13 @@ local function entries()
         end
         add(T("back"), go("main"))
         add(RELEASE, false)
+    elseif page == "options" then
+        -- Used when this player hosts; a guest plays with the host's choices.
+        for _, d in ipairs(options.DEFS) do
+            local key = d.key
+            add(options.text(key), function() options.cycle(key) end)
+        end
+        add(T("back"), go("mp"))
     elseif page == "report" then
         box("report_hint", 200)
         if bugreport.status() ~= "" then add(bugreport.status(), false) end

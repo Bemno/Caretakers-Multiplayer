@@ -40,6 +40,20 @@ local SOCKET_FORWARD = 14      -- cm in front of the actor; PowerSocket lies ins
 local SOCKET_UP = 12           -- cm above PowerSocket
 local SOCKET_TILT = 15         -- degrees the socket's face is tilted down
 local CHEST_BONE = "PowerSocket"
+-- The puppet as a real player character (anim.pawnMode, 0.2.39) stands on its capsule's centre
+-- and faces its actor's forward vector; PowerSocket sits 5 cm above and 3 cm in front of the
+-- centre (bench 2026-12-07, uttagdocka.lua). The old numbers put the socket 116 cm above the
+-- centre, over the head (player report 7/12), and the re-fastening never ran.
+local PAWN_POWERSOCKET_HEIGHT, PAWN_SOCKET_FORWARD = 5, 15
+-- Facing, side and up of the puppet, and where its socket goes along them.
+local function frame(puppet)
+    if anim.pawnMode then
+        return puppet:GetActorForwardVector(), puppet:GetActorRightVector(), puppet:GetActorUpVector(),
+            PAWN_SOCKET_FORWARD, PAWN_POWERSOCKET_HEIGHT
+    end
+    return puppet:GetActorRightVector(), puppet:GetActorForwardVector(), puppet:GetActorUpVector(),
+        SOCKET_FORWARD, POWERSOCKET_HEIGHT
+end
 local function pathOf(a) return a:GetFullName():match("%S+%s+(%S+)") end
 local body = {}                -- batPath, puppetAddr
 local flowLog = { sent = 0, got = 0, at = 0 }
@@ -79,7 +93,7 @@ end
 local function turnBody(bat, puppet)
     local mesh = socketMesh(bat)
     if not mesh then return end
-    local f, u = puppet:GetActorRightVector(), puppet:GetActorUpVector()
+    local f, _, u = frame(puppet)
     local c, sn = math.cos(math.rad(SOCKET_TILT)), math.sin(math.rad(SOCKET_TILT))
     local yd = comb(f, u, f, c, -sn, 0)
     local zd = comb(u, f, u, c, sn, 0)
@@ -95,9 +109,10 @@ local function placeBody(bat, puppet)
     -- Placed from the actor, not the PowerSocket bone: the bone moves with
     -- the animation, and the socket jumped a few cm sideways when the idle
     -- pose set in after a second of standing still (2026-11-16).
-    local l, f, u = puppet:K2_GetActorLocation(), puppet:GetActorRightVector(), puppet:GetActorUpVector()
-    local h = POWERSOCKET_HEIGHT + SOCKET_UP
-    local chest = { X = l.X + f.X * SOCKET_FORWARD + u.X * h, Y = l.Y + f.Y * SOCKET_FORWARD + u.Y * h, Z = l.Z + f.Z * SOCKET_FORWARD + u.Z * h }
+    local l = puppet:K2_GetActorLocation()
+    local f, _, u, fwd, base = frame(puppet)
+    local h = base + SOCKET_UP
+    local chest = { X = l.X + f.X * fwd + u.X * h, Y = l.Y + f.Y * fwd + u.Y * h, Z = l.Z + f.Z * fwd + u.Z * h }
     -- The socket is moved onto the chest, not the battery: the battery's own
     -- origin is not where its socket sits.
     local sock = socketMesh(bat) or socketOf(bat)
@@ -469,17 +484,17 @@ local function reanchor(puppet)
     local bat = StaticFindObject(body.batPath)
     local sock = bat and bat:IsValid() and socketMesh(bat)
     if not sock then return end
-    local l, f, u = puppet:K2_GetActorLocation(), puppet:GetActorRightVector(), puppet:GetActorUpVector()
+    local l = puppet:K2_GetActorLocation()
+    local f, r, u, fwd, base = frame(puppet)
     local last = body.lastPos
     body.lastPos = l
     if not last or (l.X - last.X) ^ 2 + (l.Y - last.Y) ^ 2 + (l.Z - last.Z) ^ 2 > 4 then return end
     local bone = anim.mesh(puppet):GetSocketLocation(FName(CHEST_BONE))
     local boneUp = dot({ X = bone.X - l.X, Y = bone.Y - l.Y, Z = bone.Z - l.Z }, u)
-    if math.abs(boneUp - POWERSOCKET_HEIGHT) > 10 then return end
+    if math.abs(boneUp - base) > 10 then return end
     local s = sock:K2_GetComponentLocation()
     local d = { X = s.X - l.X, Y = s.Y - l.Y, Z = s.Z - l.Z }
-    local r = puppet:GetActorForwardVector()
-    local off = math.sqrt((dot(d, f) - SOCKET_FORWARD) ^ 2 + dot(d, r) ^ 2 + (dot(d, u) - POWERSOCKET_HEIGHT - SOCKET_UP) ^ 2)
+    local off = math.sqrt((dot(d, f) - fwd) ^ 2 + dot(d, r) ^ 2 + (dot(d, u) - base - SOCKET_UP) ^ 2)
     local c, sn = math.cos(math.rad(SOCKET_TILT)), math.sin(math.rad(SOCKET_TILT))
     local face = dot(sock:GetRightVector(), comb(f, u, f, c, -sn, 0))
     if off <= REANCHOR_OFF and face >= REANCHOR_FACE then return end

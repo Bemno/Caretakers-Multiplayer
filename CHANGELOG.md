@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.44 — 2026-12-07
+
+A new Multiplayer options page, plus fixes for the cable socket on the other player and crooked builds. Still a beta for 2 players; feedback is very welcome.
+
+- New: Multiplayer options in the Multiplayer menu and the Esc menu. The host picks the autosave interval (5 to 30 min) and player 2 follows it; more settings will come
+- The save guard no longer resets the game's account save, so scanned items and other account progress made in multiplayer stay
+- The cable socket on the other player sits on the chest again (it was above the head since the real character)
+- Player 2's builds snapped to the grid on the boat stand straight for the host too
+- More logging when a placed module is not sent to the other player
+
 ## 0.2.43 — 2026-12-07
 
 LAN play without Steam, and a performance pass contributed by Vxlancity (PR #7). Still a beta for 2 players; feedback is very welcome.

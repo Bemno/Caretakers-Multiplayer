@@ -1055,7 +1055,7 @@ local function handle(msg)
     -- coopnet's own lines carry sequence 0; anything else came from the other game.
     if msg[2] ~= "0" then hostlost.heard() end
     if msg[1] == "hostbye" then hostlost.hostBye() return end
-    if bugreport.handle(msg) or menu.handle(msg) or friends.handle(msg) or lobby.handle(msg) then return end
+    if bugreport.handle(msg) or menu.handle(msg) or friends.handle(msg) or lobby.handle(msg) or require("options").handle(msg) then return end
     if not role then return end
     if role == "guest" and not guestSettled() then
         if msg[1] ~= "pos" and #early < EARLY_MAX then early[#early + 1] = msg end
@@ -1358,10 +1358,11 @@ local function setRole(r)
     log("roll: %s", r)
 end
 grafik.init(log, cmdline)
+require("options").init(net, log, ioName)
 lobby.init(net, log, levelName, setRole, ioName)
 -- Back on the title screen after a session: the sync stops (a guest role left
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
-lobby.onLeave = function() role = nil grafik.leave() mods.setRole(nil) end
+lobby.onLeave = function() role = nil grafik.leave() mods.setRole(nil) require("options").forgetHost() end
 lobby.onSendWorld = function() props.peerJoined() power.reset() end
 friends.init(net, log, lobby, ioName)
 hostlost.init(log, localPC, lobby)

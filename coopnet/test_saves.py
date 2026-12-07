@@ -127,6 +127,48 @@ def test_guard_sets_aside_what_it_replaces_or_removes(tmp_path):
     assert kept == [b"ny singleplayer-plats", b"nyare singleplayer"]
 
 
+def test_guard_leaves_account_save_alone(tmp_path):
+    s = _tree(tmp_path)
+    sp = tmp_path / "SaveGames" / SID
+    backups = tmp_path / "SaveGameBackups" / SID
+    (sp / "Account.sav").write_bytes(b"konto fore")
+    s.guard_on()
+    time.sleep(0.05)
+    (sp / "Account.sav").write_bytes(b"konto efter coop")
+    (backups / "Account_2026-12-07_15_25_38.sav").write_bytes(b"spelets backup")
+    assert s.guard_check() == []
+    s.guard_off()
+    assert (sp / "Account.sav").read_bytes() == b"konto efter coop"
+    assert (backups / "Account_2026-12-07_15_25_38.sav").exists()
+
+
+def test_guard_keeps_account_save_created_in_session(tmp_path):
+    s = _tree(tmp_path)
+    sp = tmp_path / "SaveGames" / SID
+    s.guard_on()
+    time.sleep(0.05)
+    (sp / "Account.sav").write_bytes(b"nytt konto")
+    assert s.guard_check() == []
+    assert (sp / "Account.sav").read_bytes() == b"nytt konto"
+
+
+def test_guard_ignores_account_save_in_old_vault(tmp_path):
+    sp = tmp_path / "SaveGames" / SID
+    s = _tree(tmp_path)
+    (sp / "Account.sav").write_bytes(b"konto fore")
+    os.makedirs(s.vault)
+    import json
+    copy = os.path.join(s.vault, "0.sav")
+    with open(copy, "wb") as f:
+        f.write(b"konto fore")
+    acc = str(sp / "Account.sav")
+    with open(os.path.join(s.vault, "manifest.json"), "w", encoding="utf-8") as f:
+        json.dump({acc: {"copy": copy, "size": 1, "mtime": 0}, "_dirs": []}, f)
+    (sp / "Account.sav").write_bytes(b"konto efter krasch")
+    s.recover_leftover()
+    assert (sp / "Account.sav").read_bytes() == b"konto efter krasch"
+
+
 def test_guard_leaves_untouched_files_alone(tmp_path):
     s = _tree(tmp_path)
     s.guard_on()

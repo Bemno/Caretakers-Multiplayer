@@ -305,14 +305,23 @@ local function realCopy(key, itemPath, loc, rot, m)
         log("bygge: riktig kopia av %s går inte (föremål %s, fabrik %s, ägare %s)", key, tostring(item ~= nil), tostring(factory ~= nil), tostring(owner ~= nil))
         return false
     end
-    local wl = loc
+    local wl, wp, wy, wr = loc, 0, rot.Yaw or 0, 0
     if mount then
         local n = function(k) return tonumber(m[9 + k]) or 0 end
-        wl = StaticFindObject("/Script/Engine.Default__KismetMathLibrary"):TransformLocation(mount:GetTransform(), { X = n(1), Y = n(2), Z = n(3) })
+        local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
+        wl = kml:TransformLocation(mount:GetTransform(), { X = n(1), Y = n(2), Z = n(3) })
+        -- The full rotation against what it sits on: a blueprint snapped to the deck's grid
+        -- follows the boat's pitch and roll, and the world yaw alone left the copy crooked
+        -- against the floor (player report 7/12).
+        local w = kml:ComposeRotators(Rot(n(4), n(5), n(6)), mount:K2_GetActorRotation())
+        wp, wy, wr = RotP(w) or 0, w.Yaw, w.Roll
     end
-    local half = math.rad(rot.Yaw or 0) / 2
-    local transform = { Translation = { X = wl.X, Y = wl.Y, Z = wl.Z }, Rotation = { X = 0, Y = 0, Z = math.sin(half), W = math.cos(half) },
-        Scale3D = { X = 1, Y = 1, Z = 1 } }
+    -- FRotator to quaternion as the engine does it (pitch about Y, yaw about Z, roll about X).
+    local sp, cp = math.sin(math.rad(wp) / 2), math.cos(math.rad(wp) / 2)
+    local sy, cy = math.sin(math.rad(wy) / 2), math.cos(math.rad(wy) / 2)
+    local sr, cr = math.sin(math.rad(wr) / 2), math.cos(math.rad(wr) / 2)
+    local q = { X = cr * sp * sy - sr * cp * cy, Y = -cr * sp * cy - sr * cp * sy, Z = cr * cp * sy - sr * sp * cy, W = cr * cp * cy + sr * sp * sy }
+    local transform = { Translation = { X = wl.X, Y = wl.Y, Z = wl.Z }, Rotation = q, Scale3D = { X = 1, Y = 1, Z = 1 } }
     local before = {}
     for _, a in ipairs(listOf(FAB)) do before[pathOf(a)] = true end
     local ok, fab = pcall(function() return sub:Fabricate(owner, item, transform, hull, factory) end)

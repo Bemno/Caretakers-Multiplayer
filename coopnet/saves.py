@@ -25,6 +25,15 @@ BACKUPS = ".kopior"
 STORE = "CoopWorlds"
 # The mod's periodic saves: Auto-<world>-<yyyymmdd>-<hhmmss> (lobby.lua).
 AUTO = re.compile(r"Auto-.+-\d{8}-\d{6}$")
+# The game's account save (VoyageAccountSave) is not a world: it holds what follows
+# the player between worlds and is written during multiplayer too. The guard put it
+# back over and over in Steam players' sessions (reports 2026-12-02..07), undoing
+# that progress. It and the game's backups of it are left alone.
+ACCOUNT = re.compile(r"Account(_[\d_-]+)?\.sav$", re.I)
+
+
+def _account(path):
+    return bool(ACCOUNT.match(os.path.basename(path)))
 
 
 def _move_all(src, dst, skip=()):
@@ -161,7 +170,7 @@ class Saves:
             b = os.path.join(self.backup_root, sid)
             if os.path.isdir(b):
                 files += [os.path.join(b, f) for f in os.listdir(b)]
-        return files
+        return [f for f in files if not _account(f)]
 
     def _watched_dirs(self):
         dirs = []
@@ -219,6 +228,9 @@ class Saves:
             return []
         touched = []
         for path, info in manifest.items():
+            # A vault written before the account save was left alone.
+            if _account(path):
+                continue
             if os.path.exists(path):
                 st = os.stat(path)
                 if st.st_size == info["size"] and st.st_mtime == info["mtime"]:
@@ -231,7 +243,7 @@ class Saves:
                 continue
             for f in os.listdir(d):
                 path = os.path.join(d, f)
-                if marker in f and path not in manifest:
+                if marker in f and path not in manifest and not _account(f):
                     self._set_aside(path)
                     touched.append(path)
         return touched

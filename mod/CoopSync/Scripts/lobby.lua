@@ -10,8 +10,10 @@ M.VERSION = "0.4"
 -- singleplayer slot). Saving every 4 min to stay ahead stalled the game too often
 -- (user 2026-11-27): every 10 min now, with the game's interval set to 15 in memory
 -- during the session (never written to the ini) and the guard putting singleplayer
--- files back if the game autosaves anyway.
+-- files back if the game autosaves anyway. The interval is a multiplayer option
+-- the host chooses (options.lua, user 2026-12-07); the game's own then waits 5 min longer.
 local SAVE_EVERY = 600
+local options = require("options")
 -- The ten slots are written only by the player's own Save (user 2026-11-30); the
 -- periodic saves and the save before sending the world to a guest go to
 -- autosaves, Auto-<world>-<time>, of which the newest AUTOSAVES of all worlds are kept.
@@ -596,14 +598,18 @@ local function userSettings()
         if o:IsValid() and not o:GetFullName():find("Default__", 1, true) then return o end
     end
 end
+local function saveEvery()
+    return options.get("autosave", role == "guest") * 60
+end
 local function holdAutosave(on)
     pcall(function()
         local gus = userSettings()
         if not gus then return end
-        if on and not autosaveWas then
-            autosaveWas = gus.CustomSettings.AutoSaveInterval
-            gus.CustomSettings.AutoSaveInterval = SESSION_AUTOSAVE
-            log("spelets autosparning: %s -> %d min under sessionen", tostring(autosaveWas), SESSION_AUTOSAVE)
+        local want = math.max(SESSION_AUTOSAVE, saveEvery() // 60 + 5)
+        if on and (not autosaveWas or gus.CustomSettings.AutoSaveInterval ~= want) then
+            if not autosaveWas then autosaveWas = gus.CustomSettings.AutoSaveInterval end
+            gus.CustomSettings.AutoSaveInterval = want
+            log("spelets autosparning: %s -> %d min under sessionen", tostring(autosaveWas), want)
         elseif not on and autosaveWas then
             gus.CustomSettings.AutoSaveInterval = autosaveWas
             log("spelets autosparning tillbaka till %s min", tostring(autosaveWas))
@@ -761,9 +767,9 @@ function M.tick()
     -- at once, and on its own only if the host's word does not come.
     if role == "guest" and not M.guestSaves then return end
     local since = os.time() - lastSave
-    local due = since >= SAVE_EVERY
+    local due = since >= saveEvery()
     if role == "guest" then
-        due = (hostSaved and since >= 60) or since >= SAVE_EVERY + 30
+        due = (hostSaved and since >= 60) or since >= saveEvery() + 30
     end
     if due and os.time() - inWorldSince > 60 then
         lastSave, hostSaved = os.time(), false
@@ -789,6 +795,7 @@ function M.handle(msg)
             compareMods(msg[4], msg[3])
             M.peerName = msg[5] ~= "" and msg[5] or nil
             net.send("welcome", M.VERSION, readModList(), M.playerName)
+            options.send()
             if not sendState then guestWaiting = true end
         end
         return true

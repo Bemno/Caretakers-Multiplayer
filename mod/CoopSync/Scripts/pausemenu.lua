@@ -7,6 +7,7 @@ local M = {}
 local T = require("text")
 local bugreport = require("bugreport")
 local net = require("net")
+local options = require("options")
 
 local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
 local BOX_CLASS = "/Game/UI/Focusable/BP_FocusableTextBox.BP_FocusableTextBox_C"
@@ -133,6 +134,10 @@ local function labelOf(action)
     local into = tonumber(action:match("^s:(%d+)$"))
     if into then return T("slot", into, slotTime(into) or T("empty")) end
     if action == "back" then return T("back") end
+    if action == "options" then return T("mp_options") end
+    if action == "byhost" then return T("opt_by_host") end
+    local opt = action:match("^o:(.+)$")
+    if opt then return options.text(opt, lobby.role() == "guest") end
     if action == "report" then return T("report_bug") end
     if action == "send" then return bugreport.status() ~= "" and bugreport.status() or T("send") end
     local empty = tonumber(action:match("^e:(%d+)$"))
@@ -184,7 +189,7 @@ local function change(menu)
     page = "main"
     save:SetVisibility(COLLAPSED)
     pcall(function() menu.LoadFromFileBtn:SetVisibility(COLLAPSED) end)
-    local actions = lobby.role() == "host" and { "save", "load", "report" } or { "report" }
+    local actions = lobby.role() == "host" and { "save", "load", "options", "report" } or { "options", "report" }
     local tail, moving = {}, false
     for _, w in ipairs(children(panel)) do
         if w:GetAddress() == save:GetAddress() then moving = true end
@@ -224,7 +229,15 @@ local function saveList()
     return out
 end
 
-local LISTS = { list = worldList, autos = autoList, save = saveList }
+-- Multiplayer options: the host changes them, the guest sees the host's.
+local function optionList()
+    local out = {}
+    for _, d in ipairs(options.DEFS) do out[#out + 1] = "o:" .. d.key end
+    if lobby.role() == "guest" then out[#out + 1] = "byhost" end
+    return out
+end
+
+local LISTS = { list = worldList, autos = autoList, save = saveList, options = optionList }
 
 local function hideAll(panel)
     for _, w in ipairs(children(panel)) do
@@ -310,6 +323,7 @@ function M.typing() return boxAddr ~= nil end
 
 -- The test bench opens the report page as the Report button does.
 function M.openReport() pending = "report" end
+function M.press(action) pending = action end
 
 function M.key(msg)
     if boxAddr and not gameTyped then keyQueue[#keyQueue + 1] = { cp = tonumber(msg[3]), t = os.clock() } end
@@ -431,6 +445,11 @@ function M.tick()
         if not ok then log("pausmeny-rapport-fel: %s", tostring(err)) end
     elseif act == "send" and bugreport.canSend() then
         bugreport.send("now", typedReport(menu))
+    elseif act == "options" then
+        local ok, err = pcall(showList, menu, "options")
+        if not ok then log("pausmeny-lista-fel: %s", tostring(err)) end
+    elseif act and act:sub(1, 2) == "o:" then
+        if lobby.role() == "host" then options.cycle(act:sub(3)) end
     elseif act and act:sub(1, 2) == "e:" then
         lobby.newWorldFromGame("Slot" .. act:sub(3))
     elseif act and act:sub(1, 2) == "w:" then
