@@ -407,7 +407,12 @@ local function hostTick(now, p)
         if now - hostSeen < HOST_RESTORE_DELAY then return end
         restored = true
         lastSave = now
+        -- Without the vault: prog.lua refills it from the skills at load, so with it
+        -- the count was never 0 and an emptied player was never put back (player
+        -- reports 2026-12-07); 20 s later the empty player overwrote the copy.
+        includeVault = false
         local n = itemCount()
+        includeVault = true
         if n == 0 and hasLines(path) then
             log("spelare: världen laddades utan spelare, lägger tillbaka från %s", path)
             local src = io.open(path, "r")

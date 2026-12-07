@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.42 — 2026-12-07
+
+Fix for players losing their things when a world loads. Still a beta for 2 players; feedback is very welcome.
+
+- Fixed: when the host's world loaded with an empty backpack (for example after dying), the mod did not put the things back, because it counted the build menu's items as the player's. Backpack, weapons and gear now come back from the mod's copy.
+
 ## 0.2.41 — 2026-12-07
 
 Other UE4SS mods can now share their state between the two players through Caretakers Multiplayer. Still a beta for 2 players; feedback is very welcome.
