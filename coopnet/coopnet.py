@@ -11,6 +11,8 @@ import socket
 import sys
 import time
 
+from collections import deque
+
 import keys
 import report
 import saves
@@ -23,6 +25,7 @@ RESEND_AFTER = 1.0
 GUARD_EVERY = 2.0
 CHUNKS_PER_LOOP = 200
 DISK_FULL = (112, 39)   # Windows: ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
+KEYS_EVERY = 0.01       # polling every key of the keyboard, not at the loop's 2 ms
 
 
 def disk_full(e):
@@ -32,11 +35,32 @@ def disk_full(e):
 GAME_EXE = "VoyageSteam-Win64-Shipping.exe"
 
 
-def game_running():
+def find_game_pid():
+    """PID of the running game, by tasklist: that starts a process of its own, so
+    it is asked once and game_alive polls the PID after that."""
     import subprocess
-    out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {GAME_EXE}", "/NH"], capture_output=True, encoding="mbcs", errors="replace",
-                         text=True, creationflags=0x08000000).stdout  # CREATE_NO_WINDOW
-    return GAME_EXE[:25].lower() in out.lower()  # tasklist cuts names at 25 characters
+    out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {GAME_EXE}", "/NH", "/FO", "CSV"], capture_output=True,
+                         encoding="mbcs", errors="replace", text=True, creationflags=0x08000000).stdout  # CREATE_NO_WINDOW
+    for line in out.splitlines():
+        if GAME_EXE.lower() in line.lower():
+            try:
+                return int(line.split('","')[1])
+            except (IndexError, ValueError):
+                return None
+    return None
+
+
+_game_pid = None
+
+
+def game_alive():
+    """Whether the game still runs. tasklist every three seconds cost a process
+    each time; the PID found once is polled with OpenProcess instead."""
+    global _game_pid
+    if _game_pid is not None and process_alive(_game_pid):
+        return True
+    _game_pid = find_game_pid()
+    return _game_pid is not None
 
 
 def process_alive(pid):
@@ -54,23 +78,22 @@ def process_alive(pid):
 def open_game(pid=None):
     """Handle to the game, kept open so its exit code can be read after it ends."""
     import ctypes
-    import subprocess
     if pid is None:
-        out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {GAME_EXE}", "/NH", "/FO", "CSV"], capture_output=True,
-                             encoding="mbcs", errors="replace", text=True, creationflags=0x08000000).stdout
-        fields = [line.split('","') for line in out.splitlines() if GAME_EXE.lower() in line.lower()]
-        if not fields:
+        pid = find_game_pid()
+        if pid is None:
             return None
-        pid = int(fields[0][1])
     k = ctypes.windll.kernel32
     k.OpenProcess.restype = ctypes.c_void_p
     return k.OpenProcess(0x1000, False, pid) or None  # PROCESS_QUERY_LIMITED_INFORMATION
 
 
 def game_exit_code(handle):
+    """The game's exit code, and its handle is closed: it is read once, at the end."""
     import ctypes
     code = ctypes.c_ulong()
-    if not ctypes.windll.kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code)) or code.value == 259:
+    ok = ctypes.windll.kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code))
+    ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
+    if not ok or code.value == 259:
         return None
     return code.value
 
@@ -141,17 +164,33 @@ class Outgoing:
         self.name = name
         self.tid, _, self.n = transfer.parse(self.lines[0])
         self.sent_at = {}
+        # The chunks still to send or confirm, rotated instead of rescanned: with
+        # a save cut into a few thousand chunks, walking the whole list in every
+        # 2 ms loop cost more than sending them once.
+        self.queue = deque(range(len(self.lines)))
+        self.acked = 0
 
-    def due(self, now):
-        for i, line in enumerate(self.lines):
-            if line is not None and now - self.sent_at.get(i, -RESEND_AFTER) >= RESEND_AFTER:
-                yield i, line
+    def due(self, now, limit):
+        """(index, line) pairs that are due now, at most `limit` of them looked at."""
+        out, q = [], self.queue
+        looks = 0
+        while q and looks < limit:
+            i = q.popleft()
+            looks += 1
+            if self.lines[i] is None:
+                continue          # acknowledged: never needed again
+            q.append(i)
+            if now - self.sent_at.get(i, -RESEND_AFTER) >= RESEND_AFTER:
+                out.append((i, self.lines[i]))
+        return out
 
     def ack(self, i):
-        self.lines[i] = None
+        if self.lines[i] is not None:
+            self.lines[i] = None
+            self.acked += 1
 
     def done(self):
-        return all(line is None for line in self.lines)
+        return self.acked >= len(self.lines)
 
 
 class Bridge:
@@ -179,6 +218,7 @@ class Bridge:
         # the mouse button is read here and the mod pairs it with hover.
         self.mouse_down = left_mouse_down
         self.mouse_was = False
+        self.last_keys = 0.0
         self.typing = keys.Typing()
         self.social = social.Social()
         self.social.peer_fn = lambda: self.game.peer_id() if hasattr(self.game, "peer_id") else None
@@ -371,6 +411,7 @@ class Bridge:
             self.game.send(f"fileack|{tid}|{i}".encode())
             done = self.rx.feed(pkt)
             if done:
+                self.reported.pop(tid, None)
                 lua_lines.append(f"savefile|0|{done}".encode("utf-8"))
                 print(f"coopnet: tog emot {done}", flush=True)
                 return
@@ -395,16 +436,18 @@ class Bridge:
         for o in list(self.outgoing):
             if o.done():
                 self.outgoing.remove(o)
+                self.reported.pop(o.tid, None)
                 lua_lines.append(f"filesent|0|{o.name}".encode("utf-8"))
                 continue
-            for i, line in o.due(now):
-                if budget <= 0:
-                    return
+            if budget <= 0:
+                return
+            for i, line in o.due(now, budget):
                 self.game.send(line)
                 o.sent_at[i] = now
                 budget -= 1
 
     def step(self):
+        now = time.monotonic()
         for line in self.read_lua():
             self.from_lua(line)
         lua_lines = []
@@ -417,13 +460,17 @@ class Bridge:
             for to_id, reply in packets:
                 self.link.send_q(to_id, reply)
             lua_lines.extend(line.encode("utf-8") for line in lines)
-        self.pump_files(time.monotonic(), lua_lines)
-        self.check_guard(time.monotonic(), lua_lines)
+        self.pump_files(now, lua_lines)
+        self.check_guard(now, lua_lines)
         down = self.mouse_down()
         if down != self.mouse_was:
             self.mouse_was = down
             lua_lines.append(b"mouse|0|1" if down else b"mouse|0|0")
-        lua_lines.extend(f"key|0|{cp}".encode() for cp in self.typing.poll())
+        # Ten times a second: each poll reads every key of the keyboard, and the
+        # loop runs at 500 Hz.
+        if self.typing.on and now - self.last_keys >= KEYS_EVERY:
+            self.last_keys = now
+            lua_lines.extend(f"key|0|{cp}".encode() for cp in self.typing.poll())
         if hasattr(self.link, "take_events"):
             lua_lines.extend(self.link.take_events())
         if self.updater:
@@ -517,7 +564,7 @@ def main():
             last_alive = now
             with open(os.path.join(args.dir, "coopnet.alive"), "w") as f:
                 f.write(str(int(time.time())))
-            gone = (args.gamepid and not process_alive(args.gamepid)) or (args.watchgame and not game_running())
+            gone = (args.gamepid and not process_alive(args.gamepid)) or (args.watchgame and not game_alive())
             if gone:
                 code = game_exit_code(game) if game else None
                 r = bridge.reporter

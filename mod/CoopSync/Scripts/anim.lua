@@ -304,7 +304,7 @@ function M.mesh(puppet)
 end
 
 local ABP_UPDATE = "/Game/Characters/Mannequins/Animations/ABP_Manny_New.ABP_Manny_New_C:BlueprintUpdateAnimation"
-local pawnAi, override, hooked
+local pawnAi, override, overrideKey, hooked
 local function writeOverride(ctx)
     if not (pawnAi and override) then return end
     pcall(function()
@@ -346,13 +346,19 @@ function M.applyPawn(puppet, vel, delay)
     cm.Velocity = world
     cm.Acceleration = world
     puppet.RootComponent.ComponentVelocity = world
-    if not want then override = nil return end
-    override = {
-        Sprinting = has("S"), IsCrouching = has("C"), IsFalling = has("F"), IsSwimming = has("W"),
-        IsDiving = has("D"), IsClimbingLadder = has("L"), IsUsingLadder = has("L"), ClimbLadderSpeed = want.ladder,
-        IsAlive = not has("X"), CraftWeight = has("B") and 1 or 0,
-    }
+    if not want then override, overrideKey = nil, nil return end
     local seated = M.seated()
+    -- This runs every frame, so the table is only built when the states change:
+    -- rebuilding it was seven string searches and a new table each frame.
+    local key = want.flags .. "|" .. (want.ladder or 0) .. "|" .. (seated and "1" or "0")
+    if key ~= overrideKey then
+        overrideKey = key
+        override = {
+            Sprinting = has("S"), IsCrouching = has("C"), IsFalling = has("F"), IsSwimming = has("W"),
+            IsDiving = has("D"), IsClimbingLadder = has("L"), IsUsingLadder = has("L"), ClimbLadderSpeed = want.ladder,
+            IsAlive = not has("X"), CraftWeight = has("B") and 1 or 0,
+        }
+    end
     if seated ~= seatedPlaying then
         seatedPlaying = seated
         if seated then
@@ -366,7 +372,7 @@ function M.applyPawn(puppet, vel, delay)
 end
 
 function M.resetPawn()
-    pawnAi, override, seatedPlaying, action = nil, nil, false, nil
+    pawnAi, override, overrideKey, seatedPlaying, action = nil, nil, nil, false, nil
 end
 
 return M

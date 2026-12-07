@@ -207,9 +207,16 @@ class Saves:
         mpath = os.path.join(self.vault, "manifest.json")
         if not os.path.exists(mpath):
             return []
-        with open(mpath, encoding="utf-8") as f:
-            manifest = json.load(f)
-        dirs = manifest.pop("_dirs")
+        try:
+            with open(mpath, encoding="utf-8") as f:
+                manifest = json.load(f)
+            dirs = manifest.pop("_dirs")
+        except (OSError, ValueError, KeyError, TypeError):
+            # A vault from an older build, or one cut short by a crash. This runs
+            # at coopnet's start (recover_leftover), so it must not raise: there
+            # is nothing to put back, and the next guard_on writes a new manifest.
+            print("coopnet: vakten: manifestet går inte att läsa, börjar om", flush=True)
+            return []
         touched = []
         for path, info in manifest.items():
             if os.path.exists(path):

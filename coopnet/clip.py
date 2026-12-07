@@ -17,6 +17,8 @@ kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
 kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
 kernel32.GlobalLock.restype = ctypes.c_void_p
 kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalFree.restype = wintypes.BOOL
 
 
 def _open():
@@ -45,16 +47,26 @@ def read():
 
 
 def write(text):
-    data = ctypes.create_unicode_buffer(text)
-    size = ctypes.sizeof(data)
-    h = kernel32.GlobalAlloc(GMEM_MOVEABLE, size)
-    p = kernel32.GlobalLock(h)
-    ctypes.memmove(p, data, size)
-    kernel32.GlobalUnlock(h)
+    # The clipboard is opened first: once set, the memory handle belongs to the
+    # clipboard, and allocating before a failed open leaked it.
     if not _open():
         return False
     try:
+        data = ctypes.create_unicode_buffer(text)
+        size = ctypes.sizeof(data)
+        h = kernel32.GlobalAlloc(GMEM_MOVEABLE, size)
+        if not h:
+            return False
+        p = kernel32.GlobalLock(h)
+        if not p:
+            kernel32.GlobalFree(h)
+            return False
+        ctypes.memmove(p, data, size)
+        kernel32.GlobalUnlock(h)
         user32.EmptyClipboard()
-        return bool(user32.SetClipboardData(CF_UNICODETEXT, h))
+        if not user32.SetClipboardData(CF_UNICODETEXT, h):
+            kernel32.GlobalFree(h)
+            return False
+        return True
     finally:
         user32.CloseClipboard()

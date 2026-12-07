@@ -34,7 +34,12 @@ function M.send(kind, ...)
     if os.clock() < M.quietUntil and not QUIET_ALLOWED[kind] then return true end
     seq = seq + 1
     local parts = { kind, tostring(seq) }
-    for _, v in ipairs({ ... }) do parts[#parts + 1] = tostring(v) end
+    -- select, not ipairs({...}): ipairs stops at the first nil, which silently
+    -- dropped every field after it. A nil becomes an empty field now.
+    for i = 1, select("#", ...) do
+        local v = select(i, ...)
+        parts[#parts + 1] = v == nil and "" or tostring(v)
+    end
     if not outFile then outFile = io.open(OUT, "ab") end
     if not outFile then return false end
     local ok = pcall(function()

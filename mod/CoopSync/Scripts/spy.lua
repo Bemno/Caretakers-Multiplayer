@@ -9,6 +9,7 @@ local log
 local phase = "av"
 local baseline, counts, hooked, pending = {}, {}, {}, {}
 local startedAt = 0
+local lastRetry = 0
 
 local function short(path)
     return (path:gsub("^/Script/Voyage%.", ""):gsub("^/Game/.-%.", ""))
@@ -67,7 +68,12 @@ function M.tick()
         phase = "spanar"
         log("SPY: baslinje klar (%d funktioner körs i vila), spanar nu", n)
     end
-    if os.time() % 10 == 0 and #pending > 0 then retryPending() end
+    -- Not os.time() % 10 == 0: that is true for a whole second, so the hook retry
+    -- ran every tick twenty times in a row instead of once every ten seconds.
+    if #pending > 0 and os.time() - lastRetry >= 10 then
+        lastRetry = os.time()
+        retryPending()
+    end
 end
 
 function M.mark(text)

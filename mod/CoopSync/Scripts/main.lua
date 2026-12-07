@@ -102,14 +102,21 @@ do
     os.rename(logPath, prev)
 end
 
+-- The file stays open: opening it per line cost more than the write itself, and
+-- boat.lua logged a line every tick while driving. Flushed per line, so a crash
+-- still leaves the last lines for the report.
+local logFile
 local function log(fmt, ...)
     local line = string.format(fmt, ...)
     print("[CoopSync] " .. line .. "\n")
-    local f = io.open(logPath, "a")
-    if f then
-        f:write(os.date("%H:%M:%S "), line, "\n")
-        f:close()
+    if not logFile then logFile = io.open(logPath, "a") end
+    if not logFile then return end
+    if not logFile:write(os.date("%H:%M:%S "), line, "\n") then
+        pcall(logFile.close, logFile)
+        logFile = nil
+        return
     end
+    if not logFile:flush() then pcall(logFile.close, logFile) logFile = nil end
 end
 
 -- Since UE4SS 4 calls inside pcall failed silently for days (the hull never
@@ -137,15 +144,19 @@ function pcall(f, ...) return pcallDone(rawPcall(f, ...)) end
 -- FindAllOf walks the whole object array, and every module asks for the
 -- controller several times a tick (the boat once a frame), so it is cached.
 local cachedPC, cachedPCAt = nil, -100
+-- The closures are made once: every module asks for the controller several times
+-- a tick, and each of these pcall closures was short-lived garbage in the loop.
+local function pcValid(pc) return pc:IsValid() end
+local function pcIsLocal(pc) return pc:IsValid() and pc:IsLocalController() end
 local function localPC()
     local t = os.clock()
     if cachedPC and t - cachedPCAt < 2 then
-        local ok, valid = pcall(function() return cachedPC:IsValid() end)
+        local ok, valid = pcall(pcValid, cachedPC)
         if ok and valid then return cachedPC end
     end
     cachedPCAt = t
     for _, pc in ipairs(FindAllOf("PlayerController") or {}) do
-        local ok, isLocal = pcall(function() return pc:IsValid() and pc:IsLocalController() end)
+        local ok, isLocal = pcall(pcIsLocal, pc)
         if ok and isLocal then cachedPC = pc return pc end
     end
     cachedPC = nil
@@ -1021,8 +1032,12 @@ local function updateSettle()
     end
 end
 
+-- The tick's level name, so a message does not make a game call of its own: the
+-- guest asks this for every message it receives.
+local curLevel
+
 local function guestSettled()
-    return worldSince ~= nil and settledAt ~= nil and levelName() == "VoyageWorld2"
+    return worldSince ~= nil and settledAt ~= nil and curLevel == "VoyageWorld2"
 end
 
 local function handle(msg)
@@ -1037,7 +1052,9 @@ local function handle(msg)
         if msg[1] ~= "pos" and #early < EARLY_MAX then early[#early + 1] = msg end
         return
     end
-    if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg, puppet) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) then return end
+    -- Positions, pings and pongs are what the two games send most (30 positions a
+    -- second), and they used to be looked for only after 28 module handlers had
+    -- been asked. No module handles these three kinds.
     local kind = msg[1]
     if kind == "pos" then
         local s = tonumber(msg[2])
@@ -1061,19 +1078,27 @@ local function handle(msg)
                 trackSpeed(target)
             end
         end
-    elseif kind == "ping" and role == "guest" then
-        net.send("pong", msg[3], msg[4])
-    elseif kind == "pong" and role == "host" then
-        local rtt = (realTime() - tonumber(msg[4])) * 1000
-        pongs = pongs + 1
-        rttSum = rttSum + rtt
-        if rtt > rttMax then rttMax = rtt end
-        if pongs % 20 == 0 then
-            log("eko: %d skickade, %d svar, snitt %.0f ms, max %.0f ms (senaste 20)", pingSent, pongs, rttSum / 20, rttMax)
-            rttLast = { avg = rttSum / 20, max = rttMax }
-            rttSum, rttMax = 0, 0
-        end
+        return
     end
+    if kind == "ping" then
+        if role == "guest" then net.send("pong", msg[3], msg[4]) end
+        return
+    end
+    if kind == "pong" then
+        if role == "host" then
+            local rtt = (realTime() - tonumber(msg[4])) * 1000
+            pongs = pongs + 1
+            rttSum = rttSum + rtt
+            if rtt > rttMax then rttMax = rtt end
+            if pongs % 20 == 0 then
+                log("eko: %d skickade, %d svar, snitt %.0f ms, max %.0f ms (senaste 20)", pingSent, pongs, rttSum / 20, rttMax)
+                rttLast = { avg = rttSum / 20, max = rttMax }
+                rttSum, rttMax = 0, 0
+            end
+        end
+        return
+    end
+    if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg, puppet) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) then return end
 end
 
 local sectionCost, sectionAt = {}, os.time()
@@ -1190,10 +1215,16 @@ local WORLD_BUDGET = 4
 local worldTurn, worldNext = 0, 0
 
 local function tick()
+    -- Once per tick: GetCurrentLevelName is a game call that makes a string, and
+    -- this loop asked for it five to ten times (plus once per message, see
+    -- guestSettled).
+    local okLevel, level = timed("nivånamn", levelName)
+    level = okLevel and level or nil
+    curLevel = level
     timed("lobby", lobby.tick)
     timed("grafik", grafik.tick)
     timed("vänner", friends.tick)
-    if levelName() == "Empty" then
+    if level == "Empty" then
         local okMenu, errMenu = pcall(menu.tick)
         if not okMenu then log("meny-fel: %s", tostring(errMenu)) end
     else
@@ -1201,23 +1232,22 @@ local function tick()
     end
     spy.tick()
     timed("nät", pumpNet)
-    timed("nivånamn", levelName)
     if not role then return end
-    if levelName() == "Empty" and worldSince then
+    if level == "Empty" and worldSince then
         -- Left a world (the guest follows the host to a reload or another world):
         -- nothing of the old world carries over into the next one.
         early = {}
         props.reset() power.reset() drops.reset() doors.reset() ladders.reset() prog.reset() quests.reset()
     end
-    if levelName() == "Empty" then settledAt, calmSince, lastTickAt = nil, nil, nil end
+    if level == "Empty" then settledAt, calmSince, lastTickAt = nil, nil, nil end
     -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
     -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
-    if levelName() == "Empty" then lastPosSent, posOffset, jitterPeak, posRelaxedAt = -100, nil, 0, nil posGap.lastRecv, posGap.lastSt = nil, nil end
-    if levelName() == "Empty" then worldSince = nil posReady, posBuf = false, {} death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() return end
+    if level == "Empty" then lastPosSent, posOffset, jitterPeak, posRelaxedAt = -100, nil, 0, nil posGap.lastRecv, posGap.lastSt = nil, nil end
+    if level == "Empty" then worldSince = nil posReady, posBuf = false, {} death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() return end
     worldSince = worldSince or realTime()
     updateSettle()
     timed("rapportnot", reportstate.tick)
-    if role == "guest" and levelName() == "VoyageWorld2" then
+    if role == "guest" and level == "VoyageWorld2" then
         local since = realTime() - worldSince
         local p = localPC().Pawn
         -- Six seconds after settling (was a fixed 36 s), with the host's position in.
@@ -1247,13 +1277,13 @@ local function tick()
     local okProps, errProps = timed("props", props.tick)
     if not okProps then log("props-fel: %s", tostring(errProps)) end
     local okDrops, errDrops = true, nil
-    if levelName() == "VoyageWorld2" then okDrops, errDrops = timed("drops", drops.tick) end
+    if level == "VoyageWorld2" then okDrops, errDrops = timed("drops", drops.tick) end
     if not okDrops then log("drops-fel: %s", tostring(errDrops)) end
     local okPower, errPower = true, nil
-    if levelName() == "VoyageWorld2" then okPower, errPower = timed("power", power.tick) end
+    if level == "VoyageWorld2" then okPower, errPower = timed("power", power.tick) end
     if not okPower then log("power-fel: %s", tostring(errPower)) end
     timed("docka", updatePuppet)
-    if levelName() == "VoyageWorld2" then
+    if level == "VoyageWorld2" then
         -- The world modules run in turn, as many as fit in WORLD_BUDGET ms
         -- this tick, starting where the last tick stopped. All in one tick,
         -- their scans coincided and the guest's frame stood still for 20-57 ms
