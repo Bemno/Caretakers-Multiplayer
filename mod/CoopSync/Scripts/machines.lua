@@ -84,15 +84,32 @@ local function inventoriesFor(fab)
         local okG, inv = pcall(function() return c:get() end)
         add((okG and inv) or c)
     end
+    local function addEntry(e)
+        if not e then return end
+        local okG, inv = pcall(function() return e:get() end)
+        inv = (okG and inv) or e
+        local okW, inner = pcall(function() return inv:Get() end)
+        add((okW and inner) or inv)
+    end
+    local complete = true
     for _, field in ipairs({ "CurrentInventories", "CurrentVaults" }) do
-        pcall(function()
-            fab[field]:ForEach(function(_, e)
-                local okG, inv = pcall(function() return e:get() end)
-                inv = (okG and inv) or e
-                local okW, inner = pcall(function() return inv:Get() end)
-                add((okW and inner) or inv)
-            end)
-        end)
+        -- One stale entry in one of these arrays threw "[push_weakobjectproperty]
+        -- Error:" and ForEach stopped right there (2026-12-06, both games). Every
+        -- inventory behind it was missing from the snapshot below, so what a
+        -- mirrored queue took out of them was never put back: materials vanished in
+        -- the game that only mirrored the job. Read the array element by element as
+        -- well; add() drops duplicates by address, so nothing is counted twice.
+        local okF = pcall(function() fab[field]:ForEach(function(_, e) addEntry(e) end) end)
+        if not okF then complete = false end
+        local n = 0
+        pcall(function() n = fab[field]:GetArrayNum() end)
+        for i = 1, n do
+            local okE, e = pcall(function() return fab[field][i] end)
+            if okE then addEntry(e) end
+        end
+    end
+    if not complete then
+        log("maskiner: en post i tillverkarens inventarielista gick inte att läsa, %d inventarier hittade", #list)
     end
     return list
 end
