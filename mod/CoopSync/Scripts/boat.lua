@@ -1474,9 +1474,17 @@ local function orderTicks()
     local done = {}
     for name, fn in pairs({
         pawn = function() pawn:AddTickPrerequisiteActor(first) end,
-        movement = function() pawn.CharacterMovement:AddTickPrerequisiteActor(first) end,
+        -- At the wheel, and while a pawn is swapped, both are missing or stale: the
+        -- call threw and put an error into the report log per boat (0.2.44).
+        movement = function()
+            local mv = pawn.CharacterMovement
+            if mv and mv:IsValid() then mv:AddTickPrerequisiteActor(first) end
+        end,
         controller = function() pc:AddTickPrerequisiteActor(first) end,
-        camera = function() pc.PlayerCameraManager:AddTickPrerequisiteActor(first) end,
+        camera = function()
+            local cam = pc.PlayerCameraManager
+            if cam and cam:IsValid() then cam:AddTickPrerequisiteActor(first) end
+        end,
     }) do
         local okF = pcall(fn)
         done[#done + 1] = name .. (okF and " ok" or " -")
