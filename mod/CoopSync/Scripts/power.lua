@@ -1151,6 +1151,12 @@ local function giveAway(cable, key)
     local okI, item = pcall(function() return utils:FindItemForActor(cable) end)
     local itemPath = okI and item and item:IsValid() and pathOf(item)
     local before = itemPath and counts(item) or {}
+    -- What the cable is worth: the length it still carries. The game's own
+    -- unplug put 0-33 m of a 90 m cable back and StartCableReelIn returned
+    -- false every time, so the remover got a stub and the rest of the cable was
+    -- gone (user report 2026-12-07). The rest is refunded below.
+    local okL, _, cableLen = pcall(lengthOf, cable)
+    local expected = (okL and tonumber(cableLen)) or 0
     local pawn = localPC().Pawn
     local a, b = plugsOf(cable)
     for _, sk in ipairs({ a, b }) do
@@ -1190,6 +1196,11 @@ local function giveAway(cable, key)
             end
         end
         if sent > 0 then net.send("give", itemPath, sent) end
+        local missing = math.floor(expected - sent + 0.5)
+        if missing > 0 then
+            net.send("give", itemPath, missing)
+            log("kabel %s: gav %d av %d (spelet gav %d, resten ersätts)", key, sent + missing, math.floor(expected + 0.5), sent)
+        end
     end)
 end
 

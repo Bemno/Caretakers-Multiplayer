@@ -237,6 +237,19 @@ local function onEndPlay(ctx, reason)
     if not (pc and pc:IsValid()) then return end
     local id = idOf(pc)
     if not id then return end
+    -- The wire name is taken before the id is freed below: the other game knows
+    -- this object by it ("h"/"g" for something made this session).
+    local wireId = wire(id)
+    -- Our object with this id is gone, so the id belongs to the save again: both
+    -- games hand out the same new save ids, and this tag kept the id ours for
+    -- the rest of the session. A save object sharing the id stayed unreachable
+    -- (the guest's barrel was not found at the host after the host's scraps with
+    -- the same id went, and a throw of it did nothing, 2026-12-07).
+    if ownNew[id] then ownNew[id] = nil end
+    if byId[id] then
+        local okV, alive = pcall(function() return byId[id]:IsValid() end)
+        if not (okV and alive) then byId[id] = nil end
+    end
     if removedByPeer[id] then removedByPeer[id] = nil return end
     -- Two safety nets from Not The Last Caretaker: an actor destroyed more than
     -- 30 m from this player is the world unloading it, not a removal; and a tick
@@ -252,7 +265,7 @@ local function onEndPlay(ctx, reason)
         log("borta långt bort, räknas som urladdning: %s (id %s)", actor:GetFullName(), id)
         return
     end
-    goneQueue[#goneQueue + 1] = { id = id, name = actor:GetFullName() }
+    goneQueue[#goneQueue + 1] = { id = id, wireId = wireId, name = actor:GetFullName() }
 end
 
 local function flushGone()
@@ -264,7 +277,7 @@ local function flushGone()
         return
     end
     for _, g in ipairs(q) do
-        net.send("gone", wire(g.id))
+        net.send("gone", g.wireId or wire(g.id))
         log("borta: %s (id %s)", g.name, g.id)
     end
 end
