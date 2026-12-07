@@ -9,6 +9,7 @@ local T = require("text")
 local net = require("net")
 local bugreport = require("bugreport")
 local options = require("options")
+local modsync = require("modsync")
 local UEHelpers = require("UEHelpers")
 
 local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
@@ -131,6 +132,13 @@ local function typedName() return readBox(currentMenu) end
 
 local copiedUntil = 0    -- the Copy invite button says "Copied" until then
 
+-- After a mod install the game has to start again: UE4SS loads the mods
+-- while the game starts.
+local function restartGame()
+    log("mods: restarting the game")
+    UEHelpers.GetKismetSystemLibrary():QuitGame(localPC(), localPC(), 0, false)
+end
+
 local function copyInvite()
     return function()
         lobby.copyInvite()
@@ -180,10 +188,31 @@ local function entries()
     local e = {}
     local function add(text, fn) e[#e + 1] = { text = text, fn = fn } end
     local function box(hint, max) e[#e + 1] = { box = true, text = "[box]", hint = hint, max = max } end
+    -- The mods of the host are a question, so it is answerable while the join
+    -- still runs: that is exactly when the host asks.
+    if page == "modsync" then
+        for _, line in ipairs(modsync.lines()) do add(line, false) end
+        if modsync.pending() then
+            add(T("mods_install"), function() modsync.accept() page = "mp" end)
+            add(T("mods_decline"), function()
+                modsync.decline()
+                if lobby.canCancel() then lobby.cancelJoin() end
+                page = "mp"
+            end)
+        elseif modsync.toRestart() then
+            add(T("mods_restart"), restartGame)
+        end
+        add(T("back"), go("mp"))
+        return e
+    end
     -- Joining (also after following the host out of a world) waits until the
     -- host answers, however long; only a way out is offered meanwhile.
     if lobby.isConnecting() then
         add(lobby.statusText() ~= "" and lobby.statusText() or T("joining"), false)
+        if modsync.pending() or modsync.busy() then
+            add(modsync.summary(), modsync.pending() and function() page = "modsync" end or false)
+        end
+        if modsync.toRestart() then add(T("mods_restart"), restartGame) end
         if lobby.canCancel() then add(T("cancel"), function() lobby.cancelJoin() page = "mp" end) end
         return e
     end
@@ -199,6 +228,13 @@ local function entries()
     -- (user 2026-11-21).
     if page == "mp" then
         updateEntry(add)
+        if modsync.pending() or modsync.busy() then
+            add(modsync.summary(), modsync.pending() and function() page = "modsync" end or false)
+        elseif modsync.notice() then
+            -- The join is cancelled after a declined sync: say why it is over.
+            add(T(modsync.notice()), false)
+        end
+        if modsync.toRestart() then add(T("mods_restart"), restartGame) end
         local joins = 0
         for _, f in ipairs(friends.list()) do
             if f.state == "ok" and friends.online(f) and f.mode == "host" then
