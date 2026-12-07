@@ -4,6 +4,7 @@
 -- guards the singleplayer saves (see coopnet/saves.py).
 local M = {}
 local T = require("text")
+local modsync = require("modsync")
 
 M.VERSION = "0.4"
 -- The game autosaves after 5 min without a save (AutoSaveInterval, into the
@@ -663,6 +664,11 @@ function M.cancelJoin()
     M.status = ""
 end
 
+-- modsync: the guest answered, so the world may go out now.
+function M.guestReadyNow()
+    if role == "host" and not sendState then guestWaiting = true end
+end
+
 function M.tick()
     local level = levelName()
     if role and M.playerName ~= "" and (M.playerName ~= sentName or os.time() - lastNameSent >= 30) then
@@ -796,7 +802,10 @@ function M.handle(msg)
             M.peerName = msg[5] ~= "" and msg[5] or nil
             net.send("welcome", M.VERSION, readModList(), M.playerName)
             options.send()
-            if not sendState then guestWaiting = true end
+            -- The mods come before the world: a world saved with a mod the
+            -- guest does not have breaks there.
+            modsync.hostHello()
+            if not sendState and modsync.guestReady() then guestWaiting = true end
         end
         return true
     elseif kind == "welcome" then

@@ -1055,7 +1055,7 @@ local function handle(msg)
     -- coopnet's own lines carry sequence 0; anything else came from the other game.
     if msg[2] ~= "0" then hostlost.heard() end
     if msg[1] == "hostbye" then hostlost.hostBye() return end
-    if bugreport.handle(msg) or menu.handle(msg) or friends.handle(msg) or lobby.handle(msg) or require("options").handle(msg) then return end
+    if bugreport.handle(msg) or menu.handle(msg) or friends.handle(msg) or lobby.handle(msg) or require("options").handle(msg) or require("modsync").handle(msg) then return end
     if not role then return end
     if role == "guest" and not guestSettled() then
         if msg[1] ~= "pos" and #early < EARLY_MAX then early[#early + 1] = msg end
@@ -1279,6 +1279,7 @@ local function tick()
     timed("stegar", ladders.tick, realTime())
     timed("uppdrag", quests.tick, realTime())
     timed("moddar", mods.tick)
+    timed("modds", require("modsync").tick)
     timed("däck", refreshDeck)
     posReady = true
     -- Sent from the frame hook; here only when that has stopped running.
@@ -1336,6 +1337,7 @@ local function setRole(r)
     bugreport.inWorld = true
     props.isHost = r == "host"
     mods.setRole(r)
+    require("modsync").setRole(r)
     power.init(net, log, localPC, realTime, props, console, r == "host", function() return puppet end)
     boat.init(net, log, localPC, realTime, r == "host")
     vehicles.init(net, log, localPC, realTime, boat)
@@ -1359,10 +1361,13 @@ local function setRole(r)
 end
 grafik.init(log, cmdline)
 require("options").init(net, log, ioName)
+require("modsync").init(net, log)
 lobby.init(net, log, levelName, setRole, ioName)
+require("modsync").onReady = function() lobby.guestReadyNow() end
+require("modsync").onDone = function() pcall(lobby.cancelJoin) end
 -- Back on the title screen after a session: the sync stops (a guest role left
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
-lobby.onLeave = function() role = nil grafik.leave() mods.setRole(nil) require("options").forgetHost() end
+lobby.onLeave = function() role = nil grafik.leave() mods.setRole(nil) require("options").forgetHost() require("modsync").forget() end
 lobby.onSendWorld = function() props.peerJoined() power.reset() end
 friends.init(net, log, lobby, ioName)
 hostlost.init(log, localPC, lobby)

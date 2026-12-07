@@ -10,10 +10,12 @@ import os
 import socket
 import sys
 import time
+import zipfile
 
 from collections import deque
 
 import keys
+import modpack
 import report
 import saves
 import social
@@ -235,6 +237,11 @@ class Bridge:
         self.out_offset = 0
         self.out_file = None
         self.rx = transfer.Receiver(savedir)
+        # Mods live three levels up from io/<name>: ue4ss/Mods.
+        self.mods_dir = os.path.dirname(os.path.dirname(os.path.dirname(self.out_path)))
+        self.mod_stage = os.path.join(self.mods_dir, modpack.DOWNLOAD)
+        self.rx_mods = None            # made by modpack|want, after the click
+        self.mod_received = None
         os.makedirs(savedir, exist_ok=True)
         self.saves = saves.Saves(savedir)
         self.guarding = False
@@ -403,6 +410,43 @@ class Bridge:
             print(f"coopnet: vakten återställde {touched}", flush=True)
             lua_lines.append(f"save|0|guarded|{len(touched)}".encode())
 
+    def mod_command(self, args):
+        """modpack|<cmd>|... from Lua; a guest says modpack|want first."""
+        cmd = args[0] if args else ""
+        if cmd == "manifest":
+            try:
+                man = modpack.manifest(self.mods_dir)
+            except OSError as e:
+                return [f"modpack|0|error|{e}"]
+            return [f"modpack|0|manifest|{modpack.encode(man)}"]
+        if cmd == "want":
+            # Only from here on may a pack arrive; before this it is dropped.
+            self.rx_mods = transfer.Receiver(self.mod_stage)
+            print("coopnet: mod pack accepted", flush=True)
+            return ["modpack|0|wanted"]
+        if cmd == "pack":
+            names = [n for n in (args[1] if len(args) > 1 else "").split(",") if n]
+            try:
+                path, total = modpack.pack(self.mods_dir, names, self.mod_stage)
+            except (OSError, ValueError) as e:
+                return [f"modpack|0|error|{e}"]
+            self.outgoing.append(Outgoing(path, modpack.STAGE))
+            print(f"coopnet: skickar modpack {total} bytes", flush=True)
+            return [f"modpack|0|packed|{modpack.sha256_file(path)[:16]}|{total}"]
+        if cmd == "install":
+            if not self.mod_received:
+                return ["modpack|0|error|no pack received"]
+            try:
+                names, backup = modpack.install(self.mods_dir, self.mod_received,
+                                                expect=args[1] if len(args) > 1 else None)
+            except (OSError, ValueError, zipfile.BadZipFile) as e:
+                self.mod_received, self.rx_mods = None, None
+                return [f"modpack|0|error|{e}"]
+            self.mod_received, self.rx_mods = None, None
+            print(f"coopnet: installerade moddar {names} (backup: {backup})", flush=True)
+            return [f"modpack|0|installed|{len(names)}|{','.join(names)}"]
+        return [f"modpack|0|error|unknown command {cmd}"]
+
     def from_lua(self, line):
         if line.startswith(b"update|"):
             if self.updater:
@@ -422,6 +466,11 @@ class Bridge:
             if reply:
                 self.to_lua([r.encode("utf-8") for r in reply])
             return
+        if line.startswith(b"modpack|"):
+            reply = self.mod_command(line.decode("utf-8").split("|")[2:])
+            if reply:
+                self.to_lua([r.encode("utf-8") for r in reply])
+            return
         if line.startswith(b"sendfile|"):
             _, _, path, name = line.decode("utf-8").split("|", 3)
             try:
@@ -436,19 +485,34 @@ class Bridge:
     def from_peer(self, pkt, lua_lines):
         if pkt.startswith(b"file|"):
             tid, i, n = transfer.parse(pkt)
+            parts = pkt.split(b"|", 6)
+            name = parts[5].decode("utf-8", "replace") if len(parts) == 7 else ""
+            is_mods = name.lower().startswith(modpack.PREFIX)
             self.game.send(f"fileack|{tid}|{i}".encode())
-            done = self.rx.feed(pkt)
+            if is_mods and self.rx_mods is None:
+                # No yes from the guest: acknowledge so the host stops
+                # resending, and write nothing.
+                return
+            rx = self.rx_mods if is_mods else self.rx
+            done = rx.feed(pkt)
+            if done and is_mods:
+                self.reported.pop(tid, None)
+                self.mod_received = done
+                lua_lines.append(f"modpack|0|received|{done}|{n}".encode("utf-8"))
+                print(f"coopnet: mod pack received in {done}", flush=True)
+                return
             if done:
                 self.reported.pop(tid, None)
                 lua_lines.append(f"savefile|0|{done}".encode("utf-8"))
                 print(f"coopnet: tog emot {done}", flush=True)
                 return
-            got = self.rx.progress(tid)
+            got = rx.progress(tid)
             if got:
                 step = max(1, got[1] // 20)
                 if got[0] // step != self.reported.get(tid, -1):
                     self.reported[tid] = got[0] // step
-                    lua_lines.append(f"fileprogress|0|{got[0]}|{got[1]}".encode())
+                    kind = "modpack|0|progress" if is_mods else "fileprogress|0"
+                    lua_lines.append(f"{kind}|{got[0]}|{got[1]}".encode())
             return
         if pkt.startswith(b"fileack|"):
             _, tid, i = pkt.decode().split("|")
