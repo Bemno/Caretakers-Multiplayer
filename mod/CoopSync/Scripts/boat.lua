@@ -1900,6 +1900,10 @@ local function guardHull()
     end
 end
 
+-- While driving, this loop logged "jag kör" every tick: 20 lines a second, each
+-- one opening the log file. Every two seconds says the same thing.
+local driveLogAt = 0
+
 function M.tick()
     scan()
     pcall(orderTicks)
@@ -1936,8 +1940,11 @@ function M.tick()
                         local n = restartRaisedAnchors(key)
                         if n > 0 then log("båt %s: övertagen, %d uppdragna ankare i vila under spolen", key, n) end
                     end
-                    log("båt %s: jag kör, jag styr (gas %.3f roder %.3f)", key,
-                        control(actor, "GetThrottleActual"), control(actor, "GetSteeringActual"))
+                    if now() - driveLogAt >= 2 then
+                        driveLogAt = now()
+                        log("båt %s: jag kör, jag styr (gas %.3f roder %.3f)", key,
+                            control(actor, "GetThrottleActual"), control(actor, "GetSteeringActual"))
+                    end
                     local r = remote[key]
                     if peerAuthority[key] == true and r and r.throttle then
                         catchup[key] = { throttle = r.throttle, steer = r.steer or 0, untilT = now() + CATCHUP_SECONDS,

@@ -12,6 +12,19 @@ local MISC = "/Script/Voyage.Default__VoyageMiscBlueprintFunctionLibrary"
 local KML = "/Script/Engine.Default__KismetMathLibrary"
 local REMOTE_TIMEOUT = 1.5
 
+-- The class objects are looked up once, not by name each time: grabbed() and
+-- stowed() run several times a tick, and every StaticFindObject searches all
+-- objects in the game. An invalid one (world change) is looked up again.
+local classCache = {}
+local function cls(path)
+    if not path then return nil end
+    local c = classCache[path]
+    if c and c:IsValid() then return c end
+    c = StaticFindObject(path)
+    classCache[path] = c
+    return c
+end
+
 local net, log, localPC, now
 local held, heldId = nil, nil
 local hiddenOnBack = {}   -- wired id -> true: the other player carries it on the back
@@ -303,14 +316,14 @@ end
 local function grabbed()
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then return nil end
-    local grab = pawn:GetComponentByClass(StaticFindObject(GRAB_CLASS))
+    local grab = pawn:GetComponentByClass(cls(GRAB_CLASS))
     if not (grab and grab:IsValid()) then return nil end
     local ok, comp = pcall(function() return grab.GrabbedComponent:Get() end)
     if not ok or not (comp and comp:IsValid()) then return nil end
     local owner = comp:GetOwner()
     if not (owner and owner:IsValid()) then return nil end
     -- Doors are grabbed too, but they are synced by doors.lua.
-    local door = StaticFindObject(DOOR_CLASS)
+    local door = cls(DOOR_CLASS)
     if door and door:IsValid() and owner:IsA(door) then return nil end
     -- Cables are synced by power.lua; moving the whole actor would tear them.
     local cable = StaticFindObject("/Script/Voyage.ModulesConnectCable")
@@ -325,7 +338,7 @@ local function grabbed()
     -- and was destroyed in both games (user 2026-12-01).
     local vehicle = StaticFindObject("/Script/Voyage.VoyageVehiclePawn")
     if vehicle and vehicle:IsValid() and owner:IsA(vehicle) then return nil end
-    local pc = owner:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+    local pc = owner:GetComponentByClass(cls(PERSIST_CLASS))
     if not (pc and pc:IsValid()) then return comp, nil end
     return comp, idOf(pc)
 end
@@ -336,13 +349,13 @@ end
 local function stowed()
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then return nil end
-    local grab = pawn:GetComponentByClass(StaticFindObject(GRAB_CLASS))
+    local grab = pawn:GetComponentByClass(cls(GRAB_CLASS))
     if not (grab and grab:IsValid()) then return nil end
     local comp = grab.StowedComponent:Get()
     if not (comp and comp:IsValid()) then return nil end
     local owner = comp:GetOwner()
     if not (owner and owner:IsValid()) then return nil end
-    local pc = owner:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+    local pc = owner:GetComponentByClass(cls(PERSIST_CLASS))
     if not (pc and pc:IsValid()) then return comp, nil end
     return comp, idOf(pc)
 end

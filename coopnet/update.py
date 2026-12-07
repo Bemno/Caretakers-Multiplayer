@@ -70,8 +70,13 @@ def release_version(mod_dir):
 
 
 def game_dir(mod_dir):
-    # <game>\Voyage\Binaries\Win64\ue4ss\Mods\CoopSync
-    return pathlib.Path(mod_dir).parents[5]
+    """The game folder for .../Voyage/Binaries/Win64/ue4ss/Mods/CoopSync, or None when
+    the mod sits somewhere shallower (copied in by hand): that is no game folder."""
+    try:
+        # <game>\Voyage\Binaries\Win64\ue4ss\Mods\CoopSync
+        return pathlib.Path(mod_dir).parents[5]
+    except IndexError:
+        return None
 
 
 class Updater:
@@ -79,7 +84,9 @@ class Updater:
         self.mod_dir = mod_dir
         self.wine = under_wine() if wine is None else wine
         if mod_dir:
-            remove_old(game_dir(mod_dir))
+            game = game_dir(mod_dir)
+            if game:
+                remove_old(game)
         ini = read_ini(os.path.join(mod_dir, "update.ini")) if mod_dir else None
         if not ini and self.wine and mod_dir:
             ini = release_version(mod_dir)
@@ -186,6 +193,9 @@ class Updater:
         """Called after the game has closed: elevated silent install, then the
         installer starts the game through Steam (runasoriginaluser)."""
         if not self.ready:
+            return False
+        if not game_dir(self.mod_dir):
+            print("coopnet: uppdateraren hittar inte spelmappen, installerar inte", flush=True)
             return False
         if self.wine:
             return self._install_zip()
