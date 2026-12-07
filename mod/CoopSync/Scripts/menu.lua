@@ -230,6 +230,9 @@ local function entries()
         updateEntry(add)
         if modsync.pending() or modsync.busy() then
             add(modsync.summary(), modsync.pending() and function() page = "modsync" end or false)
+        elseif modsync.notice() then
+            -- The join is cancelled after a declined sync: say why it is over.
+            add(T(modsync.notice()), false)
         end
         if modsync.toRestart() then add(T("mods_restart"), restartGame) end
         local joins = 0

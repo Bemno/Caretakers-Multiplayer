@@ -118,3 +118,58 @@ def test_coopsync_is_never_replaced(tmp_path):
     else:
         raise AssertionError("CoopSync was replaced")
     assert not (mods / "CoopSync").exists()
+
+
+def test_mods_txt_enables_a_mod_without_a_marker(tmp_path):
+    mods = tmp_path / "Mods"
+    mods.mkdir()
+    (mods / "OldMod" / "Scripts").mkdir(parents=True)
+    (mods / "OldMod" / "Scripts" / "main.lua").write_text("return 1\n", encoding="utf-8")
+    (mods / "OffMod").mkdir()
+    (mods / "mods.txt").write_text("OldMod : 1\nOffMod : 0\n", encoding="utf-8")
+    assert list(modpack.manifest(str(mods))) == ["OldMod"]
+
+
+def test_a_dll_is_marked_and_survives_the_wire(tmp_path):
+    mods = tmp_path / "Mods"
+    mods.mkdir()
+    _mod(mods, "LuaMod")
+    base = _mod(mods, "NativeMod")
+    (base / "dlls").mkdir()
+    (base / "dlls" / "main.dll").write_bytes(b"MZ")
+    man = modpack.manifest(str(mods))
+    assert man["NativeMod"][2] is True and man["LuaMod"][2] is False
+    line = modpack.encode(man)
+    assert "NativeMod=" in line and ":d" in line
+    assert modpack.decode(line) == man
+
+
+def test_a_pack_that_fails_leaves_no_part_behind(tmp_path, monkeypatch):
+    host = tmp_path / "host"
+    host.mkdir()
+    _mod(host, "CoolMod", files={"Scripts/main.lua": "x" * 200})
+    monkeypatch.setattr(modpack, "MAX_PACKED", 10)
+    out = tmp_path / "out"
+    try:
+        modpack.pack(str(host), ["CoolMod"], str(out))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("an oversized pack was accepted")
+    assert not list(out.glob("*"))
+
+
+def test_an_installed_mod_is_switched_on(tmp_path):
+    host = tmp_path / "host"
+    host.mkdir()
+    base = host / "OldMod"
+    (base / "Scripts").mkdir(parents=True)
+    (base / "Scripts" / "main.lua").write_text("return 1\n", encoding="utf-8")
+    (host / "mods.txt").write_text("OldMod : 1", encoding="utf-8")
+    path, _ = modpack.pack(str(host), ["OldMod"], str(tmp_path / "out"))
+    guest = tmp_path / "guest"
+    guest.mkdir()
+    (guest / "mods.txt").write_text("Other : 0\n", encoding="utf-8")
+    modpack.install(str(guest), path)
+    assert (guest / "OldMod" / "enabled.txt").exists()
+    assert "OldMod : 1" in (guest / "mods.txt").read_text(encoding="utf-8")

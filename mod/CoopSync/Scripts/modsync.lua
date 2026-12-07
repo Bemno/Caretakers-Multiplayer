@@ -19,8 +19,11 @@ local progress             -- guest: "3/12" while the pack arrives
 local state = "idle"
 local failure
 local installed
+local notice               -- a text key that outlives the join (the decline)
+local failureKey            -- which text the failure line uses
+local verifyAt              -- guest: when the check after installing was asked for
 local missing, differ, extra = {}, {}, {}
-local ANSWER_SECONDS = 30  -- host: how long a guest may take to answer
+local ANSWER_SECONDS = 60  -- host: how long a guest may take to answer (someone is reading)
 local ASK_COOPNET = 2
 
 -- name=hash:size;name=hash:size - coopnet's encoding, one line.
@@ -28,9 +31,10 @@ local function parse(text)
     local out = {}
     for part in (text or ""):gmatch("[^;]+") do
         local name, rest = part:match("^([^=]+)=(.*)$")
-        local hash, size = (rest or ""):match("^([^:]*):?(%d*)$")
+        local hash, size, flags = (rest or ""):match("^([^:]*):?(%d*):?(%w*)$")
         if name and hash and hash ~= "" then
-            out[name] = { hash = hash, size = tonumber(size) or 0 }
+            out[name] = { hash = hash, size = tonumber(size) or 0,
+                dll = (flags or ""):find("d", 1, true) ~= nil }
         end
     end
     return out
@@ -107,11 +111,14 @@ end
 -- The question is open, or a sync is running or failed: both get a line in
 -- the menu (a finished one only gets the restart button).
 function M.busy()
-    return state == "sending" or state == "installing" or state == "failed"
+    return state == "sending" or state == "installing" or state == "verifying"
+        or state == "failed" or state == "declined"
 end
 
 function M.toRestart() return state == "done" end
 function M.installed() return installed end
+-- After the join is cancelled the state is gone, so the reason is kept here.
+function M.notice() return notice end
 
 function M.wanted()
     local out = {}
@@ -122,8 +129,9 @@ end
 
 function M.summary()
     if state == "sending" and progress then return T("mods_sending", progress) end
-    if state == "installing" then return T("mods_sending", "...") end
-    if state == "failed" then return T("mods_failed", tostring(failure)) end
+    if state == "installing" or state == "verifying" then return T("mods_sending", "...") end
+    if state == "failed" then return T(failureKey or "mods_failed", tostring(failure)) end
+    if state == "declined" then return T("mods_declined") end
     local bytes, list = 0, M.wanted()
     for _, n in ipairs(list) do
         bytes = bytes + ((peerMan and peerMan[n] and peerMan[n].size) or 0)
@@ -140,15 +148,20 @@ function M.lines()
         out[#out + 1] = "  " .. name
     end
     if #list > 4 then out[#out + 1] = T("mods_more", tostring(#list - 4)) end
+    -- A DLL is native code, not Lua: the warning has to name it.
+    local dll = {}
+    for _, name in ipairs(list) do
+        if peerMan and peerMan[name] and peerMan[name].dll then dll[#dll + 1] = name end
+    end
+    if #dll > 0 then out[#out + 1] = T("mods_dll", table.concat(dll, ", ")) end
     if #extra > 0 then out[#out + 1] = T("mods_extra", table.concat(extra, ", ")) end
-    if state == "failed" then out[#out + 1] = T("mods_failed", tostring(failure)) end
     return out
 end
 
 -- Guest: yes. From here on coopnet takes the chunks.
 function M.accept()
     if not M.pending() then return false end
-    state = "sending"
+    state, notice = "sending", nil
     net.send("modpack", "want")
     net.send("modget", table.concat(M.wanted(), ","))
     log("mods: asked the host for %d mods", #M.wanted())
@@ -156,15 +169,18 @@ function M.accept()
 end
 
 -- Guest: no. The host is told, so it does not sit waiting before the world.
+-- The question stays on screen as a line instead of vanishing: without the
+-- host's mods its world will not come, and that has to be readable.
 function M.decline()
     if peerMan then net.send("modno") end
-    M.forget()
+    state, failure, failureKey = "declined", nil, nil
+    notice = "mods_declined"
 end
 
 function M.forget()
-    peerMan, packHash, askedAt, answeredAt = nil, nil, nil, nil
+    peerMan, packHash, askedAt, answeredAt, verifyAt = nil, nil, nil, nil, nil
     missing, differ, extra = {}, {}, {}
-    state, failure, installed, progress = "idle", nil, nil, nil
+    state, failure, failureKey, installed, progress = "idle", nil, nil, nil, nil
 end
 
 function M.setRole(r)
@@ -184,6 +200,30 @@ function M.tick()
         log("mods: no answer from the guest, the world goes out as before")
         if M.onReady then M.onReady() end
     end
+    if state == "verifying" and os.clock() - (verifyAt or 0) > 10 then
+        failure, failureKey, state = "no manifest", "mods_failed", "failed"
+        log("mods: the check after installing timed out")
+    end
+end
+
+-- Guest, after the unpack: the files on disk must be what the host announced.
+-- A half-written mod would only show up later as a broken world.
+function M.checkInstalled()
+    local bad = {}
+    for _, name in ipairs(M.wanted()) do
+        local mine, theirs = (own or {})[name], peerMan and peerMan[name]
+        if not (mine and theirs and mine.hash == theirs.hash) then bad[#bad + 1] = name end
+    end
+    if #bad > 0 then
+        failure, failureKey, state = table.concat(bad, ", "), "mods_mismatch", "failed"
+        log("mods: installed but different: %s", failure)
+        net.send("modno")
+        return
+    end
+    state = "done"
+    net.send("modrestart")
+    log("mods: installed: %s", tostring(installed))
+    if M.onDone then M.onDone() end
 end
 
 function M.handle(msg)
@@ -193,6 +233,7 @@ function M.handle(msg)
         if cmd == "manifest" then
             own = parse(msg[4])
             log("mods: %d own mods", count(own))
+            if state == "verifying" then M.checkInstalled() end
             if pendingHello then M.hostHello() end
         elseif cmd == "wanted" then
             log("mods: the pack may come now")
@@ -207,19 +248,18 @@ function M.handle(msg)
             log("mods: pack is here (%s), installing", tostring(msg[4]))
             net.send("modpack", "install", packHash or "")
         elseif cmd == "installed" then
-            installed, state = msg[5] ~= "" and msg[5] or "?", "done"
-            net.send("modrestart")
-            log("mods: installed: %s", installed)
-            if M.onDone then M.onDone() end
+            installed, state, verifyAt = msg[5] ~= "" and msg[5] or "?", "verifying", os.clock()
+            log("mods: installed %s, checking the files", tostring(installed))
+            net.send("modpack", "manifest")
         elseif cmd == "error" then
-            failure, state, progress = tostring(msg[4]), "failed", nil
+            failure, failureKey, state, progress = tostring(msg[4]), "mods_failed", "failed", nil
             net.send("modno")
             log("mods failed: %s", failure)
         end
         return true
     end
     if kind == "modman" then
-        peerMan = parse(msg[3])
+        peerMan, notice = parse(msg[3]), nil
         if compare(peerMan) == 0 then
             peerMan = nil
             net.send("modok")

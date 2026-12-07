@@ -13,6 +13,7 @@ import zipfile
 
 SKIP = {"CoopSync", "shared"}      # ours, and UE4SS's own library
 MARKER = "enabled.txt"             # UE4SS loads a mod folder that has one
+MANAGER = "mods.txt"               # older UE4SS: "Name : 1" turns a mod on
 MAX_PACKED = 64 << 20              # a pack over this is refused, before sending
 MAX_UNPACKED = 256 << 20           # and after unpacking
 PREFIX = "coopmods"                # chunk name: the receiver knows it by this
@@ -30,21 +31,47 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+def enabled_in_manager(mods_dir):
+    """Names turned on in ue4ss/Mods/mods.txt. The marker file only came with
+    UE4SS 3: a folder loaded the older way has no enabled.txt and would be
+    missing from the manifest, so the guest joined without it."""
+    out = set()
+    try:
+        with open(os.path.join(mods_dir, MANAGER), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                name, _, flag = line.partition(":")
+                if flag.strip()[:1] == "1":
+                    out.add(name.strip())
+    except OSError:
+        pass
+    return out
+
+
 def mod_dirs(mods_dir):
-    """Mod folders UE4SS actually loads: a directory with enabled.txt.
-    CoopSync itself and UE4SS's shared are never synced."""
+    """Mod folders UE4SS actually loads: enabled.txt, or switched on in
+    mods.txt. CoopSync itself and UE4SS's shared are never synced."""
     out = []
     try:
         names = os.listdir(mods_dir)
     except OSError:
         return out
+    listed = enabled_in_manager(mods_dir)
     for name in sorted(names):
         path = os.path.join(mods_dir, name)
         if name in SKIP or name.startswith(".") or not os.path.isdir(path):
             continue
-        if os.path.exists(os.path.join(path, MARKER)):
+        if os.path.exists(os.path.join(path, MARKER)) or name in listed:
             out.append(name)
     return out
+
+
+def has_dll(mods_dir, name):
+    """A mod that ships a DLL runs native code UE4SS loads. The dialog says so."""
+    for root, _dirs, files in os.walk(os.path.join(mods_dir, name)):
+        for fn in files:
+            if fn.lower().endswith(".dll"):
+                return True
+    return False
 
 
 def dir_size(path):
@@ -77,28 +104,35 @@ def fingerprint(mods_dir, name):
 
 
 def manifest(mods_dir):
-    """name -> (hash, bytes) for every active mod."""
+    """name -> (hash, bytes, carries a DLL) for every active mod."""
     out = {}
     for name in mod_dirs(mods_dir):
-        out[name] = (fingerprint(mods_dir, name)[:16], dir_size(os.path.join(mods_dir, name)))
+        out[name] = (fingerprint(mods_dir, name)[:16], dir_size(os.path.join(mods_dir, name)),
+                     has_dll(mods_dir, name))
     return out
 
 
 def encode(man):
-    """One line, no '|' and no newline: the manifest rides in a net message."""
-    return ";".join(f"{n}={h}:{s}" for n, (h, s) in sorted(man.items()))
+    """One line, no '|' and no newline: the manifest rides in a net message.
+    A 'd' behind the size marks a mod that carries a DLL."""
+    parts = []
+    for n, e in sorted(man.items()):
+        dll = len(e) > 2 and e[2]
+        parts.append(f"{n}={e[0]}:{e[1]}" + (":d" if dll else ""))
+    return ";".join(parts)
 
 
 def decode(text):
     out = {}
     for part in (text or "").split(";"):
         name, _, rest = part.partition("=")
-        digest, _, size = rest.partition(":")
+        digest, _, tail = rest.partition(":")
+        size, _, flags = tail.partition(":")
         if name and digest:
             try:
-                out[name] = (digest, int(size or 0))
+                out[name] = (digest, int(size or 0), "d" in flags)
             except ValueError:
-                out[name] = (digest, 0)
+                out[name] = (digest, 0, "d" in flags)
     return out
 
 
@@ -112,18 +146,22 @@ def pack(mods_dir, names, dest_dir):
     path = os.path.join(dest_dir, STAGE)
     tmp = path + ".part"
     total = 0
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-        for name in wanted:
-            base = os.path.join(mods_dir, name)
-            for root, dirs, files in os.walk(base):
-                dirs.sort()
-                for fn in sorted(files):
-                    full = os.path.join(root, fn)
-                    rel = os.path.relpath(full, base).replace("\\", "/")
-                    total += os.path.getsize(full)
-                    if total > MAX_PACKED:
-                        raise ValueError(f"mod pack over {MAX_PACKED} bytes")
-                    z.write(full, f"{name}/{rel}")
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            for name in wanted:
+                base = os.path.join(mods_dir, name)
+                for root, dirs, files in os.walk(base):
+                    dirs.sort()
+                    for fn in sorted(files):
+                        full = os.path.join(root, fn)
+                        rel = os.path.relpath(full, base).replace("\\", "/")
+                        total += os.path.getsize(full)
+                        if total > MAX_PACKED:
+                            raise ValueError(f"mod pack over {MAX_PACKED} bytes")
+                        z.write(full, f"{name}/{rel}")
+    except BaseException:
+        _discard(tmp)       # a half-written pack must not sit in the download folder
+        raise
     os.replace(tmp, path)
     return path, total
 
@@ -138,6 +176,38 @@ def _safe_target(root, arc):
     if os.path.commonpath([os.path.abspath(root), dest]) != os.path.abspath(root):
         raise ValueError(f"path escapes the mods folder: {arc!r}")
     return dest, parts[0]
+
+
+def enable(mods_dir, names):
+    """Switch a received mod on, or UE4SS ignores it: the marker file, and an
+    entry in mods.txt where that file exists (older UE4SS reads only that)."""
+    added = []
+    for name in names:
+        folder = os.path.join(mods_dir, name)
+        if not os.path.isdir(folder):
+            continue
+        if not os.path.exists(os.path.join(folder, MARKER)):
+            try:
+                open(os.path.join(folder, MARKER), "w", encoding="utf-8").close()
+                added.append(name)
+            except OSError:
+                pass
+    manager = os.path.join(mods_dir, MANAGER)
+    if added and os.path.exists(manager):
+        try:
+            with open(manager, encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()
+            listed = enabled_in_manager(mods_dir)
+            for name in added:
+                if name not in listed:
+                    lines.append(f"{name} : 1")
+            tmp = manager + ".coop"
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                f.write("\n".join(lines) + "\n")
+            os.replace(tmp, manager)
+        except OSError:
+            pass
+    return added
 
 
 def install(mods_dir, zip_path, expect=None):
@@ -184,6 +254,7 @@ def install(mods_dir, zip_path, expect=None):
         shutil.move(os.path.join(staging, name), target)
     shutil.rmtree(staging, ignore_errors=True)
     _discard(zip_path)
+    enable(mods_dir, names)
     return names, (backup if moved else None)
 
 
