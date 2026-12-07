@@ -82,6 +82,13 @@ The files end up in `dist\`.
 
 Bug reports, ideas and finding someone to play with: [Discord](https://discord.gg/X2AnHgQB2X), or open an issue here. Contact: bemno@tutamail.com
 
+## Contributors
+
+- [WeslieDE](https://github.com/WeslieDE): the Linux launcher (AppImage)
+- [Vxlancity](https://github.com/Vxlancity): performance and robustness pass over the mod and coopnet (0.2.43)
+
+Thanks! Pull requests are welcome.
+
 ## License
 
 Copyright (c) 2026 Bemno. Licensed under the GNU General Public License v3.0, see [LICENSE](LICENSE): you may use, change and share the code, but anything you distribute that is based on it must be released under the same license, with its source. Versions up to 0.2.6 were released under the MIT license.
