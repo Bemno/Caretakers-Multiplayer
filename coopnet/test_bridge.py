@@ -293,3 +293,30 @@ def test_whoami_repeats_my_id(tmp_path):
     assert "steam|0|me|udp:47101|" in _in(a)
     a.link.sock.close()
     b.link.sock.close()
+
+
+def test_lan_without_steam(tmp_path):
+    """Steam could not start: coopnet keeps running on its LAN link alone."""
+    import lan
+    a_dir, b_dir = tmp_path / "a", tmp_path / "b"
+    a_dir.mkdir()
+    b_dir.mkdir()
+    a = coopnet.Bridge(str(a_dir), coopnet.NoSteamLink("no client"), str(tmp_path / "sa"),
+                       lan=lan.LanLink(game_port=47260, listen_port=47271, announce_to=("127.0.0.1", 47272)))
+    b = coopnet.Bridge(str(b_dir), coopnet.NoSteamLink("no client"), str(tmp_path / "sb"),
+                       lan=lan.LanLink(game_port=0, listen_port=47272, announce_to=("127.0.0.1", 47271)))
+    try:
+        a.to_lua(a.link.hello_lines())
+        assert "steam|0|nosteam|no client" in _in(a)
+        _lua(a, "steam|1|lanhost|hemma|Bemno|0.3")
+        assert _run(a, b, lambda: "steam|0|lanserver|127.0.0.1:47260|hemma|Bemno|0.3" in _in(b))
+        _lua(b, "steam|2|join|lan:127.0.0.1:47260")
+        _lua(b, "hello|3|0.3||Gast")
+        assert _run(a, b, lambda: "hello|3|0.3||Gast" in _in(a))
+        _lua(a, "welcome|4|0.3")
+        assert _run(a, b, lambda: "welcome|4|0.3" in _in(b))
+        _lua(b, "steam|5|friends")
+        assert _run(a, b, lambda: "steam|0|error|friends kräver Steam" in _in(b))
+    finally:
+        for x in (a, b):
+            x.lan.close()

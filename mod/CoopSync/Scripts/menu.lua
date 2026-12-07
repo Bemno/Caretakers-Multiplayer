@@ -227,7 +227,10 @@ local function entries()
         add(T("host"), function() page = "host" lobby.refresh() end)
         add(T("join_ip"), function() draft = lobby.loadLastIp() page = "joinip" end)
         local reqs = #friends.requests()
-        add(reqs > 0 and T("friends_req", reqs) or T("friends"), function() draft = "" page = "friendlist" end)
+        -- The friend list goes over Steam.
+        if not lobby.noSteam then
+            add(reqs > 0 and T("friends_req", reqs) or T("friends"), function() draft = "" page = "friendlist" end)
+        end
         if not bugreport.disabled() then
             local which = bugreport.which()
             local label = which == "now" and "report_bug" or bugreport.pendingCrash and "report_crash" or "report_last"
@@ -267,7 +270,7 @@ local function entries()
         -- The newest autosaves of all worlds (user 2026-11-30).
         if #lobby.autosaves() > 0 then add(T("autosaves"), go("autos")) end
         if others > 0 then add(T("other_worlds"), go("archive")) end
-        add(inviteLabel(), copyInvite())
+        if not lobby.noSteam then add(inviteLabel(), copyInvite()) end
         add(T("back"), go("mp"))
     elseif page == "autos" then
         for _, w in ipairs(lobby.autosaves()) do
@@ -277,7 +280,7 @@ local function entries()
         add(T("back"), go("host"))
     elseif page == "newslot" then
         local name = selected
-        add(T("host_online"), function() if lobby.newWorld(name, "online") then page = "host" end end)
+        if not lobby.noSteam then add(T("host_online"), function() if lobby.newWorld(name, "online") then page = "host" end end) end
         add(T("host_lan"), function() if lobby.newWorld(name, "lan") then page = "host" end end)
         add(T("back"), go("host"))
     elseif page == "friendlist" then
@@ -327,7 +330,7 @@ local function entries()
         add(T("cancel"), go("mp"))
     elseif page == "newname" then
         box()
-        add(T("host_online"), function() if lobby.newWorld(typedName(), "online") then page = "host" end end)
+        if not lobby.noSteam then add(T("host_online"), function() if lobby.newWorld(typedName(), "online") then page = "host" end end) end
         add(T("host_lan"), function() if lobby.newWorld(typedName(), "lan") then page = "host" end end)
         add(T("back"), go("host"))
     elseif page == "rename" then
@@ -351,7 +354,7 @@ local function entries()
     elseif page == "world" then
         local name = selected
         local shown = lobby.displayName(name)
-        add(T("play_online", shown), function() lobby.host(name, "online") end)
+        if not lobby.noSteam then add(T("play_online", shown), function() lobby.host(name, "online") end) end
         add(T("play_lan", shown), function() lobby.host(name, "lan") end)
         if not slotOf(name) then
             local free = firstFreeSlot()

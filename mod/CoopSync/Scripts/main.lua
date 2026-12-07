@@ -105,18 +105,23 @@ end
 -- The file stays open: opening it per line cost more than the write itself, and
 -- boat.lua logged a line every tick while driving. Flushed per line, so a crash
 -- still leaves the last lines for the report.
-local logFile
-local function log(fmt, ...)
-    local line = string.format(fmt, ...)
-    print("[CoopSync] " .. line .. "\n")
-    if not logFile then logFile = io.open(logPath, "a") end
-    if not logFile then return end
-    if not logFile:write(os.date("%H:%M:%S "), line, "\n") then
-        pcall(logFile.close, logFile)
-        logFile = nil
-        return
+-- In a block: the main chunk is near Lua's 200-local limit, and more locals
+-- there stopped the mod from loading (bench 2026-12-07).
+local log
+do
+    local logFile
+    log = function(fmt, ...)
+        local line = string.format(fmt, ...)
+        print("[CoopSync] " .. line .. "\n")
+        if not logFile then logFile = io.open(logPath, "a") end
+        if not logFile then return end
+        if not logFile:write(os.date("%H:%M:%S "), line, "\n") then
+            pcall(logFile.close, logFile)
+            logFile = nil
+            return
+        end
+        if not logFile:flush() then pcall(logFile.close, logFile) logFile = nil end
     end
-    if not logFile:flush() then pcall(logFile.close, logFile) logFile = nil end
 end
 
 -- Since UE4SS 4 calls inside pcall failed silently for days (the hull never
@@ -143,24 +148,28 @@ function pcall(f, ...) return pcallDone(rawPcall(f, ...)) end
 -- everything keys off the local one.
 -- FindAllOf walks the whole object array, and every module asks for the
 -- controller several times a tick (the boat once a frame), so it is cached.
-local cachedPC, cachedPCAt = nil, -100
 -- The closures are made once: every module asks for the controller several times
 -- a tick, and each of these pcall closures was short-lived garbage in the loop.
-local function pcValid(pc) return pc:IsValid() end
-local function pcIsLocal(pc) return pc:IsValid() and pc:IsLocalController() end
-local function localPC()
-    local t = os.clock()
-    if cachedPC and t - cachedPCAt < 2 then
-        local ok, valid = pcall(pcValid, cachedPC)
-        if ok and valid then return cachedPC end
+-- In a block, for the same 200-local limit as log.
+local localPC
+do
+    local cachedPC, cachedPCAt = nil, -100
+    local function pcValid(pc) return pc:IsValid() end
+    local function pcIsLocal(pc) return pc:IsValid() and pc:IsLocalController() end
+    localPC = function()
+        local t = os.clock()
+        if cachedPC and t - cachedPCAt < 2 then
+            local ok, valid = pcall(pcValid, cachedPC)
+            if ok and valid then return cachedPC end
+        end
+        cachedPCAt = t
+        for _, pc in ipairs(FindAllOf("PlayerController") or {}) do
+            local ok, isLocal = pcall(pcIsLocal, pc)
+            if ok and isLocal then cachedPC = pc return pc end
+        end
+        cachedPC = nil
+        return UEHelpers.GetPlayerController()
     end
-    cachedPCAt = t
-    for _, pc in ipairs(FindAllOf("PlayerController") or {}) do
-        local ok, isLocal = pcall(pcIsLocal, pc)
-        if ok and isLocal then cachedPC = pc return pc end
-    end
-    cachedPC = nil
-    return UEHelpers.GetPlayerController()
 end
 
 local function levelName()

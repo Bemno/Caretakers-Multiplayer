@@ -35,8 +35,11 @@ function M.send(kind, ...)
     seq = seq + 1
     local parts = { kind, tostring(seq) }
     -- select, not ipairs({...}): ipairs stops at the first nil, which silently
-    -- dropped every field after it. A nil becomes an empty field now.
-    for i = 1, select("#", ...) do
+    -- dropped every field after it. A nil between fields becomes an empty field;
+    -- trailing nils are still left out, since receivers test those fields for nil.
+    local last = select("#", ...)
+    while last > 0 and select(last, ...) == nil do last = last - 1 end
+    for i = 1, last do
         local v = select(i, ...)
         parts[#parts + 1] = v == nil and "" or tostring(v)
     end

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.43 — 2026-12-07
+
+LAN play without Steam, and a performance pass contributed by Vxlancity (PR #7). Still a beta for 2 players; feedback is very welcome.
+
+- New: when Steam is not running, the mod keeps working over LAN: the menu offers LAN hosting, the LAN list and join by IP.
+- Less work every tick: the log file stays open, the boat no longer logs every tick while driving, the level name and class lookups are read once (Vxlancity).
+- Positions and pings are handled before the other message types (Vxlancity).
+- Faster world transfer to player 2, and the game watcher no longer starts a process every 3 seconds (Vxlancity).
+- Fixed: a message with an empty field in the middle lost every field after it (Vxlancity).
+- Fixed: the mod's helper crashed at start on a broken save-guard file or a hand-copied install (Vxlancity).
+
 ## 0.2.42 — 2026-12-07
 
 Fix for players losing their things when a world loads. Still a beta for 2 players; feedback is very welcome.

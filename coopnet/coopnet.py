@@ -156,6 +156,34 @@ class UdpLink:
         pass
 
 
+class NoSteamLink:
+    """Stands in for Steam when it cannot start (no Steam client, a game copy
+    without it): coopnet keeps running for LAN play, saves and bug reports
+    instead of exiting. The mod is told with steam|0|nosteam and offers LAN only."""
+
+    def __init__(self, reason):
+        self.reason = str(reason).replace("|", "/").replace("\n", " ")
+        self.my_id = ""
+
+    def hello_lines(self):
+        return [b"steam|0|me||", f"steam|0|nosteam|{self.reason}".encode("utf-8")]
+
+    def send(self, data, reliable=True):
+        pass
+
+    def send_q(self, to_id, data):
+        pass
+
+    def receive(self):
+        return []
+
+    def receive_q(self):
+        return []
+
+    def tick(self):
+        pass
+
+
 class Outgoing:
     """One file being sent; chunks are resent until the peer acks them."""
 
@@ -223,7 +251,7 @@ class Bridge:
         self.social = social.Social()
         self.social.peer_fn = lambda: self.game.peer_id() if hasattr(self.game, "peer_id") else None
         self.updater = None
-        kinds = {"SteamLink": "steam", "LanLink": "lan", "UdpLink": "udp"}
+        kinds = {"SteamLink": "steam", "LanLink": "lan", "UdpLink": "udp", "NoSteamLink": "none"}
         self.reporter = report.Sender(report.load_webhook(), report.Paths(io_dir, os.environ.get("LOCALAPPDATA", "")), time.time(),
                                       transport=lambda: kinds.get(type(self.game).__name__, type(self.game).__name__))
 
@@ -466,7 +494,7 @@ class Bridge:
         if down != self.mouse_was:
             self.mouse_was = down
             lua_lines.append(b"mouse|0|1" if down else b"mouse|0|0")
-        # Ten times a second: each poll reads every key of the keyboard, and the
+        # At most every 10 ms: each poll reads every key of the keyboard, and the
         # loop runs at 500 Hz.
         if self.typing.on and now - self.last_keys >= KEYS_EVERY:
             self.last_keys = now
@@ -525,10 +553,9 @@ def main():
         try:
             link = steam.SteamLink(args.dll, args.dir)
         except steam.SteamUnavailable as e:
-            with open(os.path.join(args.dir, "in.log"), "ab") as f:
-                f.write(f"steam|0|error|{e}\n".encode("utf-8"))
-            print(f"coopnet: Steam saknas: {e}", flush=True)
-            sys.exit(2)
+            # LAN works without Steam (user 2026-12-07): coopnet used to exit here.
+            print(f"coopnet: Steam saknas, bara LAN: {e}", flush=True)
+            link = NoSteamLink(e)
     import lan
     try:
         lan_link = lan.LanLink()

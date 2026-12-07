@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -14,12 +15,20 @@ def test_missing_dll_raises(tmp_path):
         steam.SteamLink(str(tmp_path / "finns-inte.dll"), str(tmp_path))
 
 
-def test_coopnet_exits_2_without_steam(tmp_path):
-    r = subprocess.run([sys.executable, os.path.join(HERE, "coopnet.py"), "--dir", str(tmp_path),
-                        "--savedir", str(tmp_path / "Coop"), "--dll", str(tmp_path / "finns-inte.dll")],
-                       capture_output=True, timeout=30)
-    assert r.returncode == 2
-    assert "steam|0|error|" in (tmp_path / "in.log").read_text(encoding="utf-8")
+def test_coopnet_runs_lan_only_without_steam(tmp_path):
+    p = subprocess.Popen([sys.executable, os.path.join(HERE, "coopnet.py"), "--dir", str(tmp_path),
+                          "--savedir", str(tmp_path / "Coop"), "--dll", str(tmp_path / "finns-inte.dll")],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        inlog = tmp_path / "in.log"
+        end = time.monotonic() + 30
+        while time.monotonic() < end and not (inlog.exists() and "steam|0|nosteam|" in inlog.read_text(encoding="utf-8")):
+            time.sleep(0.1)
+        assert "steam|0|nosteam|" in inlog.read_text(encoding="utf-8")
+        assert p.poll() is None
+    finally:
+        p.kill()
+        p.wait()
 
 
 def test_code_roundtrip():

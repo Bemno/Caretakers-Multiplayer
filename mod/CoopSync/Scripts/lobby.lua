@@ -372,7 +372,8 @@ function M.refresh()
 end
 
 local function startHosting(name, mode)
-    M.hostMode = mode or "online"
+    -- Without Steam (coopnet runs on its LAN link only) every host is a LAN host.
+    M.hostMode = M.noSteam and "lan" or mode or "online"
     if M.hostMode == "lan" then net.send("steam", "lanhost", name, M.playerName, M.VERSION) end
 end
 
@@ -886,6 +887,10 @@ function M.handle(msg)
             leave()
             status("ip_unknown", tostring(msg[4]))
         elseif what == "error" then status("no_steam", tostring(msg[4])) log("steam-fel: %s", tostring(msg[4]))
+        elseif what == "nosteam" then
+            M.noSteam = true
+            status("no_steam", tostring(msg[4]))
+            log("utan Steam: bara LAN (%s)", tostring(msg[4]))
         end
         return true
     end
