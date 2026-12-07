@@ -1369,6 +1369,8 @@ require("modsync").onDone = function() pcall(lobby.cancelJoin) end
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
 lobby.onLeave = function() role = nil grafik.leave() mods.setRole(nil) require("options").forgetHost() require("modsync").forget() end
 lobby.onSendWorld = function() props.peerJoined() power.reset() end
+-- A boat jump drags every cable on it: they are held still for a moment.
+boat.onJump = function() pcall(power.boatJump) end
 friends.init(net, log, lobby, ioName)
 hostlost.init(log, localPC, lobby)
 menu.init(lobby, log, localPC, friends)

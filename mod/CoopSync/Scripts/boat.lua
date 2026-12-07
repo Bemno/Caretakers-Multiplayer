@@ -777,6 +777,10 @@ M.measure = false
 local SKIP_MOVE, SKIP_ANGLE = 0.02, 0.002
 local lastPlaced = {}
 local placedCount = { placed = 0, skipped = 0 }
+-- A step this big in one frame is a teleport, not driving: docking, a quest
+-- change. Normal sailing is under 10 cm a frame in the reports.
+local BOAT_JUMP_CM = 150
+local lastJump = 0
 
 local function samePose(q, p)
     return q and math.abs(q.x - p.x) < SKIP_MOVE and math.abs(q.y - p.y) < SKIP_MOVE and math.abs(q.z - p.z) < SKIP_MOVE
@@ -829,6 +833,17 @@ local function follow(key, actor, s)
         end
     end
     if not samePose(lastPlaced[key], p) then
+        -- Told before the hull moves: the cables on it are dragged along and
+        -- whip for a moment otherwise (user 2026-12-07).
+        local was = lastPlaced[key]
+        if was and now() - lastJump > 1 then
+            local step = math.max(math.abs(was.x - p.x), math.abs(was.y - p.y), math.abs(was.z - p.z))
+            if step > BOAT_JUMP_CM then
+                lastJump = now()
+                log("båt %s: hopp %.0f cm, kablarna hålls stilla", key, step)
+                if M.onJump then pcall(M.onJump) end
+            end
+        end
         local hull = body(actor)
         if M.measure then pcall(measureDrift, key, hull or actor.RootComponent, p) end
         local loc, rot = { X = p.x, Y = p.y, Z = p.z }, Rot(p.pitch, p.yaw, p.roll)

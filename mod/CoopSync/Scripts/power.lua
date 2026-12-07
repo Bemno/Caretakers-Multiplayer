@@ -2002,6 +2002,41 @@ function FZ.write(key, c, pts, freeze)
     return true
 end
 
+-- A dock or a quest change moves the boat in one go, and every cable on it is
+-- dragged that far within a frame: the particles whip for a moment while they
+-- catch up (user 2026-12-07, all cables on the boat twitch when it jumps).
+-- They are held still across the jump and let go once the hull has arrived.
+local BOAT_HOLD = 0.6
+local heldBoat = {}          -- path -> true: we turned its simulation off
+local holdUntil = 0
+
+function M.boatJump()
+    holdUntil = now() + BOAT_HOLD
+    for _, c in ipairs(allCables()) do
+        pcall(function()
+            if not c:IsValid() or c.bMooringCable then return end
+            local okB, on = pcall(FZ.onBoat, c)
+            local p = okB and on and pathOf(c)
+            -- Only what we switch off ourselves is switched on again.
+            if p and not c.Cable.bDisableSimulation then
+                c.Cable.bDisableSimulation = true
+                heldBoat[p] = true
+            end
+        end)
+    end
+end
+
+local function releaseHeld()
+    if not next(heldBoat) or now() <= holdUntil then return end
+    for path in pairs(heldBoat) do
+        pcall(function()
+            local c = StaticFindObject(path)
+            if c and c:IsValid() then c.Cable.bDisableSimulation = false c.Cable:WakeUp() end
+        end)
+    end
+    heldBoat = {}
+end
+
 local function applyShape(key, pts)
     local c = resolve(key)
     if not c then return false end
@@ -2219,6 +2254,7 @@ function M.tick()
     if now() - worldSince < 0 then return end
     tryHookSwitch()
     sendReady()
+    releaseHeld()
     hookSocketAct()
     for key, w in pairs(dirWaiting) do
         if now() > w.untilT then dirWaiting[key] = nil log("kabel %s: riktning, kabeln kom aldrig", key)
@@ -2366,6 +2402,7 @@ function M.reset()
     lastShapeRound, shapeQueue, shapeSent, shapeWanted, shapeLast, shapeLogged, shapeBuilt, shapeSkip = -100, {}, {}, {}, {}, {}, {}, {}
     snapshotWanted, worldSince, readySent = false, nil, false
     pass, chargeSlice = nil, nil
+    heldBoat, holdUntil = {}, 0
     resetModuleStates()
     FLOW.forced, FLOW.last, FLOW.miss = {}, -100, {}
 end
