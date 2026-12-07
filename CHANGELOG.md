@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.46 — 2026-12-07
+
+Fabricator materials no longer vanish on the mirror side, and a set of silent errors is gone from the log, all contributed by Vxlancity (PR #9, #10). Still a beta for 2 players; feedback is very welcome.
+
+- When the other player queues at the fabricator, the materials it takes from the boat's storage are put back again; one unreadable entry in the fabricator's inventory list used to hide everything behind it (Vxlancity)
+- A built piece whose mount is gone is placed at its world position instead of going missing (Vxlancity)
+- Dropping junk, standing at the wheel and the other player's power level no longer leave errors in the log, and the power level keeps updating while you drive the boat (Vxlancity)
+
 ## 0.2.45 — 2026-12-07
 
 Mod sync, full cable refunds and steady cables on a jumping boat, all contributed by Vxlancity (PR #8). Still a beta for 2 players; feedback is very welcome.
