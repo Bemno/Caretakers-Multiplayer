@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.41 — 2026-12-07
+
+Other UE4SS mods can now share their state between the two players through Caretakers Multiplayer. Still a beta for 2 players; feedback is very welcome.
+
+- New: a small bridge for other mods (Scripts/mods.lua). A mod writes a line to a file and the other player's game gets it, with object ids translated to that game's ids. The first user is the RemoteSwitch mod (remote switch for junction boxes on the boat), still in testing.
+- Nothing else changed in this version.
+
 ## 0.2.40 — 2026-12-06
 
 Player 2 keeps what they wear when they rejoin: weapons, grenades, injectors, headlight and backpack are put back on, like for the host. Still a beta for 2 players; feedback is very welcome.

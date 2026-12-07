@@ -67,6 +67,7 @@ local peerpower = require("peerpower")
 local text = require("text")
 local bugreport = require("bugreport")
 local reportstate = require("reportstate")
+local mods = require("mods")
 -- Local additions on the developer's machine (not released): lokal\ next to Scripts.
 local function localModule(name)
     local f = loadfile("ue4ss/Mods/CoopSync/lokal/" .. name .. ".lua")
@@ -1036,7 +1037,7 @@ local function handle(msg)
         if msg[1] ~= "pos" and #early < EARLY_MAX then early[#early + 1] = msg end
         return
     end
-    if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg, puppet) or drone.handle(msg) or power.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) then return end
+    if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg, puppet) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) then return end
     local kind = msg[1]
     if kind == "pos" then
         local s = tonumber(msg[2])
@@ -1238,6 +1239,7 @@ local function tick()
     doors.flush()
     timed("stegar", ladders.tick, realTime())
     timed("uppdrag", quests.tick, realTime())
+    timed("moddar", mods.tick)
     timed("däck", refreshDeck)
     posReady = true
     -- Sent from the frame hook; here only when that has stopped running.
@@ -1281,6 +1283,7 @@ local function tick()
 end
 
 net.init(ioName)
+mods.init(net, log, props, ioName)
 log("laddad (%s), roll %s, sparplats %s, ansluter %s", ioName, tostring(cmdRole), tostring(slot), tostring(join))
 doors.init(net, log)
 ladders.init(net, log)
@@ -1293,6 +1296,7 @@ local function setRole(r)
     grafik.enter()
     bugreport.inWorld = true
     props.isHost = r == "host"
+    mods.setRole(r)
     power.init(net, log, localPC, realTime, props, console, r == "host", function() return puppet end)
     boat.init(net, log, localPC, realTime, r == "host")
     vehicles.init(net, log, localPC, realTime, boat)
@@ -1318,7 +1322,7 @@ grafik.init(log, cmdline)
 lobby.init(net, log, levelName, setRole, ioName)
 -- Back on the title screen after a session: the sync stops (a guest role left
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
-lobby.onLeave = function() role = nil grafik.leave() end
+lobby.onLeave = function() role = nil grafik.leave() mods.setRole(nil) end
 lobby.onSendWorld = function() props.peerJoined() power.reset() end
 friends.init(net, log, lobby, ioName)
 hostlost.init(log, localPC, lobby)
