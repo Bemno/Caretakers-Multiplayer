@@ -785,9 +785,8 @@ local lastJump = 0
 -- When that time leaps - a 360 ms frame, an offset reset - the put jumped 5 m in
 -- one frame and the player on deck saw the boat fly (reports 2026-12-08). Such a
 -- step is taken in pieces and the boat slides over; a real jump of the boat
--- (docking, a quest change) is more than FOLLOW_TELEPORT and is put at once.
-local FOLLOW_MAX_STEP, FOLLOW_MAX_TURN, FOLLOW_TELEPORT = 150, 12, 3000
-local lastCapAt = 0
+-- (docking, a quest change) is more than placedCount.teleport and is put at once.
+placedCount.maxStep, placedCount.maxTurn, placedCount.teleport, placedCount.capAt = 150, 12, 3000, 0
 
 local function samePose(q, p)
     return q and math.abs(q.x - p.x) < SKIP_MOVE and math.abs(q.y - p.y) < SKIP_MOVE and math.abs(q.z - p.z) < SKIP_MOVE
@@ -854,17 +853,17 @@ local function follow(key, actor, s)
         if was then
             local dx, dy, dz = p.x - was.x, p.y - was.y, p.z - was.z
             local d = math.sqrt(dx * dx + dy * dy + dz * dz)
-            if d > FOLLOW_MAX_STEP and d <= FOLLOW_TELEPORT then
-                local k = FOLLOW_MAX_STEP / d
+            if d > placedCount.maxStep and d <= placedCount.teleport then
+                local k = placedCount.maxStep / d
                 p.x, p.y, p.z = was.x + dx * k, was.y + dy * k, was.z + dz * k
-                if now() - lastCapAt > 1 then
-                    lastCapAt = now()
-                    log("båt %s: steg %.0f cm togs i %d cm, spelningen hackade", key, d, FOLLOW_MAX_STEP)
+                if now() - placedCount.capAt > 1 then
+                    placedCount.capAt = now()
+                    log("båt %s: steg %.0f cm togs i %d cm, spelningen hackade", key, d, placedCount.maxStep)
                 end
             end
             local dyaw = wrap(p.yaw - was.yaw)
-            if math.abs(dyaw) > FOLLOW_MAX_TURN and math.abs(dyaw) <= 120 then
-                p.yaw = was.yaw + (dyaw > 0 and FOLLOW_MAX_TURN or -FOLLOW_MAX_TURN)
+            if math.abs(dyaw) > placedCount.maxTurn and math.abs(dyaw) <= 120 then
+                p.yaw = was.yaw + (dyaw > 0 and placedCount.maxTurn or -placedCount.maxTurn)
             end
         end
         local hull = body(actor)

@@ -18,10 +18,4 @@ function M.of(o)
     return (ok and valid) and true or false
 end
 
--- A call that may fail on an object that still answers some of its methods:
--- the same plain pcall, so the failure is not a line in the report log.
-function M.try(f, ...)
-    return rawPcall(f, ...)
-end
-
 return M

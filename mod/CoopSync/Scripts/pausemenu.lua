@@ -331,10 +331,10 @@ end
 
 -- Backspace and P are bound to the pause menu (IA_Action_PauseMenu) and Backspace to
 -- IA_Menu_Back. When the report box did not hold the keyboard itself, Backspace and P closed
--- the menu mid-sentence (Zanek31 2026-12-07). They are ignored while the page is open;
--- Escape still closes it.
+-- the menu mid-sentence (Zanek31 2026-12-07). Enter pressed the focused Back button the same
+-- way (Zanek31 2026-12-08). They are ignored while the page is open; Escape still closes it.
 local BLOCK_CTX = { IMC_Character_Action_Keyboard = true, IMC_Menu_Keyboard = true }
-local BLOCK_KEYS = { BackSpace = true, P = true }
+local BLOCK_KEYS = { BackSpace = true, P = true, Enter = true }
 local function blockMenuKeys(on)
     local n = 0
     for _, ctx in ipairs(FindAllOf("InputMappingContext") or {}) do
@@ -347,7 +347,7 @@ local function blockMenuKeys(on)
     end
     FindFirstOf("EnhancedInputLocalPlayerSubsystem"):RequestRebuildControlMappings(
         { bIgnoreAllPressedKeysUntilRelease = false, bForceImmediately = true, bNotifyUserSettings = false }, 0)
-    log("pausmeny: Backspace och P %s (%d)", on and "stänger inte menyn" or "tillbaka", n)
+    log("pausmeny: Backspace, P och Enter %s (%d)", on and "stänger inte menyn" or "tillbaka", n)
 end
 
 local function setTyping(on)

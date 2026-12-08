@@ -1659,14 +1659,8 @@ local function handleCable(msg)
     for _, sk in ipairs({ sockA, sockB }) do
         if sk ~= "-" then
             local sock = findSocket(sk)
-            -- No socket here: the pcall used to run with sock nil and the index
-            -- error went into the log (2026-12-08).
-            if not sock then
-                ready = false
-            else
-                local okC, used = pcall(function() return sock:IsSocketConnected() end)
-                if not okC or used then ready = false end
-            end
+            local okC, used = pcall(function() return sock:IsSocketConnected() end)
+            if not sock or not okC or used then ready = false end
         end
     end
     if (not baselineAt or now() - baselineAt < LOAD_GRACE) and not ready then
