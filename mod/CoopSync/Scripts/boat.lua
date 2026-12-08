@@ -901,7 +901,13 @@ local function follow(key, actor, s)
             tostring(s.throttle), tostring(s.steer), placedCount.placed, placedCount.skipped, placedCount.dPos or 0, placedCount.dAng or 0)
         log("båt %s: samma tid %d, samma höjd %d (varav efter sista läget %d), längst före sista läget %.3f s", key,
             placedCount.sameT or 0, placedCount.flat or 0, placedCount.late or 0, placedCount.ahead or 0)
-        placedCount = { placed = 0, skipped = 0, prevRaw = placedCount.prevRaw }
+        -- maxStep, maxTurn, teleport and capAt are limits, not counters: the
+        -- literal drops any field it does not name, and the next comparison in
+        -- follow() fails with "attempt to compare nil with number" - caught as a
+        -- båt-följ-fel, which drops remote[key] and the boat stops following.
+        placedCount = { placed = 0, skipped = 0, prevRaw = placedCount.prevRaw,
+            maxStep = placedCount.maxStep, maxTurn = placedCount.maxTurn,
+            teleport = placedCount.teleport, capAt = placedCount.capAt }
     end
     -- Only a state the sender has kept for ANCHOR_STEADY: a flag flipping every
     -- second there sent these anchors up and down with it (player report 29/11).
