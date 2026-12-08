@@ -26,6 +26,7 @@ RegisterHook = function(name, fn, ...)
 end
 
 local UEHelpers = require("UEHelpers")
+local alive = require("alive")
 local net = require("net")
 local spy = require("spy")
 local doors = require("doors")
@@ -809,7 +810,10 @@ local function deckPosition(pawn)
     end
     -- pawn:GetMovementBase() is not callable here (UE4SS), so the base was
     -- never seen and the bounds below decided alone (2026-11-16).
-    local okB, base = pcall(function() return pawn.CharacterMovement:GetMovementBase() end)
+    -- On a harpoon or another seat the component arrives as a bare object and
+    -- the call threw into the log (2026-12-08); the base stays unknown then.
+    local move = pawn.CharacterMovement
+    local okB, base = pcall(function() return alive.of(move) and move:GetMovementBase() end)
     local owner = okB and base and base:IsValid() and base:GetOwner()
     local baseName = owner and owner:IsValid() and (owner:GetClass():GetFName():ToString() .. "/" .. base:GetFName():ToString()) or "-"
     -- The deck may be a module actor attached to the boat.

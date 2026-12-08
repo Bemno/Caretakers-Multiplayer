@@ -4,6 +4,8 @@
 -- puppet's head were removed (2026-11-24, not wanted).
 local M = {}
 local anim = require("anim")
+-- Dead objects answer false without a line in the report log (see alive.lua).
+local alive = require("alive")
 
 local STEP = 0.5
 local RESERVE = 0.05        -- the giver keeps 5 % of its battery
@@ -153,10 +155,16 @@ local function makeBody(puppet)
         pcall(function()
             local c = e
             pcall(function() c = e:get() end)
-            if c:GetOwner():GetAddress() == bat:GetAddress() then
+            -- Bare objects and components the body lost answer nothing: GetOwner
+            -- and GetFName threw here (0.2.44).
+            local owner = alive.of(c) and c:GetOwner()
+            if alive.of(owner) and owner:GetAddress() == bat:GetAddress() then
                 -- The socket's mesh (SM_Socket_Electrical_Output) sits in an
                 -- unnamed StaticMeshComponent, so the mesh name counts too.
-                local name = c:GetFName():ToString()
+                -- A component of a merged-away actor answered GetOwner but not
+                -- GetFName (2026-12-08); without a name it is not the socket.
+                local okN, name = alive.try(function() return c:GetFName():ToString() end)
+                if not (okN and name) then name = "" end
                 pcall(function() name = name .. " " .. c.StaticMesh:GetFName():ToString() end)
                 -- Only the socket keeps collision, as query only and ignoring
                 -- pawns: the player's plug trace has to reach it.
