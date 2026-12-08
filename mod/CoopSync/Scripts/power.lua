@@ -63,6 +63,12 @@ end
 local BODY_SOCKET = "ElectricSocket"
 local PUPPET_SOCKET = "VoyageModuleSocketView"
 local puppetSocketPath = function() return nil end
+-- While the pause menu is open the game hands out no save ids: the guest's copies got id 0,
+-- were not found at the next state and were made again every second, a fan of stiff
+-- cables from the socket (Zanek31 2026-12-07, 39 copies while the menu was open). Such a
+-- copy is found by its path instead: key -> path. A field: the main chunk is at Lua's
+-- limit of 200 locals.
+M.unsaved = {}
 
 local function resolve(key)
     if key == "@jag" then
@@ -82,6 +88,10 @@ local function resolve(key)
     local pc = props.findById(rest)
     local owner = pc and pc:GetOwner()
     if owner and owner:IsValid() then return owner end
+    local path = M.unsaved[key]
+    local a = path and StaticFindObject(path)
+    if a and a:IsValid() then return a end
+    M.unsaved[key] = nil
 end
 
 -- Switches ----------------------------------------------------------------
@@ -1691,6 +1701,8 @@ local function adoptPending()
             if id and id ~= 0 then
                 props.alias(p.key:sub(2), tostring(id), pc)
                 copies[tostring(id)] = true
+            else
+                M.unsaved[p.key] = pathOf(c)
             end
             log("kabel %s: skapad som %s (id %s)", p.key, pathOf(c), tostring(id))
             if goneEarly[p.key] and now() - goneEarly[p.key] < 30 then
@@ -1785,7 +1797,18 @@ function M.init(netModule, logFn, localPCFn, nowFn, propsModule, consoleFn, host
     -- The cable went before our copy of it existed (the guest unplugged its
     -- charging cable, the game reeled it in at once): the copy then hung at
     -- the puppet in the host's game (2026-11-16).
-    props.missingGoneHook = function(id) goneEarly["i" .. id] = now() end
+    props.missingGoneHook = function(id)
+        local path = M.unsaved["i" .. id]
+        local c = path and StaticFindObject(path)
+        M.unsaved["i" .. id] = nil
+        if c and c:IsValid() then
+            follow["i" .. id] = nil
+            pcall(function() c:K2_DestroyActor() end)
+            log("kabel i%s: borta hos den andra, kopian utan save-id borttagen", id)
+            return
+        end
+        goneEarly["i" .. id] = now()
+    end
     isHost = hostRole
     console = consoleFn
 end

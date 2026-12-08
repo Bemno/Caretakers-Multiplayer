@@ -324,6 +324,32 @@ end
 local SEAT_SLOT = "DefaultSlot"
 local seatedPlaying = false
 
+-- Draw and holster montages carry the player's own raise/lower sound and the notifies that
+-- move the tool to and from the hand. On the puppet the other player heard the sound as their
+-- own (Zanek31 2026-12-07). The sequence inside has no notifies, so the puppet plays that in
+-- the montage's slot instead. Path -> { seq, slot } or false.
+local quiet = {}
+local function quietPlay(m, path)
+    local q = quiet[path]
+    if q == nil then
+        q = false
+        pcall(function()
+            local hand = false
+            local arr = m.Notifies
+            for i = 1, #arr do
+                local o = arr[i].Notify
+                local cls = o and o:IsValid() and o:GetClass():GetFName():ToString() or ""
+                if cls:find("ToHand", 1, true) or cls:find("FromHand", 1, true) then hand = true end
+            end
+            local tr = hand and m.SlotAnimTracks[1]
+            local seq = tr and tr.AnimTrack.AnimSegments[1].AnimReference
+            if seq and seq:IsValid() then q = { seq = seq, slot = FName(tr.SlotName:ToString()) } end
+        end)
+        quiet[path] = q
+    end
+    return q
+end
+
 -- Every frame with the puppet character. vel is its shown movement in its own
 -- frame (cm/s), delay how far behind the other player it is shown.
 function M.applyPawn(puppet, vel, delay)
@@ -334,8 +360,13 @@ function M.applyPawn(puppet, vel, delay)
     if action and os.clock() - actionAt >= (delay or 0) then
         local m = montage(action)
         if m then
-            ai:Montage_Play(m, 1.0, 0, 0.0, true)
-            log("docka: %s", action:match("([^/.]+)$"))
+            local q = quietPlay(m, action)
+            if q and q.seq:IsValid() then
+                ai:PlaySlotAnimationAsDynamicMontage(q.seq, q.slot, 0.2, 0.2, 1.0, 1, -1.0, 0.0)
+            else
+                ai:Montage_Play(m, 1.0, 0, 0.0, true)
+            end
+            log("docka: %s%s", action:match("([^/.]+)$"), q and " (utan notiser)" or "")
         end
         action = nil
     end

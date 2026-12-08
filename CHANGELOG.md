@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.47 — 2026-12-08
+
+Fixes from last night's bug reports. Still a beta for 2 players; feedback is very welcome.
+
+- Junk taken apart with the dismantle tool is gone for the other player too, and cannot be taken apart twice for the same materials
+- No more fan of stiff cables from a socket when a cable is laid while the other player has the Esc menu or bug report open
+- The other player's draw and holster sounds no longer play as your own
+- In the bug report box, Backspace and P no longer close the Esc menu; Escape still does
+
 ## 0.2.46 — 2026-12-07
 
 Fabricator materials no longer vanish on the mirror side, and a set of silent errors is gone from the log, all contributed by Vxlancity (PR #9, #10). Still a beta for 2 players; feedback is very welcome.

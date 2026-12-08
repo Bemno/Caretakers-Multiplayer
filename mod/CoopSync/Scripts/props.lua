@@ -196,6 +196,15 @@ function M.suppressGone(localId) removedByPeer[localId] = true end
 -- not removals the peer should mirror.
 local muteUntil = 0
 local goneQueue = {}
+-- Junk taken apart with the dismantle tool spawns in each game with its own save id:
+-- the gone message found nothing and the other player could take it apart again for
+-- the same materials (Zanek31 2026-12-07, 136 and 274 misses in one evening). Its
+-- class and place go along, and the nearest one of that class within PLACE_RADIUS goes.
+-- Untested whether both games place it at the same spot: a miss logs the nearest distance.
+local BY_PLACE = { BP_Actor_Recycler_C = true }
+M.BY_PLACE = BY_PLACE
+-- Tight: a wider radius took a neighbouring piece of the same class on the bench.
+local PLACE_RADIUS = 50
 function M.muteGone(seconds) muteUntil = os.time() + seconds end
 M.findById = function(id) return findById(id) end
 
@@ -265,7 +274,13 @@ local function onEndPlay(ctx, reason)
         log("borta långt bort, räknas som urladdning: %s (id %s)", actor:GetFullName(), id)
         return
     end
-    goneQueue[#goneQueue + 1] = { id = id, wireId = wireId, name = actor:GetFullName() }
+    local g = { id = id, wireId = wireId, name = actor:GetFullName() }
+    local cls = actor:GetClass():GetFName():ToString()
+    if BY_PLACE[cls] then
+        local l = actor:K2_GetActorLocation()
+        g.place = string.format("%s|%.0f|%.0f|%.0f", cls, l.X, l.Y, l.Z)
+    end
+    goneQueue[#goneQueue + 1] = g
 end
 
 local function flushGone()
@@ -277,7 +292,11 @@ local function flushGone()
         return
     end
     for _, g in ipairs(q) do
-        net.send("gone", g.wireId or wire(g.id))
+        if g.place then
+            net.send("gone", g.wireId or wire(g.id), g.place)
+        else
+            net.send("gone", g.wireId or wire(g.id))
+        end
         log("borta: %s (id %s)", g.name, g.id)
     end
 end
@@ -1334,10 +1353,36 @@ end
 -- moved that (2026-11-16).
 local goneAt = {}
 
-local function handleGone(id)
+local function nearestByPlace(cls, x, y, z)
+    local best, bestD = nil, math.huge
+    for _, a in ipairs(FindAllOf(cls) or {}) do
+        if a:IsValid() then
+            local l = a:K2_GetActorLocation()
+            local d = (l.X - x) ^ 2 + (l.Y - y) ^ 2 + (l.Z - z) ^ 2
+            if d < bestD then best, bestD = a, d end
+        end
+    end
+    return best, math.sqrt(bestD)
+end
+
+local function handleGone(id, msg)
     goneAt[id] = now()
     local pc = findById(id)
     local owner = pc and pc:GetOwner()
+    local cls = msg and msg[4]
+    if not (owner and owner:IsValid()) and cls and BY_PLACE[cls] and tonumber(msg[7]) then
+        local a, d = nearestByPlace(cls, tonumber(msg[5]), tonumber(msg[6]), tonumber(msg[7]))
+        if a and d > PLACE_RADIUS then
+            log("borta %s: ingen %s på platsen, närmaste %.0f cm bort", id, cls, d)
+        elseif a then
+            local apc = a:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+            local aid = apc and apc:IsValid() and idOf(apc)
+            if aid then removedByPeer[aid] = true end
+            log("tar bort %s på platsen (%.0f cm, id %s här, %s där)", a:GetFullName(), d, tostring(aid), id)
+            a:K2_DestroyActor()
+            return
+        end
+    end
     if not (owner and owner:IsValid()) then
         if M.missingGoneHook then pcall(M.missingGoneHook, id) end
         log("borta-meddelande för %s, finns inte här", id)
@@ -1519,7 +1564,7 @@ function M.claimed(id)
 end
 
 function M.handle(msg)
-    if msg[1] == "gone" then handleGone(msg[3]) return true end
+    if msg[1] == "gone" then handleGone(msg[3], msg) return true end
     if msg[1] == "weld" then handleWeld(msg) return true end
     if msg[1] == "rest" then
         if not remote[msg[3]] and not findById(msg[3]) then noteEarly(msg[3], "rest", true) end
