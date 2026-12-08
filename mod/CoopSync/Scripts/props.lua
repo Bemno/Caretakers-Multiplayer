@@ -654,7 +654,9 @@ local fastenWithoutWeld
 -- 2026-12-02), like machine output at the outlet before (2026-11-27).
 M.underwaySpeed = 50
 local function underway(parent)
-    local v = parent:GetOwner():GetVelocity()
+    local owner = alive.of(parent) and parent:GetOwner()
+    if not alive.of(owner) then return false end
+    local v = owner:GetVelocity()
     return math.sqrt(v.X * v.X + v.Y * v.Y) > M.underwaySpeed
 end
 
@@ -669,12 +671,12 @@ local function weldInto(comp, parent)
         fastenWithoutWeld(comp, parent)
         log("båten är under gång: fäst utan svetsning")
         local pa = comp:GetAttachParent()
-        return pa ~= nil and pa:IsValid() and pa:GetAddress() == parent:GetAddress(), false
+        return alive.of(pa) and pa:GetAddress() == parent:GetAddress(), false
     end
     if okO and foreign then
         fastenWithoutWeld(comp, parent)
         local pa = comp:GetAttachParent()
-        return pa ~= nil and pa:IsValid() and pa:GetAddress() == parent:GetAddress(), false
+        return alive.of(pa) and pa:GetAddress() == parent:GetAddress(), false
     end
     pcall(function() comp:SetCollisionEnabled(3) end)
     pcall(function() comp:SetSimulatePhysics(true) end)
@@ -706,7 +708,7 @@ local function weldInto(comp, parent)
     local hp = parent:GetAttachParent()
     log("svetsning: lådans förälder %s, skrovets förälder %s", pa and pa:IsValid() and pa:GetFName():ToString() or "-",
         hp and hp:IsValid() and hp:GetFName():ToString() or "-")
-    return pa ~= nil and pa:IsValid() and pa:GetAddress() == parent:GetAddress(), welded
+    return alive.of(pa) and pa:GetAddress() == parent:GetAddress(), welded
 end
 
 -- b: the boat when the caller knows it (a built module hangs on it, at the bow
@@ -983,19 +985,20 @@ local REWELD_GAP = 5
 local PICKUP_GRACE_MS = 4000
 local function reweld(d, grabbedNow)
     local actor, parent = StaticFindObject(d.child), StaticFindObject(d.parent)
-    if not (actor and actor:IsValid() and parent and parent:IsValid()) then return end
+    if not (alive.of(actor) and alive.of(parent)) then return end
     -- A module the game detaches is being dismantled or moved; welded back,
     -- the recycler being dismantled shook the guest's boat (2026-11-16).
     local mod = actor:GetComponentByClass(StaticFindObject("/Script/Voyage.VoyageModuleComponent"))
-    if mod and mod:IsValid() then return end
+    if alive.of(mod) then return end
     local root = actor.RootComponent
-    if not (root and root:IsValid()) then return end
-    if grabbedNow and grabbedNow:GetOwner():GetAddress() == actor:GetAddress() then return end
+    if not alive.of(root) then return end
+    local grabbedOwner = alive.of(grabbedNow) and grabbedNow:GetOwner()
+    if alive.of(grabbedOwner) and grabbedOwner:GetAddress() == actor:GetAddress() then return end
     local pc = actor:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
-    local id = pc and pc:IsValid() and idOf(pc)
+    local id = alive.of(pc) and idOf(pc)
     if not id or remote[wire(id)] then return end
     local pa = root:GetAttachParent()
-    if pa and pa:IsValid() then return end
+    if alive.of(pa) then return end
     -- Welded into the hull right where the guest stood picking it up, a
     -- material threw the guest hundreds of metres (2026-11-15). Things next
     -- to the own player are left loose.
@@ -1057,9 +1060,9 @@ end
 local function checkBack()
     for w, localId in pairs(onBack) do
         local pc = findById(w)
-        local owner = pc and pc:GetOwner()
-        local root = owner and owner:IsValid() and owner.RootComponent
-        if not (root and root:IsValid()) then
+        local owner = alive.of(pc) and pc:GetOwner()
+        local root = alive.of(owner) and owner.RootComponent
+        if not alive.of(root) then
             onBack[w] = nil
         elseif not onMyBody(root) then
             onBack[w] = nil
@@ -1112,12 +1115,12 @@ end
 
 local function boxBusy(root)
     local addr = root:GetAddress()
-    if held and held:IsValid() and held:GetAddress() == addr then return true end
+    if alive.of(held) and held:GetAddress() == addr then return true end
     for _, r in pairs(remote) do
-        if r.comp and r.comp:IsValid() and r.comp:GetAddress() == addr then return true end
+        if alive.of(r.comp) and r.comp:GetAddress() == addr then return true end
     end
     for _, w in pairs(watching) do
-        if w.comp and w.comp:IsValid() and w.comp:GetAddress() == addr then return true end
+        if alive.of(w.comp) and w.comp:GetAddress() == addr then return true end
     end
     return false
 end
@@ -1158,7 +1161,7 @@ local function catchFallingBoxes()
     for _, e in ipairs(boxes) do
         pcall(function()
             local root = e.root
-            if not root:IsValid() or root:GetCollisionEnabled() ~= 1 or not root:IsSimulatingPhysics(FName("None")) then return end
+            if not alive.of(root) or root:GetCollisionEnabled() ~= 1 or not root:IsSimulatingPhysics(FName("None")) then return end
             local b = boatAt(root:K2_GetComponentLocation())
             local hull = b and hullOf(b)
             if hull then fastenWithoutWeld(root, hull) else root:SetCollisionEnabled(3) end
@@ -1185,9 +1188,9 @@ local function stuckCheck(a, pass)
     end
     if not near then return end
     local root = a.RootComponent
-    if not root:IsValid() or pass.busy[root:GetAddress()] or root:IsSimulatingPhysics(FName("None")) then return end
+    if not alive.of(root) or pass.busy[root:GetAddress()] or root:IsSimulatingPhysics(FName("None")) then return end
     local pa = root:GetAttachParent()
-    if (pa and pa:IsValid()) or not a:GetActorEnableCollision() then return end
+    if alive.of(pa) or not a:GetActorEnableCollision() then return end
     local b = boatAt(l)
     if not b then return end
     local key = a:GetAddress()
@@ -1466,9 +1469,9 @@ local function handleWeld(msg)
     end
     if onPlayerBody(powner) then log("svetsning %s på en spelare, ignoreras", id) return end
     local parent = powner and powner:IsValid() and componentNamed(powner, compName)
-    if not (root and root:IsValid() and parent) then
-        if not root then noteEarly(id, "weld", msg) end
-        log("svetsning %s på %s/%s: hittar inte %s", id, pid, compName, root and "föräldern" or "föremålet")
+    if not (alive.of(root) and alive.of(parent)) then
+        if not alive.of(root) then noteEarly(id, "weld", msg) end
+        log("svetsning %s på %s/%s: hittar inte %s", id, pid, compName, alive.of(root) and "föräldern" or "föremålet")
         return
     end
     remote[id] = nil
@@ -1563,7 +1566,7 @@ function M.frame()
     for id, rem in pairs(remote) do
         if rem.to and t >= (rem.lastUpdate or 0) then
             local ok = pcall(function()
-                if rem.comp:IsValid() then place(rem, t) else remote[id] = nil end
+                if alive.of(rem.comp) then place(rem, t) else remote[id] = nil end
             end)
             if not ok then remote[id] = nil end
         end
@@ -1651,9 +1654,9 @@ function M.handle(msg)
     if not rem and goneAt[id] and now() - goneAt[id] < 10 then return true end
     if not rem then
         local pc = findById(id)
-        local owner = pc and pc:GetOwner()
-        local root = owner and owner:IsValid() and owner.RootComponent
-        if not (root and root:IsValid()) then
+        local owner = alive.of(pc) and pc:GetOwner()
+        local root = alive.of(owner) and owner.RootComponent
+        if not alive.of(root) then
             noteEarly(id, "pose", msg)
             if not missing[id] then missing[id] = true log("föremål %s saknas här", id) end
             return true
