@@ -5,6 +5,8 @@
 -- driven by the puppet's own skeleton.
 local M = {}
 local anim = require("anim")
+-- Dead objects answer false without a line in the report log (see alive.lua).
+local alive = require("alive")
 local net, log, localPC, now, puppetFn
 
 local POLL_SECONDS, KEEPALIVE = 1, 10
@@ -66,10 +68,15 @@ end
 local EQUIP_CLASS = "/Script/Voyage.VoyageEquipmentActor"
 
 local function anchorSocket(a, body)
+    -- The attached actor itself can be gone by now: every call on it threw.
+    if not alive.of(a) then return nil end
     local c = a.RootComponent
     for _ = 1, 12 do
+        -- A piece whose actor is gone keeps a null root, on which the call below
+        -- threw into the log (0.2.44); it hangs on nothing.
+        if not alive.of(c) then return nil end
         local parent = c:GetAttachParent()
-        if not (parent and parent:IsValid()) then return nil end
+        if not alive.of(parent) then return nil end
         if parent:GetAddress() == body:GetAddress() then return c:GetAttachSocketName():ToString() end
         c = parent
     end

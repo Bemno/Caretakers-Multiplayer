@@ -6,6 +6,9 @@
 -- with physics off, eased between updates and relative to the boat it is on.
 local M = {}
 
+-- Dead objects answer false without a line in the report log (see alive.lua).
+local alive = require("alive")
+
 local GRAB_CLASS = "/Script/Voyage.PhysicsGrabComponent"
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
 local MISC = "/Script/Voyage.Default__VoyageMiscBlueprintFunctionLibrary"
@@ -83,9 +86,16 @@ end
 -- in both games: three quay solar panels shared one save id (2026-11-16), and
 -- cables and repairs went to the wrong one.
 local function idOf(pc)
+    if not pc then return nil end
     local id = pc.PersistentUniqueId
     if not id or id == 0 then return nil end
-    local okP, path = pcall(function() return pc:GetOwner():GetFullName():match("%S+%s+(%S+)") end)
+    -- A merged-away actor keeps no owner: GetOwner() came back empty and the match
+    -- threw into the log (0.2.44). The save id is still the answer.
+    local okP, path = pcall(function()
+        local owner = pc:GetOwner()
+        if not alive.of(owner) then return nil end
+        return owner:GetFullName():match("%S+%s+(%S+)")
+    end)
     if okP and path and path:find("_UAID_", 1, true) then return path end
     return tostring(id)
 end
@@ -132,8 +142,11 @@ end
 -- other sets its copy exactly. Resource types 0..31 with a capacity.
 local MODULE_CLASS = "/Script/Voyage.VoyageModuleComponent"
 local function levelsOf(actor)
+    -- The game hands back null components too (a merged-away actor keeps one), and
+    -- IsValid itself threw into the log on those (0.2.44).
+    if not alive.of(actor) then return nil end
     local m = actor:GetComponentByClass(StaticFindObject(MODULE_CLASS))
-    if not (m and m:IsValid()) then return nil end
+    if not alive.of(m) then return nil end
     local out = {}
     for t = 0, 31 do
         local okM, max = pcall(function() return m:GetMaxResourceAmount(t) end)
@@ -256,8 +269,7 @@ local function onEndPlay(ctx, reason)
     -- the same id went, and a throw of it did nothing, 2026-12-07).
     if ownNew[id] then ownNew[id] = nil end
     if byId[id] then
-        local okV, alive = pcall(function() return byId[id]:IsValid() end)
-        if not (okV and alive) then byId[id] = nil end
+        if not alive.of(byId[id]) then byId[id] = nil end
     end
     if removedByPeer[id] then removedByPeer[id] = nil return end
     -- Two safety nets from Not The Last Caretaker: an actor destroyed more than
@@ -527,7 +539,7 @@ end
 
 -- Where a crate is, for the log: in the boat's frame when it is on one.
 local function where(comp)
-    if not (comp and comp:IsValid()) then return "borta" end
+    if not alive.of(comp) then return "borta" end
     local l = comp:K2_GetComponentLocation()
     local b = boatAt(l)
     if not b then return string.format("världen %.0f %.0f %.0f, ingen båt", l.X, l.Y, l.Z) end
@@ -728,8 +740,9 @@ function M.hideOutput(actor)
 end
 
 local function revealOutput(actor, why)
-    local ok, addr = pcall(function() return actor:GetAddress() end)
-    if not (ok and hiddenOutput[addr]) then return end
+    if not alive.of(actor) then return end
+    local addr = actor:GetAddress()
+    if not hiddenOutput[addr] then return end
     hiddenOutput[addr] = nil
     pcall(function() actor:SetActorHiddenInGame(false) end)
     log("maskinutmatning visas (%s): %s", why, actor:GetFName():ToString())
@@ -873,13 +886,15 @@ function M.takeOver(id)
     local rem = remote[id]
     if not rem then return end
     remote[id] = nil
-    -- The game merges piles of the same material; the merged-away one stays
-    -- valid without an owner at the origin and was welded into the hull.
-    local okR, alive = pcall(function()
-        local o = rem.comp:GetOwner()
-        return rem.comp:IsValid() and o ~= nil and o:IsValid() and not rem.comp:IsBeingDestroyed()
-    end)
-    if not (okR and alive) then log("låda %s finns inte längre här, tas inte över", id) return end
+    -- The game merges piles of the same material; the merged-away one stays valid
+    -- without an owner at the origin and was welded into the hull. It also keeps a
+    -- null component, on which IsValid itself threw into the log (0.2.44).
+    local comp = rem.comp
+    local owner = alive.of(comp) and comp:GetOwner()
+    if not (alive.of(owner) and not comp:IsBeingDestroyed()) then
+        log("låda %s finns inte längre här, tas inte över", id)
+        return
+    end
     -- Shown RENDER_DELAY late; physics takes over from the newest pose.
     if rem.to then pcall(function() rem.buf, rem.from = nil, nil place(rem, now()) end) end
     if ownsPhysicsForKey(rem.boatKey) then
@@ -920,12 +935,19 @@ function M.settle(id)
     local rem = remote[id]
     if not rem then return end
     remote[id] = nil
-    pcall(function() boxQuiet[rem.comp:GetAddress()] = now() + 2 end)
+    -- Our copy is often gone by the time the owner's rest message arrives (the
+    -- crate was merged away or taken here); calls on the null component threw
+    -- (0.2.44).
+    local comp = rem.comp
+    if not alive.of(comp) then return end
+    local owner = comp:GetOwner()
+    pcall(function() boxQuiet[comp:GetAddress()] = now() + 2 end)
     pcall(function() rem.buf, rem.from = nil, nil place(rem, now()) end)
-    pcall(function() rem.comp:GetOwner():SetActorEnableCollision(true) end)
+    if alive.of(owner) then pcall(function() owner:SetActorEnableCollision(true) end) end
     local b = rem.boatKey and require("boat").find(rem.boatKey)
     if b then
-        local okD, d = pcall(deckBoat, rem.comp:K2_GetComponentLocation(), rem.comp:GetOwner())
+        -- The arguments are read before pcall runs the function, so they belong inside.
+        local okD, d = pcall(function() return deckBoat(comp:K2_GetComponentLocation(), owner) end)
         if okD and not d then b = nil end
     end
     local hull = b and hullOf(b)
@@ -938,13 +960,13 @@ function M.settle(id)
     if hull and atMachine then
         fastenWithoutWeld(rem.comp, hull)
         log("föremål %s vilar hos ägaren vid en maskin, fäst utan svetsning: %s", id, physState(rem.comp))
-        revealOutput(rem.comp:GetOwner(), "vilar hos den andra")
+        revealOutput(owner, "vilar hos den andra")
         return
     end
     if hull then
         local attached, welded = weldInto(rem.comp, hull)
         log("föremål %s vilar hos ägaren, svetsat här (fäst %s, svetsad %s)", id, tostring(attached), tostring(welded))
-        revealOutput(rem.comp:GetOwner(), "vilar hos den andra")
+        revealOutput(owner, "vilar hos den andra")
         return
     end
     -- On land the copy keeps physics: frozen, the game's grab could not lift it
@@ -952,7 +974,7 @@ function M.settle(id)
     pcall(function() rem.comp:SetCollisionEnabled(3) end)
     pcall(function() rem.comp:SetSimulatePhysics(true) end)
     log("föremål %s vilar hos ägaren, ligger här med fysik: %s", id, where(rem.comp))
-    revealOutput(rem.comp:GetOwner(), "vilar hos den andra")
+    revealOutput(owner, "vilar hos den andra")
 end
 
 local lastReweld = {}   -- id -> time
@@ -1079,11 +1101,13 @@ local function refreshBoxes()
 end
 
 local function boxPlace(root)
+    -- A crate root that went null: say so with nil instead of throwing (0.2.44).
+    if not alive.of(root) then return nil end
     local pa = root:GetAttachParent()
     local l = root:K2_GetComponentLocation()
     local b = boatAt(l)
     local p = b and StaticFindObject(KML):InverseTransformLocation(b:GetTransform(), l) or l
-    return (pa and pa:IsValid()) and pa:GetAddress() or 0, p
+    return alive.of(pa) and pa:GetAddress() or 0, p
 end
 
 local function boxBusy(root)
@@ -1105,9 +1129,9 @@ local function pollBoxes()
     for _, e in ipairs(boxes) do
         pcall(function()
             local root = e.root
-            if not root:IsValid() then return end
-            local addr = root:GetAddress()
             local key, p = boxPlace(root)
+            if key == nil then return end
+            local addr = root:GetAddress()
             local o = boxSeen[addr]
             boxSeen[addr] = { key = key, p = p }
             if not o or boxBusy(root) or (boxQuiet[addr] or 0) > now() then return end
@@ -1267,7 +1291,8 @@ function M.tick()
             if okT and t == WELDED_TYPE then setWelded(comp, false) end
             -- A piece fastened query-only (fastenWithoutWeld) gets full collision in the hand.
             pcall(function() comp:SetCollisionEnabled(3) end)
-            log("håller %s (id %s), %s", comp:GetOwner():GetFullName(), tostring(id), physState(comp))
+            local holder = alive.of(comp) and comp:GetOwner()
+            log("håller %s (id %s), %s", alive.of(holder) and holder:GetFullName() or "utan ägare", tostring(id), physState(comp))
         end
     elseif held and not (function()
         local ok, mine = pcall(function() return M.ownsPhysicsAt(held:K2_GetComponentLocation()) end)
@@ -1289,14 +1314,20 @@ function M.tick()
             local okS, errS = pcall(sendWeld, held, heldId)
             if not okS then log("svets-fel: %s", tostring(errS)) end
             log("släppt id %s, fast hos mig (%s), svetsen skickas", tostring(heldId), where(held))
-        elseif heldId and held:IsValid() then
-            local root = held:GetOwner().RootComponent
+        elseif heldId and alive.of(held) then
+            -- Owner or root can be gone right here (a crate merged away this
+            -- instant); the null root used to go into remote and every later call
+            -- on it threw (0.2.44). The peer is told either way, with a zero throw.
+            local owner = held:GetOwner()
+            local root = alive.of(owner) and owner.RootComponent
             -- A throw: the speed goes along so the host's copy flies the same.
             local okV, v = pcall(function() return held:GetPhysicsLinearVelocity(FName("None")) end)
             v = okV and v or { X = 0, Y = 0, Z = 0 }
-            pcall(function() root:SetSimulatePhysics(false) end)
-            pcall(function() held:GetOwner():SetActorEnableCollision(false) end)
-            remote[wire(heldId)] = { comp = root, lastUpdate = now() + FREEZE_GRACE }
+            if alive.of(root) then
+                pcall(function() root:SetSimulatePhysics(false) end)
+                pcall(function() owner:SetActorEnableCollision(false) end)
+                remote[wire(heldId)] = { comp = root, lastUpdate = now() + FREEZE_GRACE }
+            end
             net.send("letgo", wire(heldId), f1(v.X), f1(v.Y), f1(v.Z))
             sendLevels(held, wire(heldId))
             log("släpper id %s: %s", tostring(heldId), where(root))
