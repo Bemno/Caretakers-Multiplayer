@@ -1425,7 +1425,10 @@ local function handleGone(id, msg)
     local okH, heldNow = pcall(function()
         local grab = localPC().Pawn:GetComponentByClass(StaticFindObject(GRAB_CLASS))
         local comp = grab.GrabbedComponent:Get()
-        return comp and comp:IsValid() and comp:GetOwner():GetAddress() == owner:GetAddress()
+        -- The grabbed component keeps a null wrapper, on which IsValid() itself
+        -- threw (2026-12-08).
+        local heldComp = alive.of(comp) and comp:GetOwner()
+        return alive.of(heldComp) and heldComp:GetAddress() == owner:GetAddress()
     end)
     if okH and heldNow then
         log("borta-meddelande för %s ignoreras, jag håller den", id)

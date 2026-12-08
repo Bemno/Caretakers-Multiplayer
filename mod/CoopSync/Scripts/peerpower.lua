@@ -161,7 +161,10 @@ local function makeBody(puppet)
             if alive.of(owner) and owner:GetAddress() == bat:GetAddress() then
                 -- The socket's mesh (SM_Socket_Electrical_Output) sits in an
                 -- unnamed StaticMeshComponent, so the mesh name counts too.
-                local name = c:GetFName():ToString()
+                -- A component of a merged-away actor answered GetOwner but not
+                -- GetFName (2026-12-08); without a name it is not the socket.
+                local okN, name = alive.try(function() return c:GetFName():ToString() end)
+                if not (okN and name) then name = "" end
                 pcall(function() name = name .. " " .. c.StaticMesh:GetFName():ToString() end)
                 -- Only the socket keeps collision, as query only and ignoring
                 -- pawns: the player's plug trace has to reach it.
