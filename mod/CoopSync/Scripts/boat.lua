@@ -776,7 +776,7 @@ M.measure = false
 -- standing on it, saw the whole world jump (2026-11-15).
 local SKIP_MOVE, SKIP_ANGLE = 0.02, 0.002
 local lastPlaced = {}
-local placedCount = { placed = 0, skipped = 0 }
+local placedCount = { placed = 0, skipped = 0, stepMax = 150, turnMax = 12, teleport = 3000, capAt = 0 }
 -- A step this big in one frame is a teleport, not driving: docking, a quest
 -- change. Normal sailing is under 10 cm a frame in the reports.
 local BOAT_JUMP_CM = 150
@@ -786,7 +786,6 @@ local lastJump = 0
 -- one frame and the player on deck saw the boat fly (reports 2026-12-08). Such a
 -- step is taken in pieces and the boat slides over; a real jump of the boat
 -- (docking, a quest change) is more than placedCount.teleport and is put at once.
-placedCount.maxStep, placedCount.maxTurn, placedCount.teleport, placedCount.capAt = 150, 12, 3000, 0
 
 local function samePose(q, p)
     return q and math.abs(q.x - p.x) < SKIP_MOVE and math.abs(q.y - p.y) < SKIP_MOVE and math.abs(q.z - p.z) < SKIP_MOVE
@@ -853,17 +852,17 @@ local function follow(key, actor, s)
         if was then
             local dx, dy, dz = p.x - was.x, p.y - was.y, p.z - was.z
             local d = math.sqrt(dx * dx + dy * dy + dz * dz)
-            if d > placedCount.maxStep and d <= placedCount.teleport then
-                local k = placedCount.maxStep / d
+            if d > placedCount.stepMax and d <= placedCount.teleport then
+                local k = placedCount.stepMax / d
                 p.x, p.y, p.z = was.x + dx * k, was.y + dy * k, was.z + dz * k
                 if now() - placedCount.capAt > 1 then
                     placedCount.capAt = now()
-                    log("båt %s: steg %.0f cm togs i %d cm, spelningen hackade", key, d, placedCount.maxStep)
+                    log("båt %s: steg %.0f cm togs i %d cm, spelningen hackade", key, d, placedCount.stepMax)
                 end
             end
             local dyaw = wrap(p.yaw - was.yaw)
-            if math.abs(dyaw) > placedCount.maxTurn and math.abs(dyaw) <= 120 then
-                p.yaw = was.yaw + (dyaw > 0 and placedCount.maxTurn or -placedCount.maxTurn)
+            if math.abs(dyaw) > placedCount.turnMax and math.abs(dyaw) <= 120 then
+                p.yaw = was.yaw + (dyaw > 0 and placedCount.turnMax or -placedCount.turnMax)
             end
         end
         local hull = body(actor)
@@ -901,7 +900,8 @@ local function follow(key, actor, s)
             tostring(s.throttle), tostring(s.steer), placedCount.placed, placedCount.skipped, placedCount.dPos or 0, placedCount.dAng or 0)
         log("båt %s: samma tid %d, samma höjd %d (varav efter sista läget %d), längst före sista läget %.3f s", key,
             placedCount.sameT or 0, placedCount.flat or 0, placedCount.late or 0, placedCount.ahead or 0)
-        placedCount = { placed = 0, skipped = 0, prevRaw = placedCount.prevRaw }
+        placedCount = { placed = 0, skipped = 0, prevRaw = placedCount.prevRaw,
+            stepMax = placedCount.stepMax, turnMax = placedCount.turnMax, teleport = placedCount.teleport, capAt = placedCount.capAt }
     end
     -- Only a state the sender has kept for ANCHOR_STEADY: a flag flipping every
     -- second there sent these anchors up and down with it (player report 29/11).

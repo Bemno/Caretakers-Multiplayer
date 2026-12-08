@@ -1,12 +1,13 @@
 # Changelog
 
-## 0.2.48 — 2026-12-08
+## 0.2.49 — 2026-12-08
 
 Fixes from Vxlancity and one from last night's bug reports. Still a beta for 2 players; feedback is very welcome.
 
 - The followed boat no longer jumps several metres in one frame: a big step is taken in pieces of 150 cm, a big turn is capped, a real teleport (docking, quest change) is unchanged (Vxlancity, PR #12)
 - Dead objects answer "not alive" instead of throwing into the bug report log; boxes, gear and peer power read their mesh only when it is alive (Vxlancity, PR #11)
 - Esc menu: Enter no longer presses the focused Back button while the bug report box is open
+- The step limits of the followed boat now survive the counter reset every ten seconds (Vxlancity)
 
 ## 0.2.47 — 2026-12-08
 
