@@ -781,6 +781,13 @@ local placedCount = { placed = 0, skipped = 0 }
 -- change. Normal sailing is under 10 cm a frame in the reports.
 local BOAT_JUMP_CM = 150
 local lastJump = 0
+-- The follower is put at the pose its playback time has reached, once per frame.
+-- When that time leaps - a 360 ms frame, an offset reset - the put jumped 5 m in
+-- one frame and the player on deck saw the boat fly (reports 2026-12-08). Such a
+-- step is taken in pieces and the boat slides over; a real jump of the boat
+-- (docking, a quest change) is more than FOLLOW_TELEPORT and is put at once.
+local FOLLOW_MAX_STEP, FOLLOW_MAX_TURN, FOLLOW_TELEPORT = 150, 12, 3000
+local lastCapAt = 0
 
 local function samePose(q, p)
     return q and math.abs(q.x - p.x) < SKIP_MOVE and math.abs(q.y - p.y) < SKIP_MOVE and math.abs(q.z - p.z) < SKIP_MOVE
@@ -842,6 +849,22 @@ local function follow(key, actor, s)
                 lastJump = now()
                 log("båt %s: hopp %.0f cm, kablarna hålls stilla", key, step)
                 if M.onJump then pcall(M.onJump) end
+            end
+        end
+        if was then
+            local dx, dy, dz = p.x - was.x, p.y - was.y, p.z - was.z
+            local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if d > FOLLOW_MAX_STEP and d <= FOLLOW_TELEPORT then
+                local k = FOLLOW_MAX_STEP / d
+                p.x, p.y, p.z = was.x + dx * k, was.y + dy * k, was.z + dz * k
+                if now() - lastCapAt > 1 then
+                    lastCapAt = now()
+                    log("båt %s: steg %.0f cm togs i %d cm, spelningen hackade", key, d, FOLLOW_MAX_STEP)
+                end
+            end
+            local dyaw = wrap(p.yaw - was.yaw)
+            if math.abs(dyaw) > FOLLOW_MAX_TURN and math.abs(dyaw) <= 120 then
+                p.yaw = was.yaw + (dyaw > 0 and FOLLOW_MAX_TURN or -FOLLOW_MAX_TURN)
             end
         end
         local hull = body(actor)
