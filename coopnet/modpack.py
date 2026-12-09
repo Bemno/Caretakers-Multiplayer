@@ -6,6 +6,7 @@ and the bridge only takes mod chunks once the guest sent modpack|want: an
 unsolicited pack from the peer is acknowledged and dropped, not written.
 """
 import hashlib
+import re
 import os
 import shutil
 import time
@@ -13,6 +14,8 @@ import zipfile
 
 SKIP = {"CoopSync", "shared"}      # ours, and UE4SS's own library
 MARKER = "enabled.txt"             # UE4SS loads a mod folder that has one
+MARKER_OFF = MARKER + ".av"        # the way mods are switched off here (and by hand)
+HIDDEN = {"Keybinds"}              # UE4SS built-in the hotkeys need: not for the menu
 MANAGER = "mods.txt"               # older UE4SS: "Name : 1" turns a mod on
 MAX_PACKED = 64 << 20              # a pack over this is refused, before sending
 MAX_UNPACKED = 256 << 20           # and after unpacking
@@ -95,6 +98,10 @@ def fingerprint(mods_dir, name):
         for fn in sorted(files):
             full = os.path.join(root, fn)
             rel = os.path.relpath(full, base).replace("\\", "/")
+            # Switching a mod on adds this file on the guest; a host that lists the mod in
+            # mods.txt has none, and the check after installing called every such mod different.
+            if rel == MARKER:
+                continue
             h.update(rel.encode("utf-8") + b"\0")
             try:
                 h.update(sha256_file(full).encode() + b"\0")
@@ -263,3 +270,90 @@ def _discard(path):
         os.remove(path)
     except OSError:
         pass
+
+
+def version_of(mods_dir, name):
+    """Best effort: mods have no version field. The first '## x.y.z' of CHANGELOG.md,
+    a 'Version: x' line in a README or version.txt; '' when there is none."""
+    base = os.path.join(mods_dir, name)
+    for fn, pattern in (("version.txt", r"^\s*v?(\d[\w.\-+]*)"), ("CHANGELOG.md", r"^##\s*v?(\d[\w.\-+]*)"),
+                        ("README.txt", r"(?i)^\s*version\s*[:=]?\s*v?(\d[\w.\-+]*)"),
+                        ("README.md", r"(?i)^\s*version\s*[:=]?\s*v?(\d[\w.\-+]*)")):
+        try:
+            with open(os.path.join(base, fn), encoding="utf-8", errors="replace") as f:
+                for line in f.read(8192).splitlines():
+                    m = re.match(pattern, line)
+                    if m:
+                        return m.group(1)
+        except OSError:
+            continue
+    return ""
+
+
+def catalog(mods_dir):
+    """Every mod folder here, loaded or not: [(name, on, version)]. The menu's list."""
+    out = []
+    try:
+        names = os.listdir(mods_dir)
+    except OSError:
+        return out
+    on = set(mod_dirs(mods_dir))
+    for name in sorted(names, key=str.lower):
+        if name in SKIP or name in HIDDEN or name.startswith(".") or not os.path.isdir(os.path.join(mods_dir, name)):
+            continue
+        out.append((name, name in on, version_of(mods_dir, name)))
+    return out
+
+
+def set_enabled(mods_dir, names_on):
+    """Switch the listed mods on and every other (listed) mod off. UE4SS reads the list
+    in mods.txt first, then the marker file, so both are kept in step. Takes effect at the
+    next start of the game. Returns the names whose state changed."""
+    wanted = set(names_on)
+    changed = []
+    known = {n for n, _on, _v in catalog(mods_dir)}
+    for name, was_on, _v in catalog(mods_dir):
+        want = name in wanted
+        folder = os.path.join(mods_dir, name)
+        marker, off = os.path.join(folder, MARKER), os.path.join(folder, MARKER_OFF)
+        try:
+            if want and not os.path.exists(marker):
+                if os.path.exists(off):
+                    os.replace(off, marker)
+                else:
+                    open(marker, "w", encoding="utf-8").close()
+            elif not want and os.path.exists(marker):
+                if os.path.exists(off):
+                    os.remove(off)
+                os.replace(marker, off)
+        except OSError:
+            continue
+        if want != was_on:
+            changed.append(name)
+    manager = os.path.join(mods_dir, MANAGER)
+    if os.path.exists(manager):
+        try:
+            with open(manager, encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()
+            seen = set()
+            for i, line in enumerate(lines):
+                head, sep, _flag = line.partition(":")
+                n = head.strip()
+                if sep and n in known and not line.lstrip().startswith(";"):
+                    seen.add(n)
+                    lines[i] = f"{n} : {1 if n in wanted else 0}"
+            for n in sorted(wanted - seen):
+                if n in known:
+                    lines.append(f"{n} : 1")
+            tmp = manager + ".coop"
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                f.write("\n".join(lines) + "\n")
+            os.replace(tmp, manager)
+        except OSError:
+            pass
+    return changed
+
+
+def encode_catalog(entries):
+    """One line like the manifest: name=1:version;name=0:version."""
+    return ";".join(f"{n}={1 if on else 0}:{re.sub(r'[^A-Za-z0-9._+ -]', '', v)}" for n, on, v in entries)

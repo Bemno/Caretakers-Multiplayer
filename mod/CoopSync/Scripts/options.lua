@@ -8,8 +8,8 @@ local T = require("text")
 -- A click moves a setting to its next value. Add new settings here and read them
 -- with M.get(key, role == "guest").
 M.DEFS = {
-    -- Minutes between the host's saves; the guest saves when the host has.
-    { key = "autosave", values = { 5, 10, 15, 20, 30 }, default = 10, text = "opt_autosave" },
+    -- Minutes between the host's saves; the guest saves when the host has. 0 = never.
+    { key = "autosave", values = { 5, 10, 15, 20, 30, 0 }, default = 10, text = "opt_autosave", zeroText = "opt_autosave_never" },
 }
 
 local net, log, path
@@ -60,7 +60,9 @@ function M.get(key, asGuest)
 end
 
 function M.text(key, asGuest)
-    return T(def(key).text, M.get(key, asGuest))
+    local d, v = def(key), M.get(key, asGuest)
+    if v == 0 and d.zeroText then return T(d.zeroText) end
+    return T(d.text, v)
 end
 
 -- Sent by the host to a guest that has joined, and again after every change.

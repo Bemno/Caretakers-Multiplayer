@@ -173,3 +173,41 @@ def test_an_installed_mod_is_switched_on(tmp_path):
     modpack.install(str(guest), path)
     assert (guest / "OldMod" / "enabled.txt").exists()
     assert "OldMod : 1" in (guest / "mods.txt").read_text(encoding="utf-8")
+
+
+def test_the_marker_file_does_not_change_the_fingerprint(tmp_path):
+    mods = tmp_path / "Mods"
+    mods.mkdir()
+    base = _mod(mods, "ListedMod")
+    with_marker = modpack.fingerprint(str(mods), "ListedMod")
+    (base / "enabled.txt").unlink()
+    assert modpack.fingerprint(str(mods), "ListedMod") == with_marker
+
+
+def test_catalog_lists_off_mods_with_version(tmp_path):
+    mods = tmp_path / "Mods"
+    mods.mkdir()
+    _mod(mods, "OnMod")
+    (mods / "OnMod" / "CHANGELOG.md").write_text("# Changelog\n\n## 1.2.3\n- x\n", encoding="utf-8")
+    (mods / "OffMod").mkdir()
+    (mods / "OffMod" / "enabled.txt.av").write_text("", encoding="utf-8")
+    (mods / "Keybinds").mkdir()
+    (mods / "CoopSync").mkdir()
+    got = {n: (on, v) for n, on, v in modpack.catalog(str(mods))}
+    assert got == {"OnMod": (True, "1.2.3"), "OffMod": (False, "")}
+
+
+def test_set_enabled_flips_marker_and_mods_txt(tmp_path):
+    mods = tmp_path / "Mods"
+    mods.mkdir()
+    _mod(mods, "A")
+    _mod(mods, "B")
+    (mods / "B" / "enabled.txt").unlink()
+    (mods / "mods.txt").write_text("; keep\nA : 1\nB : 0\nKeybinds : 1\n", encoding="utf-8")
+    changed = modpack.set_enabled(str(mods), ["B"])
+    assert sorted(changed) == ["A", "B"]
+    assert (mods / "B" / "enabled.txt").exists() and not (mods / "A" / "enabled.txt").exists()
+    assert (mods / "A" / "enabled.txt.av").exists()
+    lines = (mods / "mods.txt").read_text(encoding="utf-8").splitlines()
+    assert lines == ["; keep", "A : 0", "B : 1", "Keybinds : 1"]
+    assert modpack.set_enabled(str(mods), ["B"]) == []

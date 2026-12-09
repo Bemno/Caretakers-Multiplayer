@@ -282,7 +282,28 @@ local function entries()
             local key = d.key
             add(options.text(key), function() options.cycle(key) end)
         end
+        add(T("mods_menu"), function() modsync.requestCatalog() page = "mods" end)
         add(T("back"), go("mp"))
+    elseif page == "mods" then
+        add(T("mods_hint"), false)
+        local list = modsync.catalog()
+        if not list then
+            add(T("mods_loading"), false)
+        elseif #list == 0 then
+            add(T("mods_none"), false)
+        else
+            for _, m in ipairs(list) do
+                local name = m.name
+                add((modsync.ticked(name) and "[x] " or "[  ] ") .. name .. (m.version ~= "" and ("  v" .. m.version) or ""),
+                    function() modsync.toggle(name) end)
+            end
+        end
+        if modsync.applied() and not modsync.changed() then
+            add(T("mods_restart"), restartGame)
+        elseif modsync.changed() then
+            add(T("mods_apply"), function() modsync.apply() end)
+        end
+        add(T("back"), go("options"))
     elseif page == "report" then
         box("report_hint", 200)
         if bugreport.status() ~= "" then add(bugreport.status(), false) end

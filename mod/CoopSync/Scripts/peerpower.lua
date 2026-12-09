@@ -39,27 +39,17 @@ end
 local BAT_CLASS = "/Game/Blueprints/Modules/Storage/BP_Module_BatterySmall.BP_Module_BatterySmall_C"
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
 local MODULE_CLASS = "/Script/Voyage.VoyageModuleComponent"
--- The puppet's mesh is turned against its actor: the character faces the
--- actor's right vector, and the actor's forward vector is the character's left
--- (tested 2026-11-16: the socket sat on the right and pointed right).
-local POWERSOCKET_HEIGHT = 104 -- cm above the puppet actor, measured standing (1.6 cm in front)
-local SOCKET_FORWARD = 14      -- cm in front of the actor; PowerSocket lies inside the chest
+-- The puppet is a player character (0.2.39): it stands on its capsule's centre and faces its
+-- actor's forward vector; PowerSocket sits 5 cm above and 3 cm in front of the centre (bench
+-- 2026-12-07, uttagdocka.lua).
 local SOCKET_UP = 12           -- cm above PowerSocket
 local SOCKET_TILT = 15         -- degrees the socket's face is tilted down
 local CHEST_BONE = "PowerSocket"
--- The puppet as a real player character (anim.pawnMode, 0.2.39) stands on its capsule's centre
--- and faces its actor's forward vector; PowerSocket sits 5 cm above and 3 cm in front of the
--- centre (bench 2026-12-07, uttagdocka.lua). The old numbers put the socket 116 cm above the
--- centre, over the head (player report 7/12), and the re-fastening never ran.
 local PAWN_POWERSOCKET_HEIGHT, PAWN_SOCKET_FORWARD = 5, 15
 -- Facing, side and up of the puppet, and where its socket goes along them.
 local function frame(puppet)
-    if anim.pawnMode then
-        return puppet:GetActorForwardVector(), puppet:GetActorRightVector(), puppet:GetActorUpVector(),
-            PAWN_SOCKET_FORWARD, PAWN_POWERSOCKET_HEIGHT
-    end
-    return puppet:GetActorRightVector(), puppet:GetActorForwardVector(), puppet:GetActorUpVector(),
-        SOCKET_FORWARD, POWERSOCKET_HEIGHT
+    return puppet:GetActorForwardVector(), puppet:GetActorRightVector(), puppet:GetActorUpVector(),
+        PAWN_SOCKET_FORWARD, PAWN_POWERSOCKET_HEIGHT
 end
 local function pathOf(a) return a:GetFullName():match("%S+%s+(%S+)") end
 local body = {}                -- batPath, puppetAddr

@@ -24,6 +24,7 @@ local AUTOSAVES = 5
 -- watched until the game says it is done, asked once more if not, and reported.
 local SAVE_CHECK_AFTER, SAVE_TRIES = 6, 2
 local SESSION_AUTOSAVE = 15
+local NEVER_AUTOSAVE = 1440      -- the game's own interval while the option says never (minutes)
 local HELLO_EVERY = 3
 local MAP = "VoyageWorld2"
 local CLIENT = "_klient"
@@ -606,7 +607,7 @@ local function holdAutosave(on)
     pcall(function()
         local gus = userSettings()
         if not gus then return end
-        local want = math.max(SESSION_AUTOSAVE, saveEvery() // 60 + 5)
+        local want = saveEvery() == 0 and NEVER_AUTOSAVE or math.max(SESSION_AUTOSAVE, saveEvery() // 60 + 5)
         if on and (not autosaveWas or gus.CustomSettings.AutoSaveInterval ~= want) then
             if not autosaveWas then autosaveWas = gus.CustomSettings.AutoSaveInterval end
             gus.CustomSettings.AutoSaveInterval = want
@@ -777,6 +778,7 @@ function M.tick()
     if role == "guest" then
         due = (hostSaved and since >= 60) or since >= saveEvery() + 30
     end
+    if saveEvery() == 0 then due = false end
     if due and os.time() - inWorldSince > 60 then
         lastSave, hostSaved = os.time(), false
         if role == "host" then

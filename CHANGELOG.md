@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.50 — 2026-12-09
+
+A Mods menu in Multiplayer options and a fix for a false alarm in the mod sync. Still a beta for 2 players; feedback is very welcome.
+
+- Multiplayer options > Mods…: every mod folder is listed with its version, tick the ones that should load when you host; a restart applies the choice (the host's ticked mods are what mod sync offers the guest)
+- Mod sync: after a successful install the guest no longer gets "installed but different" for every mod
+- The other player's character no longer has a fallback to the old mesh puppet (the `gammal_docka.txt` file does nothing now)
+- Texts for the new menu and the autosave "never" option are translated in all 13 languages
+
 ## 0.2.49 — 2026-12-08
 
 Fixes from Vxlancity and one from last night's bug reports. Still a beta for 2 players; feedback is very welcome.

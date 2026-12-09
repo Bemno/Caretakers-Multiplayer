@@ -188,25 +188,16 @@ local function console(cmd)
     UEHelpers.GetKismetSystemLibrary():ExecuteConsoleCommand(localPC(), cmd, nil)
 end
 
--- The other player is shown as a puppet: the player character mesh on a
--- SkeletalMeshActor placed at the positions they send. It has no controller,
--- so no game systems react to it.
-local puppet, puppetPending, target, summonAt = nil, false, nil, 0
-local PUPPET_MESH = "/Game/Characters/Mechanical_Light_01_A/SKM_PlayerCharacter.SKM_PlayerCharacter"
--- The pawn location is the capsule centre and the mesh faces +Y.
-local PUPPET_Z_OFFSET, PUPPET_YAW_OFFSET = -102, -90
+-- The other player is shown as a puppet: a second player character placed at
+-- the positions they send. It has no controller, so no game systems react to it.
+local puppet, target = nil, nil
 local PUPPET_FILE = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/puppet.txt"
 
--- The puppet as a second player character (Not The Last Caretaker's way, bench
+-- The puppet is a second player character (Not The Last Caretaker's way, bench
 -- 2026-12-06): the game's own anim blueprint moves its legs, upper body and
--- montages. The old mesh puppet comes back with the file io/gammal_docka.txt in
--- the mod folder, to compare the two.
+-- montages. The earlier mesh puppet (a SkeletalMeshActor, io/gammal_docka.txt)
+-- was removed once the character puppet was chosen.
 local PP = {
-    on = (function()
-        local f = io.open("ue4ss/Mods/CoopSync/io/gammal_docka.txt", "r")
-        if f then f:close() return false end
-        return true
-    end)(),
     class = "/Game/Blueprints/BP_FirstPersonCharacter_New.BP_FirstPersonCharacter_New_C",
     -- Taken off the spawned character: it must not be saved, stream the world
     -- around itself, be seen by the AI or lay its post process over the view.
@@ -216,45 +207,6 @@ local PP = {
     },
     spawnedAt = -100,
 }
-anim.pawnMode = PP.on
-
--- Locomotion: the game's own sequences for the player skeleton (SK_Mannequin),
--- picked by how fast the other player moves. Speeds in cm/s.
-local ANIMS = {
-    idle = "/Game/Characters/Mannequins/Animations/Manny/MM_Idle.MM_Idle",
-    walk = "/Game/Animations/UTA/AnimSeq_Traversal_Movement_Walk_Forward.AnimSeq_Traversal_Movement_Walk_Forward",
-    run = "/Game/Animations/UTA/AnimSeq_Traversal_Movement_Run_Forward1.AnimSeq_Traversal_Movement_Run_Forward1",
-    sprint = "/Game/Animations/UTA/AnimSeq_Traversal_Movement_Sprint.AnimSeq_Traversal_Movement_Sprint",
-}
-local ANIM_SPEED = { walk = 160, run = 380, sprint = 600 }
-local speed, lastTarget, lastTargetT, lastSpeedLog = 0, nil, nil, 0
-local animState
-
-local function animAsset(name)
-    local path = ANIMS[name]
-    local a = StaticFindObject(path)
-    if a and a:IsValid() then return a end
-    local ok, loaded = pcall(LoadAsset, path)
-    if ok and loaded and loaded:IsValid() then return loaded end
-end
-
-local function stateFor(v)
-    if v < 40 then return "idle" end
-    if v < 270 then return "walk" end
-    if v < 500 then return "run" end
-    return "sprint"
-end
-
-local function trackSpeed(t)
-    -- Switching between world and boat coordinates is not movement.
-    if lastTarget and lastTarget.boat ~= t.boat then lastTarget = nil end
-    if lastTarget and lastTargetT and t.st > lastTargetT then
-        local dx, dy = t.x - lastTarget.x, t.y - lastTarget.y
-        local v = math.sqrt(dx * dx + dy * dy) / (t.st - lastTargetT)
-        if v < 3000 then speed = speed * 0.85 + v * 0.15 end
-    end
-    lastTarget, lastTargetT = t, t.st
-end
 
 -- Positions carry the sender's time and the puppet is placed every frame,
 -- interpolated PUPPET_DELAY behind (like boat.lua and npc.lua). Placed per
@@ -414,24 +366,8 @@ local function puppetSample()
 end
 
 local puppetVel                 -- the puppet's own movement, in its own frame (cm/s)
-local function animatePuppet(dt)
-    if PP.on then return anim.applyPawn(puppet, puppetVel, puppetDelay) end
-    if anim.apply(puppet.SkeletalMeshComponent, puppetVel, puppetDelay, dt) then return end
-    local want = stateFor(speed)
-    local skc = puppet.SkeletalMeshComponent
-    if want ~= animState then
-        local a = animAsset(want)
-        if a then
-            skc:PlayAnimation(a, true)
-            animState = want
-        end
-    end
-    local ref = ANIM_SPEED[animState]
-    if ref then pcall(function() skc:SetPlayRate(math.max(0.6, math.min(1.6, speed / ref))) end) end
-    if os.time() - lastSpeedLog >= 5 and speed > 40 then
-        lastSpeedLog = os.time()
-        log("docka: fart %.0f cm/s, %s", speed, tostring(animState))
-    end
+local function animatePuppet()
+    anim.applyPawn(puppet, puppetVel, puppetDelay)
 end
 
 -- A copy of the boat's map/HUD marker on the puppet, so the other player can
@@ -480,91 +416,6 @@ local function addMarker(actor)
     log("markör på dockan")
 end
 
--- Players must not walk or spawn into each other (tested 2026-11-17): a
--- player-sized capsule on the puppet, query only and answering nothing but
--- Pawn, so the local player's movement is blocked and pushed out while the
--- boat, crates and the E trace pass through it. The actor stands at its feet.
-local function addBlocker(actor)
-    local cap = actor:AddComponentByClass(StaticFindObject("/Script/Engine.CapsuleComponent"), false,
-        { Translation = { X = 0, Y = 0, Z = 90 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }, false)
-    cap:SetCapsuleSize(34, 90, true)
-    cap:SetCollisionObjectType(2)
-    cap:SetCollisionResponseToAllChannels(0)
-    cap:SetCollisionResponseToChannel(2, 2)
-    cap:SetGenerateOverlapEvents(false)
-    cap:SetCollisionEnabled(1)
-    log("dockans kapsel: blockerar gubbar")
-end
-
--- Swarm creatures go for the nearest player (tested 2026-11-17): the puppet
--- gets a swarm attractor like the player's, so in each game the creatures are
--- drawn to whichever is nearer. Damage only lands in a player's own game.
-local function addSwarmAttractor(actor)
-    local cls = StaticFindObject("/Script/Voyage.VoyageSwarmAttractorComponent")
-    local src = localPC().Pawn:GetComponentByClass(cls)
-    if not (src and src:IsValid()) then return end
-    local dst = actor:AddComponentByClass(cls, false,
-        { Translation = { X = 0, Y = 0, Z = 90 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }, false)
-    for _, f in ipairs({ "Enabled", "Multiplier", "UseWeaponAbilityAgainst", "AttractorTypes", "AttractorTypeOverrides" }) do
-        pcall(function() dst[f] = src[f] end)
-    end
-    -- The attractor alone is never a target: the particles pick a spawner
-    -- volume, and the handler makes a target dummy only for an actor that has
-    -- one (the player, batteries; bench 2026-11-17).
-    local volCls = StaticFindObject("/Script/Voyage.VoyageSpawnerVolume")
-    local srcVol = localPC().Pawn:GetComponentByClass(volCls)
-    local vol = actor:AddComponentByClass(volCls, false,
-        { Translation = { X = 0, Y = 0, Z = 90 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }, false)
-    if srcVol and srcVol:IsValid() then
-        pcall(function() vol.Radius = srcVol.Radius vol.bEnabled = srcVol.bEnabled end)
-    end
-    log("dockan lockar svärmdjur")
-end
-
--- The summoned puppet is the SkeletalMeshActor without a mesh. It is found by
--- searching after the summon; a NotifyOnNewObject callback would enter Lua for
--- every such actor streamed in during loading, which has crashed UE4SS.
-local candidates = {}
-local function collectCandidates()
-    local ok, found = pcall(FindObjects, 0, "SkeletalMeshActor", "", 0, 0, true)
-    candidates = (ok and found) or {}
-end
-
-local function adoptPuppet()
-    for i = #candidates, 1, -1 do
-        local actor = candidates[i]
-        local ok, meshless = pcall(function()
-            if not actor:IsValid() then return false end
-            local m = actor.SkeletalMeshComponent:GetSkinnedAsset()
-            return not (m and m:IsValid())
-        end)
-        if ok and meshless then
-            local skc = actor.SkeletalMeshComponent
-            skc:SetSkeletalMeshAsset(StaticFindObject(PUPPET_MESH))
-            pcall(function() skc:SetCollisionEnabled(0) end)
-            local okS, errS = pcall(addSwarmAttractor, actor)
-            if not okS then log("dockans svärmlockare: %s", tostring(errS)) end
-            local okC, errC = pcall(addBlocker, actor)
-            if not okC then
-                log("dockans kapsel: %s", tostring(errC))
-                actor:SetActorEnableCollision(false)
-            end
-            puppet, puppetPending, candidates = actor, false, {}
-            animState = nil
-            anim.reset()
-            local okM, errM = pcall(addMarker, actor)
-            if not okM then log("markör-fel: %s", tostring(errM)) end
-            log("docka skapad: %s", actor:GetFullName())
-            local f = io.open(PUPPET_FILE, "w")
-            if f then
-                f:write(actor:GetFullName():match("%S+%s+(%S+)") or "")
-                f:close()
-            end
-            return
-        end
-    end
-end
-
 function PP.save(actor)
     local f = io.open(PUPPET_FILE, "w")
     if f then
@@ -611,7 +462,6 @@ function PP.spawn()
         a.Mesh:SetCollisionEnabled(0)
     end)
     puppet = a
-    anim.reset()
     anim.resetPawn()
     local okM, errM = pcall(addMarker, a)
     if not okM then log("markör-fel: %s", tostring(errM)) end
@@ -694,10 +544,9 @@ local function placePuppet()
     if q and math.abs(q.x - s.x) < 0.3 and math.abs(q.y - s.y) < 0.3 and math.abs(q.z - s.z) < 0.3
         and math.abs(wrapYaw(q.yaw - s.yaw)) < 0.3 then return end
     puppetPlaced = s
-    -- The character stands where the other player's character stood (the
-    -- capsule centre); the mesh puppet's actor is at the feet, facing +Y.
-    local rot = Rot(0, s.yaw + (PP.on and 0 or PUPPET_YAW_OFFSET), 0)
-    local loc = { X = s.x, Y = s.y, Z = s.z + (PP.on and 0 or PUPPET_Z_OFFSET) }
+    -- The character stands where the other player's character stood (the capsule centre).
+    local rot = Rot(0, s.yaw, 0)
+    local loc = { X = s.x, Y = s.y, Z = s.z }
     if s.boat then
         -- Placed in the world from the boat's pose (the attachment stays): the
         -- relative setter has a hit result out parameter that leaks in UE4SS.
@@ -713,16 +562,14 @@ end
 local lastAnimAt = -100
 local function animateFrame()
     if not (puppet and puppet:IsValid()) or (Coop and Coop.freezePuppet) then return end
-    local t = realTime()
-    local dt = math.min(0.25, t - lastAnimAt)
-    lastAnimAt = t
-    local okA, errA = pcall(animatePuppet, dt)
+    lastAnimAt = realTime()
+    local okA, errA = pcall(animatePuppet)
     if not okA then log("anim-fel: %s", tostring(errA)) end
 end
 
 local function updatePuppet()
     if not target or (Coop and Coop.freezePuppet) then return end
-    if PP.on and puppet and puppet:IsValid() then
+    if puppet and puppet:IsValid() then
         local bad = PP.broken()
         if bad and os.time() - PP.spawnedAt >= 5 then
             log("docka: %s, byggs om", bad)
@@ -730,7 +577,7 @@ local function updatePuppet()
             puppet = nil
         end
     end
-    if PP.on and not (puppet and puppet:IsValid()) then
+    if not (puppet and puppet:IsValid()) then
         puppet = nil
         if os.time() - PP.spawnedAt >= 5 then
             PP.spawnedAt = os.time()
@@ -739,16 +586,6 @@ local function updatePuppet()
         end
         if not puppet then return end
         puppetOn, puppetPlaced = false, nil
-    end
-    if not (puppet and puppet:IsValid()) then
-        puppet = nil
-        if puppetPending then collectCandidates() adoptPuppet() end
-        -- A summon sent while the world is still loading is lost, so retry.
-        if not puppet and (not puppetPending or os.time() - summonAt >= 5) then
-            puppetPending, candidates, summonAt = true, {}, os.time()
-            console("summon SkeletalMeshActor")
-        end
-        return
     end
     -- On a boat the puppet is attached to it and placed in the boat's frame,
     -- so it moves with the boat every frame and only deck movement animates.
@@ -1084,7 +921,6 @@ local function handle(msg)
                 end
                 target = t
                 addPosSample(t)
-                trackSpeed(target)
             end
         end
         return

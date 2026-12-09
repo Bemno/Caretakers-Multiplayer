@@ -445,6 +445,13 @@ class Bridge:
             self.mod_received, self.rx_mods = None, None
             print(f"coopnet: installerade moddar {names} (backup: {backup})", flush=True)
             return [f"modpack|0|installed|{len(names)}|{','.join(names)}"]
+        if cmd == "list":
+            return [f"modpack|0|list|{modpack.encode_catalog(modpack.catalog(self.mods_dir))}"]
+        if cmd == "apply":
+            names = [n for n in (args[1] if len(args) > 1 else "").split(",") if n]
+            changed = modpack.set_enabled(self.mods_dir, names)
+            print(f"coopnet: moddar på/av ändrade: {changed}", flush=True)
+            return [f"modpack|0|applied|{','.join(changed)}"]
         return [f"modpack|0|error|unknown command {cmd}"]
 
     def from_lua(self, line):

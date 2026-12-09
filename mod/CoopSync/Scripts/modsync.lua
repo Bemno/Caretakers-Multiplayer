@@ -63,6 +63,48 @@ function M.init(netModule, logFn)
     lastAsk = os.clock()
 end
 
+-- The mods menu (Multiplayer options > Mods): every mod folder here with its
+-- version, ticked ones load when this player hosts. coopnet switches them with
+-- the marker file and mods.txt; UE4SS reads those only while the game starts.
+local cat                  -- { { name, on, version } }, asked from coopnet
+local sel = {}             -- name -> ticked in the menu
+local catApplied = false
+
+function M.requestCatalog()
+    catApplied = false
+    net.send("modpack", "list")
+end
+
+function M.catalog() return cat end
+function M.ticked(name) return sel[name] == true end
+function M.toggle(name) sel[name] = not sel[name] end
+function M.applied() return catApplied end
+
+function M.changed()
+    for _, m in ipairs(cat or {}) do
+        if (sel[m.name] == true) ~= m.on then return true end
+    end
+    return false
+end
+
+function M.apply()
+    local names = {}
+    for _, m in ipairs(cat or {}) do
+        if sel[m.name] then names[#names + 1] = m.name end
+    end
+    net.send("modpack", "apply", table.concat(names, ","))
+    log("mods: ticked %s", table.concat(names, ","))
+end
+
+local function parseCatalog(text)
+    local out = {}
+    for part in (text or ""):gmatch("[^;]+") do
+        local name, on, version = part:match("^([^=]+)=([01]):?(.*)$")
+        if name then out[#out + 1] = { name = name, on = on == "1", version = version or "" } end
+    end
+    return out
+end
+
 -- What this player has itself (for the menu and for the host's hello).
 function M.own() return own or {} end
 
@@ -235,6 +277,16 @@ function M.handle(msg)
             log("mods: %d own mods", count(own))
             if state == "verifying" then M.checkInstalled() end
             if pendingHello then M.hostHello() end
+        elseif cmd == "list" then
+            cat = parseCatalog(msg[4])
+            if not catApplied then
+                sel = {}
+                for _, m in ipairs(cat) do sel[m.name] = m.on end
+            end
+        elseif cmd == "applied" then
+            catApplied = true
+            net.send("modpack", "list")
+            log("mods: switched, changed %s", tostring(msg[4]))
         elseif cmd == "wanted" then
             log("mods: the pack may come now")
         elseif cmd == "progress" then
