@@ -253,6 +253,8 @@ end
 -- Their own numbers by path, for a guest alone far from the host (alone.lua),
 -- whose spawners run again. A field: the chunk is at Lua's limit of locals.
 M.stoppedSpawners = {}
+-- Spawners the host has used up: the guest's own copy of the save may be older.
+M.hostSpent = {}
 local function stopSpawners()
     local ok, found = pcall(FindObjects, 0, "VoyageNPCSpawnerActor", "", 0, 0x10, false)
     for _, s in ipairs((ok and found) or {}) do
@@ -271,13 +273,60 @@ function M.resumeSpawners()
         pcall(function()
             local s = StaticFindObject(p)
             if s and s:IsValid() and s.MaxSpawn == 0 and s.ToSpawn == 0 then
-                s.MaxSpawn, s.ToSpawn = was[1], was[2]
+                s.MaxSpawn, s.ToSpawn = was[1], M.hostSpent[p] and 0 or was[2]
                 n = n + 1
             end
         end)
     end
     M.stoppedSpawners = {}
     if n > 0 then log("npc: %d egna spawnare igång igen", n) end
+end
+
+-- Alone far from the host (alone.lua): a monster killed here also uses up its
+-- spawner at the host (ToSpawn to 0), else it spawns again there and, as in
+-- single player, a killed monster must not come back (Lazarus Complex: four
+-- BP_NPC_Spawner_C with ToSpawn 1 at the host while the guest's own are spent,
+-- bench 2026-12-10). Fields of M, the chunk is at Lua's limit of locals.
+M.aloneSp, M.aloneConsumed, M.aloneOwn = {}, {}, {}
+function M.aloneKills()
+    local ok, found = pcall(FindAllOf, "VoyageNPCSpawnerActor")
+    for _, sp in ipairs((ok and found) or {}) do
+        pcall(function()
+            if not sp:IsValid() then return end
+            local p = pathOf(sp)
+            local t = tonumber(sp.ToSpawn) or 0
+            local was = M.aloneSp[p]
+            if was and t < was then M.aloneConsumed[#M.aloneConsumed + 1] = { p = p, t = now(), at = sp:K2_GetActorLocation() } end
+            M.aloneSp[p] = t
+        end)
+    end
+    local copyPath = {}
+    for _, c in pairs(copies) do copyPath[c] = true end
+    for key, a in pairs(npcs) do
+        pcall(function()
+            if not a:IsValid() or copyPath[pathOf(a)] or tamed[a:GetAddress()] then return end
+            local own = M.aloneOwn[key]
+            if own == nil then
+                local l = a:K2_GetActorLocation()
+                local best, bd
+                for _, c in ipairs(M.aloneConsumed) do
+                    if now() - c.t < 15 then
+                        local d = (c.at.X - l.X) ^ 2 + (c.at.Y - l.Y) ^ 2 + (c.at.Z - l.Z) ^ 2
+                        if not bd or d < bd then best, bd = c, d end
+                    end
+                end
+                M.aloneOwn[key] = best and { p = best.p } or false
+                if best then log("npc: %s kommer från spawnaren %s", key, best.p:match("[^.]+$")) end
+            elseif own and not own.done then
+                local okH, h = pcall(healthOf, a)
+                if okH and h and h <= 0 then
+                    own.done = true
+                    net.send("npcdone", own.p)
+                    log("npc: %s dödad här, spawnaren används upp hos värden", key)
+                end
+            end
+        end)
+    end
 end
 
 -- The copy is moved by the mod: no AI, no movement of its own.
@@ -392,6 +441,7 @@ local function mirror()
     local alone = require("alone").on()
     if alone then
         if next(M.stoppedSpawners) then pcall(M.resumeSpawners) end
+        pcall(M.aloneKills)
     else
         stopSpawners()
     end
@@ -643,12 +693,31 @@ function M.reset()
     owner, lastSwitch, healthSeen, deadKeys = {}, {}, {}, {}
     clearedAt, clearSince = nil, nil
     M.stoppedSpawners = {}
+    M.hostSpent = {}
+    M.aloneSp, M.aloneConsumed, M.aloneOwn = {}, {}, {}
 end
 
 local lastMirror = -100
+M.spentAt = -100
+function M.sendSpent()
+    if now() - M.spentAt < 3 or not (M.peer and M.peer()) then return end
+    M.spentAt = now()
+    local pl = M.peer():K2_GetActorLocation()
+    local list = {}
+    for _, sp in ipairs(FindAllOf("VoyageNPCSpawnerActor") or {}) do
+        pcall(function()
+            if not sp:IsValid() or (tonumber(sp.ToSpawn) or 1) > 0 then return end
+            local l = sp:K2_GetActorLocation()
+            if (l.X - pl.X) ^ 2 + (l.Y - pl.Y) ^ 2 < 40000 ^ 2 and #list < 16 then list[#list + 1] = pathOf(sp) end
+        end)
+    end
+    if #list > 0 then net.send("npcspent", table.concat(list, ";")) end
+end
+
 function M.tick()
     scan()
     if isHost then
+        pcall(M.sendSpent)
         clearNearBoat()
         sendAll()
         local ok, err = pcall(hunt)
@@ -676,7 +745,30 @@ end
 
 function M.handle(msg)
     local kind = msg[1]
-    if kind == "npcown" then
+    if kind == "npcspent" then
+        if isHost then return true end
+        for p in (msg[3] or ""):gmatch("[^;]+") do
+            M.hostSpent[p] = true
+            pcall(function()
+                local sp = StaticFindObject(p)
+                if sp and sp:IsValid() and (tonumber(sp.ToSpawn) or 0) > 0 and sp.MaxSpawn ~= nil and not M.stoppedSpawners[p] then
+                    sp.ToSpawn = 0
+                    log("npc: värdens spawnare %s är förbrukad, min likaså", p:match("[^.]+$"))
+                end
+            end)
+        end
+        return true
+    elseif kind == "npcdone" then
+        if not isHost then return true end
+        pcall(function()
+            local sp = StaticFindObject(msg[3])
+            if sp and sp:IsValid() and (tonumber(sp.ToSpawn) or 0) > 0 then
+                sp.ToSpawn = 0
+                log("npc: spawnaren %s förbrukad (gästen dödade dess monster långt borta)", msg[3]:match("[^.]+$"))
+            end
+        end)
+        return true
+    elseif kind == "npcown" then
         if isHost then return true end
         local key, who = msg[3], msg[4]
         owner[key] = who

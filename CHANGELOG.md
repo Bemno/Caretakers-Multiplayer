@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.53 — 2026-12-10
+
+Creatures that player 2 kills far from player 1 now stay dead for both. Still a beta for 2 players; feedback is very welcome.
+
+- Far apart (over 600 m), a creature player 2 kills uses up its spawner at the host too, so after save and load it does not come back (checked at Lazarus Complex on the bench)
+- The host tells player 2 which spawners it has used up, so an older copy of the save does not respawn them
+
 ## 0.2.52 — 2026-12-10
 
 Fix for things destroyed from a distance. Still a beta for 2 players; feedback is very welcome.
