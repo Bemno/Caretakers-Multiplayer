@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.52 — 2026-12-10
+
+Fix for things destroyed from a distance. Still a beta for 2 players; feedback is very welcome.
+
+- A camera, nest or creature that player 2 destroys 30 to 200 m away is now removed for player 1 as well; before, anything over 30 m away was treated as the world unloading and never sent
+
 ## 0.2.51 — 2026-12-10
 
 Two players can now be in different places on the map. Still a beta for 2 players; feedback is very welcome.

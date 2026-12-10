@@ -188,6 +188,11 @@ end
 -- end play with reason Destroyed; streaming out uses other reasons. The other
 -- game removes the same object. Ids removed on request are not echoed back.
 local END_DESTROYED = 0
+-- Creatures and things placed in the level (_UAID_ in the name: nests, cameras)
+-- are shot from far away; a camera 63 m off and a nest 40 m off were thrown
+-- away as unloads and stayed alive at the other player (bench 2026-12-10).
+-- Streaming out does not end play with Destroyed, so this reach can be long.
+M.FIXED_FAR = 20000
 local removedByPeer = {}
 
 -- Items dropped by one player get a different save id in each game; toPeer
@@ -280,7 +285,10 @@ local function onEndPlay(ctx, reason)
         local pawn = localPC().Pawn
         local a, b = pawn:K2_GetActorLocation(), actor:K2_GetActorLocation()
         local dx, dy, dz = a.X - b.X, a.Y - b.Y, a.Z - b.Z
-        far = dx * dx + dy * dy + dz * dz > 3000 * 3000
+        local cls = actor:GetClass():GetFName():ToString()
+        local placed = cls:find("^BP_NPC_") or actor:GetFName():ToString():find("_UAID_", 1, true)
+        local limit = placed and M.FIXED_FAR or 3000
+        far = dx * dx + dy * dy + dz * dz > limit * limit
     end)
     if far then
         log("borta långt bort, räknas som urladdning: %s (id %s)", actor:GetFullName(), id)
