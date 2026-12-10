@@ -128,7 +128,7 @@ local function onBeginPlay(ctx)
         if not (okM and m) then return end
         module = true
     end
-    local entry = { path = pathOf(actor), module = module }
+    local entry = { path = pathOf(actor), module = module, actor = actor }
     if now() - lastCrafting < 1.5 then
         entry.crafted = now()
         queue[#queue + 1] = entry
@@ -409,7 +409,11 @@ local function examine(entry)
         entry.t = now()
     end
     if props.dropQuietUntil and os.time() < props.dropQuietUntil then return end
-    local actor = StaticFindObject(entry.path)
+    -- The actor itself, not a lookup by name: a name that no longer exists took
+    -- about 40 ms to fail, and a world loaded around a far guest (main.lua
+    -- PP.streamTick) queues thousands of loose pieces (bench 2026-12-10).
+    local actor = entry.actor
+    if not (actor and actor:IsValid()) then return end
     entry.t = entry.t or now()
     if not (actor and actor:IsValid() and (entry.module or isDynamic(actor))) then return end
     if not entry.frozen and farFromEverything(actor:K2_GetActorLocation()) then return end

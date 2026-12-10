@@ -206,6 +206,13 @@ local PP = {
         "/Script/AIModule.AIPerceptionStimuliSourceComponent", "/Script/Engine.PostProcessComponent",
     },
     spawnedAt = -100,
+    STREAM = "/Script/Engine.WorldPartitionStreamingSourceComponent",
+    -- Host only: a helper actor with a streaming source, kept at the puppet's
+    -- place, loads the world around a guest far from the host (on beyond
+    -- FAR_ON, off again within FAR_OFF). Not the puppet's own component: a
+    -- save made while that one was on put the host at the guest's place when
+    -- the world was loaded again (bench 2026-12-09).
+    FAR_ON = 20000, FAR_OFF = 12000, helper = nil, streamAt = -100,
 }
 
 -- Positions carry the sender's time and the puppet is placed every frame,
@@ -469,6 +476,49 @@ function PP.spawn()
     log("docka skapad som spelarkaraktär: %s", a:GetFullName())
 end
 
+-- Host: the world around a guest far from the host is loaded here too.
+-- Without it the host's game has nothing there: a boat the guest sailed off
+-- with is saved where it left the host's reach, and what the guest does out
+-- there never reaches the host's world.
+function PP.dropHelper()
+    local h = PP.helper
+    PP.helper = nil
+    if h and h:IsValid() then pcall(function() h:K2_DestroyActor() end) end
+end
+
+function PP.streamTick()
+    if role ~= "host" or realTime() - PP.streamAt < 1 then return end
+    PP.streamAt = realTime()
+    local ok, err = pcall(function()
+        if not (puppet and puppet:IsValid()) then PP.dropHelper() return end
+        local me = localPC().Pawn
+        if not (me and me:IsValid()) then return end
+        local a, b = me:K2_GetActorLocation(), puppet:K2_GetActorLocation()
+        local d = math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2)
+        local on = PP.helper ~= nil and PP.helper:IsValid()
+        local farOn = Coop and Coop.streamFarOn or PP.FAR_ON
+        local want = on and d > math.min(PP.FAR_OFF, farOn) or d > farOn
+        if want and not on then
+            local h = puppet:GetWorld():SpawnActor(StaticFindObject("/Script/Engine.TargetPoint"), b, { Pitch = 0, Yaw = 0, Roll = 0 })
+            local c = h:AddComponentByClass(StaticFindObject(PP.STREAM), false,
+                { Translation = { X = 0, Y = 0, Z = 0 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }, false)
+            c:EnableStreamingSource()
+            PP.helper = h
+            log("docka: gästen är %d m bort, världen runt den laddas här också", math.floor(d / 100))
+        elseif want then
+            PP.helper:K2_SetActorLocation(b, false, {}, true)
+        elseif on then
+            PP.dropHelper()
+            log("docka: gästen är %d m bort, världen runt den laddas inte längre här", math.floor(d / 100))
+        end
+    end)
+    if not ok then
+        PP.dropHelper()
+        PP.streamAt = realTime() + 30
+        log("docka: streaming-källan: %s", tostring(err))
+    end
+end
+
 -- Not The Last Caretaker rebuilds its character puppet when it died, fell into
 -- ragdoll or ended up away from where it was placed; the same here.
 function PP.broken()
@@ -569,6 +619,7 @@ end
 
 local function updatePuppet()
     if not target or (Coop and Coop.freezePuppet) then return end
+    PP.streamTick()
     if puppet and puppet:IsValid() then
         local bad = PP.broken()
         if bad and os.time() - PP.spawnedAt >= 5 then
@@ -1088,7 +1139,7 @@ local function tick()
     -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
     -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
     if level == "Empty" then lastPosSent, posOffset, jitterPeak, posRelaxedAt = -100, nil, 0, nil posGap.lastRecv, posGap.lastSt = nil, nil end
-    if level == "Empty" then worldSince = nil posReady, posBuf = false, {} death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() return end
+    if level == "Empty" then worldSince = nil posReady, posBuf = false, {} death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() require("alone").reset() return end
     worldSince = worldSince or realTime()
     updateSettle()
     timed("rapportnot", reportstate.tick)
@@ -1219,6 +1270,7 @@ inv.init(log, localPC, lobby, ioName, props)
 build.init(net, log, realTime, props, console, localPC)
 build.peerLocation = function() return puppet and puppet:IsValid() and puppet:K2_GetActorLocation() or nil end
 npc.peer = function() return puppet end
+require("alone").init(log, localPC, function() return role end, function() return puppet end)
 npc.boats = boat.list
 loading.init(log, localPC, console)
 mapicons.init(net, log, realTime)

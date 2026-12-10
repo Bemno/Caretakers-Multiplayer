@@ -106,8 +106,24 @@ local function stopAreas()
             if a:IsValid() and a.MaxToSpawnActive ~= 0 then
                 local name = a:GetFName():ToString()
                 if not stoppedAreas[name] then log("hav: stoppar eget skräpområde %s (max %d)", name, a.MaxToSpawnActive) end
-                stoppedAreas[name] = true
+                stoppedAreas[name] = stoppedAreas[name] or a.MaxToSpawnActive
                 a.MaxToSpawnActive = 0
+            end
+        end)
+    end
+end
+
+-- A guest alone far from the host (alone.lua): its stopped areas spawn again.
+local function resumeAreas()
+    local ok, found = pcall(FindObjects, 0, "VoyageOceanTrashArea", "", 0, 0x10, false)
+    for _, a in ipairs((ok and found) or {}) do
+        pcall(function()
+            local name = a:GetFName():ToString()
+            local max = stoppedAreas[name]
+            if a:IsValid() and type(max) == "number" and a.MaxToSpawnActive == 0 then
+                a.MaxToSpawnActive = max
+                stoppedAreas[name] = nil
+                log("hav: startar eget skräpområde %s igen (max %d)", name, max)
             end
         end)
     end
@@ -265,9 +281,12 @@ function M.tick()
     if isHost then pcall(sendSacks) else followSacks() end
     if now() - lastScan < SCAN_SECONDS then return end
     lastScan = now()
-    if not isHost then pcall(stopAreas) end
+    -- Alone far from the host (alone.lua): this game's own loot and sacks are
+    -- kept there; back near the host, guestScan removes them as ever.
+    local alone = not isHost and require("alone").on()
+    if not isHost then pcall(alone and resumeAreas or stopAreas) end
     local baseline = now() - worldSince < LOAD_GRACE
-    if isHost then hostScan(baseline) else guestScan(baseline) end
+    if isHost then hostScan(baseline) elseif not alone then guestScan(baseline) end
 end
 
 return M

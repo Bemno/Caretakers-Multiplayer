@@ -220,6 +220,19 @@ local function stopSpawners()
     end
 end
 
+-- A guest alone far from the host (alone.lua): its stopped spawners run again.
+local function resumeSpawners()
+    local n = 0
+    for p in pairs(spawnersStopped) do
+        pcall(function()
+            local s = StaticFindObject(p)
+            if s and s:IsValid() then s:SetActorTickEnabled(true) n = n + 1 end
+        end)
+    end
+    spawnersStopped, spawnerPlaces = {}, {}
+    if n > 0 then log("svärm: %d egna spawnare igång igen", n) end
+end
+
 -- The mod removing a copy fires the death event too; it is never a kill.
 local function killLocal(h, k)
     selfKilling = true
@@ -324,7 +337,14 @@ end
 local lastStop = -100
 local function guestScan(h)
     -- FindObjects walks every object: the spawners are looked for now and then.
-    if now() - lastStop > 10 then lastStop = now() pcall(stopSpawners) end
+    -- Alone far from the host (alone.lua): this game's own creatures are kept.
+    local alone = require("alone").on()
+    if alone then
+        if next(spawnersStopped) then pcall(resumeSpawners) end
+    elseif now() - lastStop > 10 then
+        lastStop = now()
+        pcall(stopSpawners)
+    end
     local tries = 0
     for hk, p in pairs(pending) do
         tries = tries + 1
@@ -342,7 +362,7 @@ local function guestScan(h)
     lastAround = around
     hookDeath()
     hookEggs()
-    for _, e in ipairs(eggHits) do
+    for _, e in ipairs(alone and {} or eggHits) do
         net.send("swe", e[1], string.format("%.1f", e[2] or 0))
         log("svärm: slog äggsäck %s (%.1f), till värden", e[1]:match("[^.]+$"), e[2] or 0)
     end
@@ -362,7 +382,7 @@ local function guestScan(h)
     -- Own particles: at load the game's (removed); later the guest's doing
     -- (sent to the host once, adopted when it answers).
     local baseline = now() - startedAt < BASELINE_SECONDS
-    for k in pairs(around) do
+    for k in pairs(alone and {} or around) do
         if not hostOf[k] and not sentOwn[k] then
             local ok, fields = pcall(particleFields, h, k)
             local caused = false

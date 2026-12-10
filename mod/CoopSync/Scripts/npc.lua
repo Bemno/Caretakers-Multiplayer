@@ -250,15 +250,34 @@ end
 
 -- Guest --------------------------------------------------------------------
 
+-- Their own numbers by path, for a guest alone far from the host (alone.lua),
+-- whose spawners run again. A field: the chunk is at Lua's limit of locals.
+M.stoppedSpawners = {}
 local function stopSpawners()
     local ok, found = pcall(FindObjects, 0, "VoyageNPCSpawnerActor", "", 0, 0x10, false)
     for _, s in ipairs((ok and found) or {}) do
         pcall(function()
             if s:IsValid() and (s.MaxSpawn ~= 0 or s.ToSpawn ~= 0) then
+                local p = pathOf(s)
+                M.stoppedSpawners[p] = M.stoppedSpawners[p] or { s.MaxSpawn, s.ToSpawn }
                 s.MaxSpawn, s.ToSpawn = 0, 0
             end
         end)
     end
+end
+function M.resumeSpawners()
+    local n = 0
+    for p, was in pairs(M.stoppedSpawners) do
+        pcall(function()
+            local s = StaticFindObject(p)
+            if s and s:IsValid() and s.MaxSpawn == 0 and s.ToSpawn == 0 then
+                s.MaxSpawn, s.ToSpawn = was[1], was[2]
+                n = n + 1
+            end
+        end)
+    end
+    M.stoppedSpawners = {}
+    if n > 0 then log("npc: %d egna spawnare igång igen", n) end
 end
 
 -- The copy is moved by the mod: no AI, no movement of its own.
@@ -370,7 +389,12 @@ local function adoptSummon()
 end
 
 local function mirror()
-    stopSpawners()
+    local alone = require("alone").on()
+    if alone then
+        if next(M.stoppedSpawners) then pcall(M.resumeSpawners) end
+    else
+        stopSpawners()
+    end
     adoptSummon()
     if not hostList then return end
     local wanted = {}
@@ -392,7 +416,7 @@ local function mirror()
         end
     end
     for key, a in pairs(npcs) do
-        if not wanted[a:GetAddress()] and not tamed[a:GetAddress()] then pcall(hide, a, key) end
+        if not wanted[a:GetAddress()] and not tamed[a:GetAddress()] and not alone then pcall(hide, a, key) end
     end
 end
 
@@ -618,6 +642,7 @@ function M.reset()
     copies, tamed, hidden, pending, clockOffset = {}, {}, {}, nil, {}
     owner, lastSwitch, healthSeen, deadKeys = {}, {}, {}, {}
     clearedAt, clearSince = nil, nil
+    M.stoppedSpawners = {}
 end
 
 local lastMirror = -100

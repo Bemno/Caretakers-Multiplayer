@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.51 — 2026-12-10
+
+Two players can now be in different places on the map. Still a beta for 2 players; feedback is very welcome.
+
+- When player 2 is far from player 1, the host loads the world around player 2 as well, so a boat sailed away and what happens there are saved with the host's world
+- Far apart, player 2 runs its own creatures, swarms and loot there; back near the host, the host's apply as before
+- Fix: loose items could make the mod lag for a long time when the world was loaded far from the host
+
 ## 0.2.50 — 2026-12-09
 
 A Mods menu in Multiplayer options and a fix for a false alarm in the mod sync. Still a beta for 2 players; feedback is very welcome.
