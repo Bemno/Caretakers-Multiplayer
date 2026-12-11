@@ -890,6 +890,8 @@ function M.watch(id, comp)
     watching[id] = { comp = comp, untilT = now() + WATCH_SECONDS, still = 0 }
 end
 
+local THROWN_SPEED = 150  -- cm/s; slower is set down, not thrown
+
 -- The other player stopped carrying. On the host, a crate the guest let go
 -- of is set down; otherwise physics comes back on.
 function M.takeOver(id)
@@ -908,6 +910,23 @@ function M.takeOver(id)
     -- Shown RENDER_DELAY late; physics takes over from the newest pose.
     if rem.to then pcall(function() rem.buf, rem.from = nil, nil place(rem, now()) end) end
     if ownsPhysicsForKey(rem.boatKey) then
+        -- A moored hull has no physics and the mooring pull teleports it: a 200 kg
+        -- crate set down on it with physics fell through the deck to the sea floor
+        -- while the boat was turned in to the quay (report 20261207-234054). Set down
+        -- on the deck, it is welded where the other player let go.
+        local tv = rem.throw
+        local thrown = tv and (tv.X * tv.X + tv.Y * tv.Y + tv.Z * tv.Z) > THROWN_SPEED * THROWN_SPEED
+        local mb = rem.boatKey and not thrown and require("boat").find(rem.boatKey)
+        local mhull = mb and hullOf(mb)
+        local okS, hullStill = pcall(function() return mhull and not mhull:IsSimulatingPhysics(FName("None")) end)
+        if okS and hullStill and supported(rem.comp) then
+            loosen(rem.comp)
+            local attached, welded = weldInto(rem.comp, mhull)
+            if welded then sendWeld(rem.comp, id) else sendProp(id, rem.comp) net.send("rest", id) end
+            log("den andras låda %s satt på förtöjd båt, svetsad direkt (fäst %s, svetsad %s), %s", id,
+                tostring(attached), tostring(welded), physState(rem.comp))
+            return
+        end
         loosen(rem.comp)
         pcall(function() rem.comp:GetOwner():SetActorEnableCollision(true) end)
         pcall(function() rem.comp:SetSimulatePhysics(true) end)

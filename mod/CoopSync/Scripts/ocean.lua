@@ -70,13 +70,20 @@ local function loot()
                     local pc = it and it:IsValid() and a:GetComponentByClass(persistCls)
                     local id = pc and pc:IsValid() and pc.PersistentUniqueId
                     if id and id ~= 0 then
+                        -- Placed in the level (_UAID_): part of the map in both games. Its
+                        -- id in props.lua is the path, so the guest's removal of one it
+                        -- took for its own was not suppressed and the host lost the
+                        -- original (477 items at Lazarus Complex, bench 2026-12-11).
+                        local okZ, zone = pcall(function() return pc.LastStoredZoneId:ToString() end)
+                        local placed = a:GetFName():ToString():find("_UAID_", 1, true) ~= nil
                         c = { untilT = t + RECHECK + math.random() * RECHECK_SPREAD, id = tostring(id), item = it,
-                            sack = a:GetClass():GetFName():ToString():find("Eggsack", 1, true) ~= nil }
+                            sack = a:GetClass():GetFName():ToString():find("Eggsack", 1, true) ~= nil,
+                            saved = placed or (okZ and zone ~= "None" and zone ~= "") }
                     end
                 end
             end
             cache[addr] = c
-            if not c.none then list[#list + 1] = { actor = a, id = c.id, item = c.item, sack = c.sack } end
+            if not c.none then list[#list + 1] = { actor = a, id = c.id, item = c.item, sack = c.sack, saved = c.saved } end
         end)
     end
     itemCache = cache
@@ -134,9 +141,16 @@ end
 -- lay there (2026-11-24). New loot is sent once it has stayed unlinked a while.
 local HOST_GRACE = 4
 
+-- Loot from the save streams in whenever a player comes near (world partition),
+-- long after the load grace: the host sent it as new, 792 items on arriving at
+-- Lazarus Complex (bench 2026-12-11), and the guest, which streamed in the same
+-- items from the same save, got copies on top and removed its own. An item the
+-- save has stored carries the zone it was stored in; one made this session has
+-- none (LastStoredZoneId None).
 local function hostScan(baseline)
     local sent = 0
     for _, x in ipairs(loot()) do
+        if x.saved and not known[x.id] then known[x.id] = true suspects[x.id] = nil end
         if not known[x.id] and not baseline and not isLinked(x.id) and not props.sentDrops[x.id] then
             suspects[x.id] = suspects[x.id] or now()
         end
@@ -167,7 +181,7 @@ local function guestSacks(baseline, items)
         pcall(function()
             if not x.sack then return end
             local path = x.actor:GetFullName():match("%S+%s+(%S+)")
-            if baseline then sackPaths[path] = true return end
+            if baseline or x.saved then sackPaths[path] = true return end
             if sackPaths[path] or props.claimedPaths[path] then return end
             suspects[path] = suspects[path] or now()
             if now() - suspects[path] > GUEST_GRACE then
@@ -188,7 +202,7 @@ local function guestScan(baseline)
     pcall(guestSacks, baseline, items)
     for _, x in ipairs(items) do
         if not known[x.id] then
-            if baseline or isLinked(x.id) or props.sentDrops[x.id] or nearOwnPawn(x.actor) then
+            if baseline or x.saved or isLinked(x.id) or props.sentDrops[x.id] or nearOwnPawn(x.actor) then
                 known[x.id] = true
             else
                 suspects[x.id] = suspects[x.id] or now()

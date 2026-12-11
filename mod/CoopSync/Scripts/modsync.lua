@@ -9,6 +9,7 @@ local T = require("text")
 local net, log
 local own                  -- name -> { hash, size }: our own mods
 local peerMan              -- guest: the host's mods, while the question stands
+local hostMods             -- guest: the host's mods for the Esc menu, until leaving
 local packHash             -- guest: the hash the host announced for its pack
 local askedAt              -- host: os.clock() when the manifest went out
 local answeredAt
@@ -76,6 +77,15 @@ function M.requestCatalog()
 end
 
 function M.catalog() return cat end
+-- Guest: the host's mod folders (its pak mods are not in the manifest), read only.
+function M.hostMods() return hostMods or {} end
+
+-- pak:Name and dll:Name are pak mods and AssetBridge (coopnet modpack.catalog).
+function M.label(name)
+    local kind, rest = name:match("^(%a+):(.+)$")
+    if kind == "pak" or kind == "dll" then return rest .. " (" .. kind .. ")" end
+    return name
+end
 function M.ticked(name) return sel[name] == true end
 function M.toggle(name) sel[name] = not sel[name] end
 function M.applied() return catApplied end
@@ -220,6 +230,7 @@ function M.decline()
 end
 
 function M.forget()
+    hostMods = nil
     peerMan, packHash, askedAt, answeredAt, verifyAt = nil, nil, nil, nil, nil
     missing, differ, extra = {}, {}, {}
     state, failure, failureKey, installed, progress = "idle", nil, nil, nil, nil
@@ -312,6 +323,11 @@ function M.handle(msg)
     end
     if kind == "modman" then
         peerMan, notice = parse(msg[3]), nil
+        hostMods = {}
+        for name in pairs(peerMan) do
+            if name ~= "Keybinds" then hostMods[#hostMods + 1] = name end   -- UE4SS's own, not a mod
+        end
+        table.sort(hostMods, function(a, b) return a:lower() < b:lower() end)
         if compare(peerMan) == 0 then
             peerMan = nil
             net.send("modok")

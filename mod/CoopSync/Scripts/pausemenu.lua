@@ -136,6 +136,8 @@ local function labelOf(action)
     if action == "back" then return T("back") end
     if action == "options" then return T("mp_options") end
     if action == "byhost" then return T("opt_by_host") end
+    local mod = action:match("^m:(.+)$")
+    if mod then return T("host_mod", mod) end
     local opt = action:match("^o:(.+)$")
     if opt then return options.text(opt, lobby.role() == "guest") end
     if action == "report" then return T("report_bug") end
@@ -233,7 +235,11 @@ end
 local function optionList()
     local out = {}
     for _, d in ipairs(options.DEFS) do out[#out + 1] = "o:" .. d.key end
-    if lobby.role() == "guest" then out[#out + 1] = "byhost" end
+    if lobby.role() == "guest" then
+        -- The host's mods, read only (user 2026-12-09): the guest plays with what the host loads.
+        for _, name in ipairs(require("modsync").hostMods()) do out[#out + 1] = "m:" .. name end
+        out[#out + 1] = "byhost"
+    end
     return out
 end
 

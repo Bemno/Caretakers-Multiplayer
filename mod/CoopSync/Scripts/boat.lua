@@ -951,6 +951,72 @@ local PULL_MIN_SPAN = 200
 M.mooringLines = ""
 M.mooringCables = {}
 
+-- Each line holds only its own boat (the Surface Runner, 2026-12-11): with one list
+-- for all, a line on the barge held every boat the mod knew, the Runner too wherever
+-- it lay, and it could not be driven while the barge was moored. A line belongs to
+-- the boat its socket's actor hangs on or lies in the level instance of; failing
+-- that, to the boat nearest a line end within ML.reach. In a block of its own: the
+-- main chunk is at Lua's limit of 200 locals.
+do
+local ML = { reach = 4000, owner = {}, by = {}, from = nil, at = 0 }
+
+function ML.boatOf(owner)
+    for _ = 1, 6 do
+        if not (owner and owner:IsValid()) then return nil end
+        local name = owner:GetFullName()
+        for key, b in pairs(boats) do
+            if key:sub(1, 2) == "id" and b:IsValid() and (b:GetAddress() == owner:GetAddress()
+                or name:find(b:GetFName():ToString() .. "LevelInstance", 1, true)) then
+                return key
+            end
+        end
+        owner = owner:GetAttachParentActor()
+    end
+end
+
+function ML.lineBoat(path)
+    local c = StaticFindObject(path)
+    if not (c and c:IsValid()) then return nil end
+    for _, conn in ipairs({ c.ConnectorMeshA, c.ConnectorMeshB }) do
+        local ok, key = pcall(function()
+            local s = c:GetSocket(conn)
+            return s and s:IsValid() and ML.boatOf(s:GetOwner())
+        end)
+        if ok and key then return key end
+    end
+    local best, bd
+    for _, e in ipairs({ c.SphereA:K2_GetComponentLocation(), c.SphereB:K2_GetComponentLocation() }) do
+        for key, b in pairs(boats) do
+            if key:sub(1, 2) == "id" and b:IsValid() then
+                local l = b:K2_GetActorLocation()
+                local d = (e.X - l.X) ^ 2 + (e.Y - l.Y) ^ 2
+                if d < ML.reach ^ 2 and (not bd or d < bd) then best, bd = key, d end
+            end
+        end
+    end
+    return best
+end
+
+function M.linesOf(key)
+    if ML.from ~= M.mooringCables or now() - ML.at > 1 then
+        ML.from, ML.at, ML.by = M.mooringCables, now(), {}
+        for _, path in ipairs(M.mooringCables) do
+            local o = ML.owner[path]
+            if not o or now() - o.at > 5 then
+                local ok, k = pcall(ML.lineBoat, path)
+                o = { key = ok and k or false, at = now() }
+                ML.owner[path] = o
+            end
+            if o.key then
+                ML.by[o.key] = ML.by[o.key] or {}
+                table.insert(ML.by[o.key], path)
+            end
+        end
+    end
+    return ML.by[key] or {}
+end
+end
+
 -- Pulled in as in singleplayer (user 2026-11-19): each taut line drags its socket
 -- toward its quay end and the boat follows as a rigid body. Where a point of the
 -- hull would reach the quay it stops, and the boat turns about it until a second
@@ -976,10 +1042,10 @@ local HULL_HEIGHTS = { -450, -150, 150, 400 }
 local traceColor = { R = 0, G = 0, B = 0, A = 0 }
 
 -- The taut lines: { bx, by (socket), vx, vy (its pull) }.
-local function tautLines(actor)
+local function tautLines(actor, paths)
     local bl = actor.RootComponent:K2_GetComponentLocation()
     local out = {}
-    for _, path in ipairs(M.mooringCables) do
+    for _, path in ipairs(paths) do
         local c = StaticFindObject(path)
         if c and c:IsValid() then
             local a, b = c.SphereA:K2_GetComponentLocation(), c.SphereB:K2_GetComponentLocation()
@@ -1059,8 +1125,8 @@ local function blockedPoints(actor, cx, cy, yaw, vx, vy, w, dt, skipNear)
 end
 
 -- One step of the pull: returns dx, dy, dyaw (degrees) and what happened.
-local function pullStep(actor, h, dt)
-    local lines = tautLines(actor)
+local function pullStep(actor, h, dt, paths)
+    local lines = tautLines(actor, paths)
     if #lines == 0 then return nil, "för korta" end
     local cx, cy = h.x, h.y
     local vx, vy = 0, 0
@@ -1196,7 +1262,7 @@ local function anchorRules(key, actor)
     local okS, errS = pcall(stowRaisedAnchors, key, actor, hold[key] ~= nil)
     if not okS then log("båt %s: ankarstuvning: %s", key, tostring(errS)) end
     firstRuleAt[key] = firstRuleAt[key] or now()
-    if #M.mooringCables > 0 then
+    if #M.linesOf(key) > 0 then
         if loadHold[key] == nil and now() - firstRuleAt[key] < LOAD_DECIDE then
             local okD, down = pcall(anyAnchorDown, key, actor)
             loadHold[key] = okD and down or false
@@ -1209,7 +1275,7 @@ local function anchorRules(key, actor)
     local on = math.abs(control(actor, "GetThrottleActual")) > ANCHOR_THROTTLE
     -- Only throttle given in this session: a boat saved with the lever forward had its
     -- anchors lifted as soon as the world loaded (issue #4 point 9, 2026-12-05).
-    if on and throttleOn[key] == false and #M.mooringCables == 0 then
+    if on and throttleOn[key] == false and #M.linesOf(key) == 0 then
         anchorLiftAt[key] = nil
         keepAnchorsUp(key, actor, "gas")
     end
@@ -1252,7 +1318,7 @@ local function softRelease()
         local b = live and body(actor)
         if not live then
             soft[key] = nil
-        elseif restartAnchors[key] and not M.moored then
+        elseif restartAnchors[key] and #M.linesOf(key) == 0 then
             restartAnchors[key] = nil
             local okA, nA = pcall(restartRaisedAnchors, key)
             log("båt %s: uppdragna ankare lossade och i vila under spolen: %s", key, tostring(nA))
@@ -1308,8 +1374,10 @@ local function updateHold(key, actor, driving)
     end
     -- A line moved to another bollard leaves the boat without lines for a moment; let
     -- go and taken again, the hull got physics back each time and was knocked (2026-11-19).
+    local lines = M.linesOf(key)
+    local moored = #lines > 0
     local h0 = hold[key]
-    if h0 and not M.native and not M.moored then
+    if h0 and not M.native and not moored then
         h0.zeroSince = h0.zeroSince or now()
         if now() - h0.zeroSince < RELEASE_GRACE then return end
     elseif h0 then
@@ -1319,7 +1387,7 @@ local function updateHold(key, actor, driving)
     -- put while a line is in. Released, the hull got physics against taut lines
     -- and was thrown about (12 m/s, 27 degrees, 1.3 m too deep). Only when every
     -- line is out does the boat go, driven or not.
-    if not M.moored or M.native then
+    if not moored or M.native then
         if hold[key] then
             hold[key] = nil
             setHullPhysics(key, actor, true)
@@ -1349,7 +1417,7 @@ local function updateHold(key, actor, driving)
     -- Taken over at the quay the hull search was still throttled, the hull kept
     -- simulating against the quay and lost health in that game only (2026-11-21).
     if not hulls[key] then setHullPhysics(key, actor, false, true) end
-    local count = #M.mooringCables
+    local count = #lines
     if count ~= h.lines then
         if count >= 2 and h.lines < 2 then h.twoSince = now() end
         if count < 2 then h.twoSince = nil end
@@ -1370,7 +1438,7 @@ local function updateHold(key, actor, driving)
     local dt = math.min(now() - (h.pt or now()), 0.4)
     h.pt = now()
     h.px, h.py, h.pyaw = h.x, h.y, h.yaw
-    local okP, dx, dy, dyaw, what = pcall(pullStep, actor, h, dt)
+    local okP, dx, dy, dyaw, what = pcall(pullStep, actor, h, dt, lines)
     if not okP then
         if not h.pullErr then h.pullErr = true log("båt %s: dragningen: %s", key, tostring(dx)) end
         return
@@ -1408,7 +1476,7 @@ local function holdAll()
             -- Not while still moored: the follower turns it off again for a held boat, and the
             -- second on against the quay shook the boat at each handover (2026-11-22);
             -- follow() turns it on when the other game lets go.
-            if actor and actor:IsValid() and not M.moored then
+            if actor and actor:IsValid() and #M.linesOf(key) == 0 then
                 pcall(setHullPhysics, key, actor, true)
                 pcall(stillBody, actor)
             end
@@ -1898,7 +1966,7 @@ function M.describe()
             local okA, anch = pcall(function() return b.AnchorsDropped end)
             out[#out + 1] = string.format("%s lutning %.0f/%.0f grader (pitch/roll), fart %.0f cm/s, ankare %s, %s%s",
                 key, RotP(r) or 0, r.Roll, math.sqrt(v.X ^ 2 + v.Y ^ 2 + v.Z ^ 2), okA and tostring(anch) or "?",
-                M.peerControls(key) and "den andra styr" or "jag styr", M.moored and string.format(", förtöjd med %d linor", #M.mooringCables) or "")
+                M.peerControls(key) and "den andra styr" or "jag styr", #M.linesOf(key) > 0 and string.format(", förtöjd med %d linor", #M.linesOf(key)) or "")
         end
     end
     return #out > 0 and table.concat(out, "; ") or "ingen båt"
@@ -1912,12 +1980,12 @@ end
 -- on the quay on its lines and lost health the host's never did (user 2026-11-22).
 local GUARD_AFTER = 30
 local HEALTH_SEND = 2
-local guardUntil, guardHealth, healthSent = 0, {}, {}
+local guardUntil, guardHealth, healthSent = {}, {}, {}
 local function guardHull()
-    if M.moored then guardUntil = now() + GUARD_AFTER end
-    local on = now() < guardUntil
     for key, actor in pairs(boats) do
         if key:sub(1, 2) == "id" and actor:IsValid() then
+            if #M.linesOf(key) > 0 then guardUntil[key] = now() + GUARD_AFTER end
+            local on = now() < (guardUntil[key] or 0)
             local d = actor.DestructibleObjectComponent
             local hs = healthSent[key]
             if d and d:IsValid() and not M.peerControls(key) and (not hs or now() - hs.t > HEALTH_SEND) then
@@ -2048,12 +2116,12 @@ function M.claim(why)
                 -- line, no hold here meant no release, the anchors stayed fastened from an
                 -- earlier hold and flew off with the boat (2026-11-22). Let go, the hold
                 -- releases it the usual way.
-                if M.moored then
+                if #M.linesOf(key) > 0 then
                     if not hold[key] then startHold(key, actor, true) end
                 else
                     setHullPhysics(key, actor, true)
                     inheritMotion(key, actor)
-                    if #M.mooringCables == 0 then restartRaisedAnchors(key) end
+                    restartRaisedAnchors(key)
                 end
                 net.send("bclaim", key)
                 sendState(key, actor, false)
@@ -2135,7 +2203,7 @@ function M.reset()
     firstRuleAt, loadHold = {}, {}
     liftTimes, anchorRestUntil, anchorHeld, moduleHeld = {}, {}, {}, {}
     wantControls, lastControls, lastControlSend, orderedPawn, lastRel = {}, {}, 0, nil, nil
-    guardUntil, guardHealth, healthSent = 0, {}, {}
+    guardUntil, guardHealth, healthSent = {}, {}, {}
 end
 
 return M

@@ -316,12 +316,16 @@ local function hookBurst()
     burstHooked = true
     local ok, err = pcall(RegisterHook, target, function(ctx, full)
         pcall(function()
+            -- The guest's own bursts count only alone far from the host, where its hits
+            -- are not forwarded: the host's sack stood whole and came back after save
+            -- and load (GitHub #4 point 5).
+            if not isHost and not require("alone").on() then return end
             local egg = ctx:get()
             -- Fully destroyed, the actor is gone (renamed) by now: "borta" in props.lua takes it away.
             if not (egg and egg:IsValid()) or not egg:GetFName():ToString():find("EggSack", 1, true) then return end
             local okF, f = pcall(function() return full:get() end)
             net.send("swed", pathOf(egg), (okF and f) and "1" or "0")
-            log("svärm: äggsäck %s sprack, till gästen", pathOf(egg):match("[^.]+$"))
+            log("svärm: äggsäck %s sprack, till %s", pathOf(egg):match("[^.]+$"), isHost and "gästen" or "värden")
         end)
     end)
     log("svärm: sprickkrok %s", ok and "ok" or tostring(err))
@@ -423,7 +427,8 @@ function M.tick()
     startedAt = startedAt or now()
     local h = handler()
     if not h then return end
-    if isHost then hookBurst() hostScan(h) else guestScan(h) end
+    hookBurst()
+    if isHost then hostScan(h) else guestScan(h) end
 end
 
 function M.handle(msg)
@@ -521,13 +526,12 @@ function M.handle(msg)
         end
         return true
     elseif kind == "swed" then
-        if isHost then return true end
         local egg = StaticFindObject(msg[3])
         if not (egg and egg:IsValid()) then log("svärm: sprucken äggsäck %s finns inte här", tostring(msg[3])) return true end
         local okD, done = pcall(function() return egg.EggSackInfo.bDestroyed end)
         if okD and done then return true end
         local ok, err = pcall(function() egg:DestroyEgg(msg[4] == "1") end)
-        log("svärm: äggsäck %s sprack hos värden: %s", msg[3]:match("[^.]+$"), ok and "spräckt här" or tostring(err))
+        log("svärm: äggsäck %s sprack hos %s: %s", msg[3]:match("[^.]+$"), isHost and "gästen" or "värden", ok and "spräckt här" or tostring(err))
         return true
     elseif kind == "swk" then
         if not isHost then return true end

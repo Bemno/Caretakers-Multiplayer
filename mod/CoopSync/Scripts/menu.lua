@@ -294,7 +294,7 @@ local function entries()
         else
             for _, m in ipairs(list) do
                 local name = m.name
-                add((modsync.ticked(name) and "[x] " or "[  ] ") .. name .. (m.version ~= "" and ("  v" .. m.version) or ""),
+                add((modsync.ticked(name) and "[x] " or "[  ] ") .. modsync.label(name) .. (m.version ~= "" and ("  v" .. m.version) or ""),
                     function() modsync.toggle(name) end)
             end
         end

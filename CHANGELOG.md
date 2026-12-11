@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.54 — 2026-12-11
+
+Fixes for crates on the moored boat, junk on land, far-away egg sacks and the Surface Runner, and pak mods in the Mods menu. Still a beta for 2 players; feedback is very welcome.
+
+- A crate player 2 sets down on the moored boat no longer falls through the deck while the lines pull the boat in
+- Junk on the ground at a new place is the same for both players and no longer vanishes or doubles for player 2
+- An egg sack player 2 bursts far from player 1 stays burst for both, also after save and load
+- Mooring the barge no longer freezes the Surface Runner; it can be driven and follows for the other player
+- Multiplayer options > Mods… also lists pak mods and AssetBridge and switches them on and off (takes effect after a restart)
+- Player 2 sees the host's mods in Esc > Multiplayer options
+
 ## 0.2.53 — 2026-12-10
 
 Creatures that player 2 kills far from player 1 now stay dead for both. Still a beta for 2 players; feedback is very welcome.

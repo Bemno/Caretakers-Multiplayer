@@ -211,3 +211,59 @@ def test_set_enabled_flips_marker_and_mods_txt(tmp_path):
     lines = (mods / "mods.txt").read_text(encoding="utf-8").splitlines()
     assert lines == ["; keep", "A : 0", "B : 1", "Keybinds : 1"]
     assert modpack.set_enabled(str(mods), ["B"]) == []
+
+
+def _game(tmp_path):
+    """A game folder like the real one: <project>/Binaries/Win64/ue4ss/Mods and Content/Paks/~mods."""
+    proj = tmp_path / "Voyage"
+    mods = proj / "Binaries" / "Win64" / "ue4ss" / "Mods"
+    mods.mkdir(parents=True)
+    paks = proj / "Content" / "Paks" / "~mods"
+    paks.mkdir(parents=True)
+    return proj, mods, paks
+
+
+def test_catalog_lists_pak_mods_and_assetbridge(tmp_path):
+    proj, mods, paks = _game(tmp_path)
+    _mod(mods, "Lua")
+    for ext in (".pak", ".utoc", ".ucas"):
+        (paks / ("Big_P" + ext)).write_bytes(b"x")
+    (paks / "CableOrganizer").mkdir()
+    (paks / "AssetBridge").mkdir()
+    off = proj / "Content" / "~mods.av"
+    off.mkdir()
+    (off / "Old_P.pak").write_bytes(b"x")
+    (proj / "Binaries" / "Win64" / "version.dll").write_bytes(b"MZ..AssetBridge..")
+    got = {n: on for n, on, _v in modpack.catalog(str(mods))}
+    assert got == {"Lua": True, "dll:AssetBridge": True, "pak:Big_P": True, "pak:CableOrganizer": True, "pak:Old_P": False}
+
+
+def test_a_foreign_version_dll_is_not_listed(tmp_path):
+    proj, mods, _paks = _game(tmp_path)
+    (proj / "Binaries" / "Win64" / "version.dll").write_bytes(b"MZ other proxy")
+    assert [n for n, _on, _v in modpack.catalog(str(mods))] == []
+
+
+def test_set_enabled_moves_paks_and_renames_the_bridge(tmp_path):
+    proj, mods, paks = _game(tmp_path)
+    _mod(mods, "Lua")
+    for ext in (".pak", ".utoc", ".ucas"):
+        (paks / ("Big_P" + ext)).write_bytes(b"x")
+    (paks / "CableOrganizer").mkdir()
+    (paks / "CableOrganizer" / "c.pak").write_bytes(b"x")
+    (paks / "AssetBridge").mkdir()
+    win64 = proj / "Binaries" / "Win64"
+    (win64 / "version.dll").write_bytes(b"AssetBridge")
+    off = proj / "Content" / "~mods.av"
+    changed = modpack.set_enabled(str(mods), ["Lua", "pak:CableOrganizer"])
+    assert sorted(changed) == ["dll:AssetBridge", "pak:Big_P"]
+    assert not (win64 / "version.dll").exists() and (win64 / "version.dll.av").exists()
+    assert sorted(os.listdir(paks)) == ["CableOrganizer"]
+    assert sorted(os.listdir(off)) == ["AssetBridge", "Big_P.pak", "Big_P.ucas", "Big_P.utoc"]
+    got = {n: on for n, on, _v in modpack.catalog(str(mods))}
+    assert got == {"Lua": True, "dll:AssetBridge": False, "pak:Big_P": False, "pak:CableOrganizer": True}
+    changed = modpack.set_enabled(str(mods), ["Lua", "pak:CableOrganizer", "pak:Big_P", "dll:AssetBridge"])
+    assert sorted(changed) == ["dll:AssetBridge", "pak:Big_P"]
+    assert (win64 / "version.dll").exists()
+    assert sorted(os.listdir(paks)) == ["AssetBridge", "Big_P.pak", "Big_P.ucas", "Big_P.utoc", "CableOrganizer"]
+    assert modpack.set_enabled(str(mods), ["Lua", "pak:CableOrganizer", "pak:Big_P", "dll:AssetBridge"]) == []

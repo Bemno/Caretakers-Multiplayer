@@ -290,8 +290,127 @@ def version_of(mods_dir, name):
     return ""
 
 
+# Pak mods and AssetBridge (user 2026-12-09): a pak mod is mounted at the start of the
+# game when it lies under Content/Paks, so one switched off is moved out of Paks to
+# Content/~mods.av. AssetBridge is a version.dll proxy next to the game's exe; off, it
+# is renamed version.dll.av, and the pak it builds at each start (~mods/AssetBridge)
+# goes out with it. Their menu names carry the kind: pak:<name>, dll:AssetBridge.
+PAK_PREFIX, DLL_PREFIX = "pak:", "dll:"
+PAK_EXTS = (".pak", ".utoc", ".ucas", ".sig")
+BRIDGE = "AssetBridge"
+
+
+def _game_dirs(mods_dir):
+    """(Win64, Content) from ue4ss/Mods: Mods -> ue4ss -> Win64 -> Binaries -> <project>."""
+    win64 = os.path.dirname(os.path.dirname(os.path.abspath(mods_dir)))
+    content = os.path.join(os.path.dirname(os.path.dirname(win64)), "Content")
+    return win64, content
+
+
+def _pak_dirs(mods_dir):
+    _win64, content = _game_dirs(mods_dir)
+    return os.path.join(content, "Paks", "~mods"), os.path.join(content, "~mods.av")
+
+
+def _pak_units(folder):
+    """name -> [entries]: a sub folder is one mod, loose files go together by stem."""
+    units = {}
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return units
+    for fn in names:
+        path = os.path.join(folder, fn)
+        if os.path.isdir(path):
+            if fn != BRIDGE and not fn.startswith("."):
+                units.setdefault(fn, []).append(fn)
+        else:
+            stem, ext = os.path.splitext(fn)
+            if ext.lower() in PAK_EXTS:
+                units.setdefault(stem, []).append(fn)
+    return units
+
+
+def _is_bridge(dll):
+    try:
+        with open(dll, "rb") as f:
+            return BRIDGE.encode() in f.read()
+    except OSError:
+        return False
+
+
+def _bridge_state(mods_dir):
+    """True on, False off, None when AssetBridge is not installed."""
+    win64, _content = _game_dirs(mods_dir)
+    dll = os.path.join(win64, "version.dll")
+    if os.path.exists(dll):
+        return True if _is_bridge(dll) else None
+    return False if _is_bridge(dll + ".av") else None
+
+
+def _extra_catalog(mods_dir):
+    out = []
+    bridge = _bridge_state(mods_dir)
+    if bridge is not None:
+        out.append((DLL_PREFIX + BRIDGE, bridge, ""))
+    on_dir, off_dir = _pak_dirs(mods_dir)
+    on, off = _pak_units(on_dir), _pak_units(off_dir)
+    for name in sorted(set(on) | set(off), key=str.lower):
+        out.append((PAK_PREFIX + name, name in on, ""))
+    return out
+
+
+def _move(src_dir, dst_dir, entries):
+    os.makedirs(dst_dir, exist_ok=True)
+    for fn in entries:
+        dst = os.path.join(dst_dir, fn)
+        if os.path.exists(dst):
+            if os.path.isdir(dst):
+                shutil.rmtree(dst, ignore_errors=True)
+            else:
+                os.remove(dst)
+        os.replace(os.path.join(src_dir, fn), dst)
+
+
+def _set_extra(mods_dir, wanted):
+    changed = []
+    win64, _content = _game_dirs(mods_dir)
+    on_dir, off_dir = _pak_dirs(mods_dir)
+    bridge = _bridge_state(mods_dir)
+    if bridge is not None and (DLL_PREFIX + BRIDGE in wanted) != bridge:
+        dll = os.path.join(win64, "version.dll")
+        off = dll + ".av"
+        try:
+            if bridge:
+                os.replace(dll, off)
+                if os.path.isdir(os.path.join(on_dir, BRIDGE)):
+                    _move(on_dir, off_dir, [BRIDGE])
+            else:
+                os.replace(off, dll)
+                if os.path.isdir(os.path.join(off_dir, BRIDGE)):
+                    _move(off_dir, on_dir, [BRIDGE])
+            changed.append(DLL_PREFIX + BRIDGE)
+        except OSError:
+            pass
+    on, off = _pak_units(on_dir), _pak_units(off_dir)
+    for name in sorted(set(on) | set(off)):
+        want = PAK_PREFIX + name in wanted
+        try:
+            if want and name in off and name not in on:
+                _move(off_dir, on_dir, off[name])
+            elif not want and name in on:
+                _move(on_dir, off_dir, on[name])
+            else:
+                continue
+        except OSError:
+            continue
+        changed.append(PAK_PREFIX + name)
+    return changed
+
+
 def catalog(mods_dir):
-    """Every mod folder here, loaded or not: [(name, on, version)]. The menu's list."""
+    """Every mod folder here, loaded or not, then AssetBridge and the pak mods:
+    [(name, on, version)]. The menu's list."""
     out = []
     try:
         names = os.listdir(mods_dir)
@@ -302,7 +421,7 @@ def catalog(mods_dir):
         if name in SKIP or name in HIDDEN or name.startswith(".") or not os.path.isdir(os.path.join(mods_dir, name)):
             continue
         out.append((name, name in on, version_of(mods_dir, name)))
-    return out
+    return out + _extra_catalog(mods_dir)
 
 
 def set_enabled(mods_dir, names_on):
@@ -310,9 +429,10 @@ def set_enabled(mods_dir, names_on):
     in mods.txt first, then the marker file, so both are kept in step. Takes effect at the
     next start of the game. Returns the names whose state changed."""
     wanted = set(names_on)
-    changed = []
-    known = {n for n, _on, _v in catalog(mods_dir)}
-    for name, was_on, _v in catalog(mods_dir):
+    changed = _set_extra(mods_dir, wanted)
+    folders = [e for e in catalog(mods_dir) if not e[0].startswith((PAK_PREFIX, DLL_PREFIX))]
+    known = {n for n, _on, _v in folders}
+    for name, was_on, _v in folders:
         want = name in wanted
         folder = os.path.join(mods_dir, name)
         marker, off = os.path.join(folder, MARKER), os.path.join(folder, MARKER_OFF)
