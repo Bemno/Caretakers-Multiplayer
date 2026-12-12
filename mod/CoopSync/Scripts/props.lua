@@ -267,6 +267,7 @@ end
 -- and still counts when it goes.
 local PLAYER_CLASS = "BP_FirstPersonCharacter_New_C"
 local function onPlayerBody(actor)
+    if not actor then return false end
     local ok, res = pcall(function() return actor:GetFName():ToString():find(PLAYER_CLASS, 1, true) ~= nil end)
     return ok and res
 end
@@ -736,6 +737,9 @@ local function weldInto(comp, parent)
     end
     pcall(function() comp:SetCollisionEnabled(3) end)
     pcall(function() comp:SetSimulatePhysics(true) end)
+    -- Ignoring the hull before the weld: a piece overlapping the deck pushed the
+    -- hull it was welded into (GitHub #14).
+    setWelded(comp, true)
     -- WeldPrimitive only welds into a hull with physics on; a moored boat's hull has
     -- it off, and the crate was only attached, without physics or the hull's body
     -- (13 435 of 13 559 welds in player logs). On just for the call: the weld stays
@@ -766,6 +770,7 @@ local function weldInto(comp, parent)
         hp and hp:IsValid() and hp:GetFName():ToString() or "-")
     return alive.of(pa) and pa:GetAddress() == parent:GetAddress(), welded
 end
+M.weldInto = weldInto
 
 -- b: the boat when the caller knows it (a built module hangs on it, at the bow
 -- or on a wall outside boatAt's deck box).
@@ -917,6 +922,15 @@ local function watchTick(id, w)
         return
     end
     log("låda %s slutar bevakas efter %s: %s", id, w.still >= REST_TICKS and "stilla" or "tiden", where(comp))
+    -- Our own prop the game chose not to weld (askew against the deck) is left to
+    -- the game: welding it here launched the anchored boat 5 m up onto the pier
+    -- (GitHub #14, 0.2.55).
+    if w.own then
+        sendProp(id, comp)
+        net.send("rest", id)
+        log("egen låda %s ligger still, svetsas inte av oss", id)
+        return
+    end
     local hull = b and deckBoat(l, comp:GetOwner()) and hullOf(b)
     -- Attached with welding, like the game's own welded crates. WeldPrimitive
     -- welded its second argument into the first: the boat into the crate.
@@ -934,8 +948,8 @@ end
 -- guest's frozen drop until it rests and is welded.
 function M.onBoat(l) return boatAt(l) ~= nil end
 M.boatAt = boatAt
-function M.watch(id, comp)
-    watching[id] = { comp = comp, untilT = now() + WATCH_SECONDS, still = 0 }
+function M.watch(id, comp, own)
+    watching[id] = { comp = comp, untilT = now() + WATCH_SECONDS, still = 0, own = own }
 end
 
 local THROWN_SPEED = 150  -- cm/s; slower is set down, not thrown
@@ -1214,7 +1228,8 @@ local function pollBoxes()
             boxSeen[addr] = { key = key, p = p }
             if not o or boxBusy(root) or (boxQuiet[addr] or 0) > now() then return end
             -- Stowed on a back it moves with the character: not an F move.
-            if onPlayerBody(root:GetAttachParent() and root:GetAttachParent():GetOwner()) then return end
+            local parent = root:GetAttachParent()
+            if onPlayerBody(parent and parent:IsValid() and parent:GetOwner()) then return end
             local d = math.sqrt((p.X - o.p.X) ^ 2 + (p.Y - o.p.Y) ^ 2 + (p.Z - o.p.Z) ^ 2)
             if key == o.key and d < BOX_MOVE then return end
             -- A box that fell or was knocked is physics; F places it still.
