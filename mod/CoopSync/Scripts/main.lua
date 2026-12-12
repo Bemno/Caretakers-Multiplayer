@@ -25,6 +25,32 @@ RegisterHook = function(name, fn, ...)
     end, ...)
 end
 
+-- A StaticFindObject that misses costs ~21 ms (UE4SS then walks every object), a
+-- hit nothing. Kept paths of level actors go stale when a level loads again or the
+-- actor goes: the guest lost 30 ms a second to them after the host had been far
+-- away, and the host's boat 100 ms a tick (bench 2026-12-12). A level object's
+-- miss is remembered for MISS_KEEP s; assets and classes (LoadAsset) are not.
+do
+    local rawFind, missed, nMissed = StaticFindObject, {}, 0
+    local MISS_KEEP = 2
+    StaticFindObject = function(path, ...)
+        if type(path) ~= "string" or not path:find(":PersistentLevel.", 1, true) then return rawFind(path, ...) end
+        local m = missed[path]
+        if m and os.clock() - m.t < MISS_KEEP then return m.o end
+        local o = rawFind(path, ...)
+        if o and o:IsValid() then
+            if m then missed[path], nMissed = nil, nMissed - 1 end
+            return o
+        end
+        if not m then
+            if nMissed >= 2000 then missed, nMissed = {}, 0 end
+            nMissed = nMissed + 1
+        end
+        missed[path] = { t = os.clock(), o = o }
+        return o
+    end
+end
+
 local UEHelpers = require("UEHelpers")
 local net = require("net")
 local spy = require("spy")

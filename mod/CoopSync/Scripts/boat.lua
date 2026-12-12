@@ -83,8 +83,24 @@ local ANCHOR_IN_ROOT = { Translation = { X = 58, Y = 188, Z = -62 }, Rotation = 
     Scale3D = { X = 1, Y = 1, Z = 1 } }
 local anchorParts = {}      -- key -> { { anchor = path, root = path } }
 
+-- The cached paths go stale when the boat's level instance is loaded again (the
+-- player far away and back): StaticFindObject on a missing path took 8-17 ms, and
+-- the anchor rules looked up eight of them each tick, 100 ms a tick for the
+-- host alone until the game restarted (bench 2026-12-12). Checked once a second.
 local function findAnchors(key, actor)
-    local list, seen = {}, {}
+    local old = anchorParts[key]
+    if old and now() - old.at < 1 then return old end
+    if old then
+        old.at = now()
+        local first = old[1]
+        if first then
+            local m = StaticFindObject(first.module)
+            if m and m:IsValid() then return old end
+        elseif key:sub(1, 2) ~= "id" then
+            return old
+        end
+    end
+    local list, seen = { at = now() }, {}
     local hull = actor.RootComponent
     for i = 0, hull:GetNumChildrenComponents() - 1 do
         pcall(function()
@@ -104,8 +120,8 @@ local function findAnchors(key, actor)
             if part.anchor and part.root then list[#list + 1] = part end
         end)
     end
+    if not old or #old ~= #list then log("båt %s: %d ankare", key, #list) end
     anchorParts[key] = list
-    log("båt %s: %d ankare", key, #list)
     return list
 end
 
@@ -123,7 +139,7 @@ end
 -- only the host's game knew of (player report 29/11).
 local function moduleAnchors(key, actor)
     local out = {}
-    for _, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+    for _, part in ipairs(findAnchors(key, actor)) do
         if part.module then out[#out + 1] = part.module:match("[^%.]+$") .. "=" .. (anchorDown(part) and 1 or 0) end
     end
     return table.concat(out, ",")
@@ -143,7 +159,7 @@ end
 -- 0.2.6's boat.lua with the rest of the mod moved it).
 local function stowRaisedAnchors(key, actor, moored)
     local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
-    for _, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+    for _, part in ipairs(findAnchors(key, actor)) do
         if not part.held and part.module and not anchorDown(part) then
             local a, r = StaticFindObject(part.anchor), StaticFindObject(part.root)
             if a and a:IsValid() and r and r:IsValid() then
@@ -181,7 +197,7 @@ local function stowRaisedAnchors(key, actor, moored)
 end
 
 local function holdAnchors(key, actor)
-    local list = anchorParts[key] or findAnchors(key, actor)
+    local list = findAnchors(key, actor)
     local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
     for _, part in ipairs(list) do
         local a, r = StaticFindObject(part.anchor), StaticFindObject(part.root)
@@ -447,6 +463,22 @@ local function sendState(key, actor, driving)
     -- clock at the call the speed of a boat at 9 m/s swung 60-500 cm/s back and forth
     -- every send and was logged as jolts (player report 2026-12-02, 0.2.30).
     local st = M.frameNow()
+    -- When the host came back from 5.5 km away the hull read (0, 0) for one to a
+    -- few seconds while the boat's level loaded again; sent, the guest's boat, the
+    -- guest and everything on deck went to the world's origin: the guest's game
+    -- crashed (2 of 3 trips), or sent the deck's loot as 164 drops and its
+    -- furniture as gone (bench 2026-12-12). A step over 20 m is held back for a
+    -- second, and for as long as the hull stands at the origin.
+    if prev and not h then
+        local dx, dy = l.X - prev.l.X, l.Y - prev.l.Y
+        if dx * dx + dy * dy > 2000 * 2000 and (st - prev.t < 1 or (math.abs(l.X) < 500 and math.abs(l.Y) < 500)) then
+            if not prev.heldBack then
+                prev.heldBack = true
+                log("båt %s: läget hoppade %.0f m på en bildruta (%.0f %.0f), skickas inte", key, math.sqrt(dx * dx + dy * dy) / 100, l.X, l.Y)
+            end
+            return
+        end
+    end
     local v, w = measure(key, l, r, st)
     -- tested 2026-11-17: with both players aboard the moored boat it jolts now
     -- and then (the quay jumps for the host). A sudden change of the hull's
@@ -480,7 +512,7 @@ local function followModuleAnchors(key, actor, list)
     local held = moduleHeld[key] or {}
     moduleHeld[key] = held
     local byName = {}
-    for _, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+    for _, part in ipairs(findAnchors(key, actor)) do
         if part.module then byName[part.module:match("[^%.]+$")] = part end
     end
     for name, v in list:gmatch("([^,=]+)=(%d)") do
@@ -605,7 +637,11 @@ local function sample(key, buf)
     local r = M.rawSample(key, buf, renderT)
     -- A copy: the raw sample may be an entry of the buffer itself.
     local p = { x = r.x, y = r.y, z = r.z, pitch = r.pitch, yaw = r.yaw, roll = r.roll }
-    local okF, x, y, yaw = pcall(fitLine, buf, renderT)
+    -- Past the last pose only as far as rawSample goes: while the host's game hung
+    -- in a load (1.7 s between sends) the line ran on 1.8 s, the boat drifted 13.5 m,
+    -- snapped back, and the guest standing on it fell into the hull (bench 2026-12-12).
+    local last = buf[#buf]
+    local okF, x, y, yaw = pcall(fitLine, buf, last and math.min(renderT, last.st + 0.3) or renderT)
     if okF and x then p.x, p.y, p.yaw = x, y, yaw end
     return p
 end
@@ -1217,7 +1253,7 @@ local function keepAnchorsUp(key, actor, why)
         lifted = lifted + 1
         what[#what + 1] = "båten"
     end
-    for i, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+    for i, part in ipairs(findAnchors(key, actor)) do
         pcall(function()
             local m = part.module and StaticFindObject(part.module)
             local comp = m and m:IsValid() and m.VoyageAnchor
@@ -1252,7 +1288,7 @@ local firstRuleAt, loadHold = {}, {}
 local function anyAnchorDown(key, actor)
     local ok, down = pcall(function() return actor.AnchorsDropped end)
     if ok and down then return true end
-    for _, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+    for _, part in ipairs(findAnchors(key, actor)) do
         if part.module and anchorDown(part) then return true end
     end
     return false
@@ -2176,6 +2212,12 @@ function M.handle(msg)
     if not clockOffset[key] or off < clockOffset[key] then clockOffset[key] = off end
     local buf = (prev and prev.buf) or {}
     if #buf > 0 and st < buf[#buf].st - 5 then buf = {} end   -- sender restarted
+    -- A hull read at the origin while its level loads again (see sendState), from
+    -- a sender without that check: not followed.
+    local last = buf[#buf]
+    if last and math.abs(n[4]) < 500 and math.abs(n[5]) < 500 and (last.x - n[4]) ^ 2 + (last.y - n[5]) ^ 2 > 2000 * 2000 then
+        return true
+    end
     buf[#buf + 1] = { st = st, off = off, x = n[4], y = n[5], z = n[6], pitch = n[7] or 0, yaw = n[8], roll = n[9] or 0 }
     while #buf > 30 do table.remove(buf, 1) end
     remote[key] = {

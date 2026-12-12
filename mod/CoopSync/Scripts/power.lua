@@ -1890,6 +1890,41 @@ local function isCopyOf(c)
     return pc and pc:IsValid() and copies[tostring(pc.PersistentUniqueId)] or false
 end
 
+local FZ = { list = {}, MOVE = 8, checked = 0, followAt = -100 }   -- list: key -> { path, at = ends }, copies held still
+
+-- A cable on a boat is sent in the boat's frame with the boat's key. In world
+-- coordinates every shape on a moving boat counted as moved and was sent every 3 s,
+-- and the copy was written where the sender's boat had been a moment before: up to
+-- metres off on a boat under way, into the hull and walls (GitHub #4, cables
+-- through the map; cable extenders hanging in loops, 2026-12-11).
+FZ.KML = "/Script/Engine.Default__KismetMathLibrary"
+
+function FZ.boatOf(c)
+    local boat = require("boat")
+    for _, conn in ipairs({ c.ConnectorMeshA, c.ConnectorMeshB }) do
+        local s = c:GetSocket(conn)
+        if s and s:IsValid() then
+            local o = s:GetOwner()
+            for _ = 1, 6 do
+                if not (o and o:IsValid()) then break end
+                if boat.isBoat(o) then return o end
+                o = o:GetAttachParentActor()
+            end
+        end
+    end
+end
+
+function FZ.toFrame(pts, b, inverse)
+    local kml, t = StaticFindObject(FZ.KML), b:GetTransform()
+    local out = {}
+    for i, p in ipairs(pts) do
+        local v = { X = p.X, Y = p.Y, Z = p.Z }
+        local r = inverse and kml:InverseTransformLocation(t, v) or kml:TransformLocation(t, v)
+        out[i] = { X = r.X, Y = r.Y, Z = r.Z }
+    end
+    return out
+end
+
 local function sendShapes()
     if #shapeQueue == 0 then
         if now() - lastShapeRound < SHAPE_EVERY then return end
@@ -1908,13 +1943,18 @@ local function sendShapes()
             if a == "-" or b == "-" then return end
             local pts = pointsOf(c)
             if #pts < 2 then return end
+            local b = FZ.boatOf(c)
+            if b then
+                pts = FZ.toFrame(pts, b, true)
+                pts.boat = require("boat").keyOf(b)
+            end
             local last = shapeSent[key]
             if last and not moved(pts, last.pts) and now() - last.at < SHAPE_AGAIN then return end
-            if not last then log("kabel %s: form skickad, %d punkter", key, #pts) end
+            if not last then log("kabel %s: form skickad, %d punkter%s", key, #pts, pts.boat and (" i båtens ram " .. pts.boat) or "") end
             shapeSent[key] = { pts = pts, at = now() }
             local parts = {}
             for i, p in ipairs(pts) do parts[i] = string.format("%.0f,%.0f,%.0f", p.X, p.Y, p.Z) end
-            net.send("cshape", key, table.concat(parts, ";"))
+            net.send("cshape", key, table.concat(parts, ";"), pts.boat or "")
         end)
         if not okS and not shapeErrLogged then
             shapeErrLogged = true
@@ -1947,12 +1987,25 @@ local shapeSkip = {}         -- key -> until time: copies made again after a fai
 -- boat a written copy is frozen (bDisableSimulation, set before writing or the engine
 -- moved the points once more) and thawed when an end moves, so it does not settle anew
 -- and twitch; on the boat it keeps simulating, the hull moves under it.
-local FZ = { list = {}, MOVE = 8, checked = 0, followAt = -100 }   -- list: key -> { path, at = ends }, copies held still
+
+-- Where the copy's ends are: the sockets they are plugged into. The end spheres of a
+-- frozen copy stay put when the socket's module is carried off, so watching them never
+-- thawed it, and its plugs hung in the air where the module had been (tomkocz420
+-- 2026-12-11, a row of plugs at hand height over the extenders on the floor).
+function FZ.endPoint(c, conn, sphere)
+    local okS, s = pcall(function() return c:GetSocket(conn) end)
+    if okS and s and s:IsValid() then return s:K2_GetComponentLocation() end
+    return sphere:K2_GetComponentLocation()
+end
 
 function FZ.ends(c)
-    local a, b = c.SphereA:K2_GetComponentLocation(), c.SphereB:K2_GetComponentLocation()
+    local a, b = FZ.endPoint(c, c.ConnectorMeshA, c.SphereA), FZ.endPoint(c, c.ConnectorMeshB, c.SphereB)
     return { a.X, a.Y, a.Z, b.X, b.Y, b.Z }
 end
+
+-- Ends further apart than this from the other's shape: the modules do not stand the
+-- same in the two games, and the copy is left to the engine rather than frozen.
+FZ.FIT = 50
 
 function FZ.onBoat(c)
     for _, conn in ipairs({ c.ConnectorMeshA, c.ConnectorMeshB }) do
@@ -1997,22 +2050,45 @@ function FZ.thawMoved()
     end
 end
 
+-- The shape is bent so its ends sit on this copy's own ends: written as sent, a copy
+-- whose modules stood elsewhere here got its plugs where the other's were.
 function FZ.write(key, c, pts, freeze)
     local cc = c.Cable
-    if freeze then cc.bDisableSimulation = true end
     local ps = cc.Particles
     local n = #ps
     if n < 2 then return false end
-    local a = c.SphereA:K2_GetComponentLocation()
-    local function d2(p) return (p.X - a.X) ^ 2 + (p.Y - a.Y) ^ 2 + (p.Z - a.Z) ^ 2 end
-    local rev = d2(pts[#pts]) < d2(pts[1])
+    local e = FZ.ends(c)
+    local a, b = { X = e[1], Y = e[2], Z = e[3] }, { X = e[4], Y = e[5], Z = e[6] }
+    local function d2(p, q) return (p.X - q.X) ^ 2 + (p.Y - q.Y) ^ 2 + (p.Z - q.Z) ^ 2 end
+    local rev = d2(pts[#pts], a) < d2(pts[1], a)
+    local first, last = pts[rev and #pts or 1], pts[rev and 1 or #pts]
+    local da = { X = a.X - first.X, Y = a.Y - first.Y, Z = a.Z - first.Z }
+    local db = { X = b.X - last.X, Y = b.Y - last.Y, Z = b.Z - last.Z }
+    local off = math.sqrt(math.max(d2(a, first), d2(b, last)))
+    if off > FZ.FIT then
+        freeze = false
+        if not FZ.offLogged then
+            FZ.offLogged = true
+            log("kabel %s: ändarna %.0f cm från den andras form, kopian fryses inte", key, off)
+        end
+    end
+    if freeze then
+        cc.bDisableSimulation = true
+    elseif FZ.list[key] then
+        -- Frozen from an earlier shape: left frozen, the unfitting one stood still too.
+        FZ.list[key] = nil
+        cc.bDisableSimulation = false
+    end
     for i = 1, n do
         local f = (i - 1) / (n - 1)
+        local g = f
         if rev then f = 1 - f end
         local q = f * (#pts - 1) + 1
         local k = math.min(math.floor(q), #pts - 1)
         local u, p, r = q - k, pts[k], pts[k + 1]
-        local x, y, z = p.X + (r.X - p.X) * u, p.Y + (r.Y - p.Y) * u, p.Z + (r.Z - p.Z) * u
+        local x = p.X + (r.X - p.X) * u + da.X * (1 - g) + db.X * g
+        local y = p.Y + (r.Y - p.Y) * u + da.Y * (1 - g) + db.Y * g
+        local z = p.Z + (r.Z - p.Z) * u + da.Z * (1 - g) + db.Z * g
         local pos, old = ps[i].position, ps[i].OldPosition
         pos.X, pos.Y, pos.Z = x, y, z
         old.X, old.Y, old.Z = x, y, z
@@ -2071,10 +2147,16 @@ local function applyShape(key, pts)
     if a:sub(1, 1) == "@" or b:sub(1, 1) == "@" then return true end
     if follow[key] then return true end
     if type(shapeBuilt[key]) == "table" and not moved(pts, shapeBuilt[key]) then return true end
+    local asSent = pts
+    if pts.boat then
+        local hull = require("boat").find(pts.boat)
+        if not hull then return false end
+        pts = FZ.toFrame(pts, hull, false)
+    end
     local okB, boat = pcall(FZ.onBoat, c)
     local okW, wrote = pcall(FZ.write, key, c, pts, not (okB and boat))
     if okW and wrote then
-        shapeBuilt[key] = pts
+        shapeBuilt[key] = asSent
         if not shapeLogged[key] then
             shapeLogged[key] = true
             log("kabel %s: formen skriven (%d punkter, %s), nu %s", key, #pts, (okB and boat) and "på båten" or "fryst", stateOf(c))
@@ -2154,6 +2236,7 @@ local function handleShape(msg)
         pts[#pts + 1] = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
     end
     if #pts < 2 then return end
+    if msg[5] and msg[5] ~= "" then pts.boat = msg[5] end
     shapeLast[key] = pts
     shapeWanted[key] = { pts = pts, t = now() }
 end

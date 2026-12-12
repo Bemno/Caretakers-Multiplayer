@@ -161,6 +161,22 @@ local function onBeginPlay(ctx)
             end
         end)
     end
+    -- A copy the other player asked for goes first: behind a newly loaded place's
+    -- 1200 loose items it was not examined within PENDING_TIMEOUT, counted as this
+    -- game's own and was sent back, so the guest's recycler output came twice
+    -- (DepotA, bench 2026-12-12).
+    if #pendingPeer > 0 then
+        local okL, l = pcall(function() return actor:K2_GetActorLocation() end)
+        if okL then
+            for _, p in ipairs(pendingPeer) do
+                local dx, dy, dz = l.X - p.loc.X, l.Y - p.loc.Y, l.Z - p.loc.Z
+                if dx * dx + dy * dy + dz * dz < MATCH_RADIUS * MATCH_RADIUS then
+                    table.insert(queue, 1, entry)
+                    return
+                end
+            end
+        end
+    end
     queue[#queue + 1] = entry
 end
 

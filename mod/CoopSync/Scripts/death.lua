@@ -18,6 +18,8 @@ local VISIBLE, COLLAPSED = 0, 1
 local A = { Oxygen = 4, Radiation = 5, Fever = 6, Hypothermia = 7, Health = 8, Stamina = 9, Nutrition = 2, Hydration = 3 }
 local ELECTRICITY = 0
 local RESPAWN_SHARE = 0.10
+local TEMPERATURE, BODY_TEMP = 1, 37
+local WARM_SECONDS = 300
 
 local log, localPC, puppetFn
 local alive              -- captured body state of the living pawn
@@ -29,6 +31,8 @@ local hoverWas
 local pending
 local hudAddr            -- the death screen we changed
 local builtWithFriend
+local warmUntil          -- os.time() until which the revived player is kept warm
+local warmLoop
 
 local function pawn()
     local p = localPC().Pawn
@@ -206,6 +210,40 @@ local function deathHud()
     end
 end
 
+-- Revived on a cold land place the player froze to death again within
+-- seconds, over and over (bench 2026-12-12). Temperature set once snaps back
+-- to the surroundings, so it is held every 250 ms for five minutes; the world
+-- modules' turn can be slower than that.
+local function keepWarm()
+    warmUntil = os.time() + WARM_SECONDS
+    log("död: hålls varm i %d s", WARM_SECONDS)
+    if warmLoop then return end
+    warmLoop = true
+    LoopInGameThreadWithDelay(250, function()
+        if not warmUntil then return end
+        if os.time() >= warmUntil then
+            warmUntil = nil
+            log("död: värmen efter återuppståndelsen slut")
+            return
+        end
+        pcall(function()
+            local p = pawn()
+            local s = p and survival(p)
+            if not s or s:IsDead() then return end
+            if s:HasAttribute(TEMPERATURE) then
+                local c = {}
+                s:GetAttributeValue(TEMPERATURE, c)
+                if (c.OutValue or BODY_TEMP) < BODY_TEMP then s:SetAttributeValue(TEMPERATURE, BODY_TEMP, true) end
+            end
+            if s:HasAttribute(A.Hypothermia) then
+                local m = {}
+                s:GetAttributeMinValue(A.Hypothermia, m)
+                s:SetAttributeValue(A.Hypothermia, m.OutValue or 0, true)
+            end
+        end)
+    end)
+end
+
 local function respawn(where)
     local p = pawn()
     if not p then return end
@@ -228,6 +266,7 @@ local function respawn(where)
     local hud = deathHud()
     if hud then step("hud", function() hud:RequestOverlayRemoval() end) end
     revive(p)
+    keepWarm()
     if dest then
         step("flytt", function() p:K2_TeleportTo(dest, Rot(0, p:K2_GetActorRotation().Yaw, 0)) end)
     end
@@ -295,6 +334,7 @@ end
 
 function M.reset()
     alive, aliveFor, startPos, dead, buttons, hoverWas, pending, hudAddr = nil, nil, nil, false, {}, nil, nil, nil
+    warmUntil = nil
 end
 
 -- Runs while in the world.

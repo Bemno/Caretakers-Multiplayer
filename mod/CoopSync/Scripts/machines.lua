@@ -33,18 +33,14 @@ local applying = false
 local hooked = false
 local machinePaths, lastScan = {}, -100
 local jobOwner = {}         -- machine actor path -> "me" | "peer"
+-- What this game's own jobs left in a machine's output when the other player took
+-- the machine over (actor path -> counts). The output stays where nothing hands it
+-- out (a built recycler without power keeps it until taken), and clearing the whole
+-- output on the takeover deleted the first player's 18 materials (bench 2026-12-12).
+local kept = {}
 
 local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
-end
-
-local function setOwner(actor, who)
-    if not (actor and actor:IsValid()) then return end
-    local p = pathOf(actor)
-    if jobOwner[p] ~= who then
-        log("maskiner: %s körs nu hos %s", actor:GetFName():ToString(), who == "me" and "mig" or "den andra")
-    end
-    jobOwner[p] = who
 end
 
 local function runsJobAt(actorPath)
@@ -52,6 +48,49 @@ local function runsJobAt(actorPath)
     if o then return o == "me" end
     return isHost
 end
+
+local function setOwner(actor, who)
+    if not (actor and actor:IsValid()) then return end
+    local p = pathOf(actor)
+    if jobOwner[p] ~= who then
+        log("maskiner: %s körs nu hos %s", actor:GetFName():ToString(), who == "me" and "mig" or "den andra")
+        if who == "me" then
+            kept[p] = nil
+        elseif runsJobAt(p) then
+            local out = actor.OutputInventoryNew
+            if out and out:IsValid() and out:GetTotalNumItems() > 0 then
+                kept[p] = boxes.counts(out)
+                log("maskiner: mitt kvar i utdata behålls (%s)", boxes.encode(kept[p]))
+            end
+        end
+    end
+    jobOwner[p] = who
+end
+
+-- Removes from the copy's output what the other game's job put there, and keeps
+-- what this game's own earlier jobs left. Returns what was removed, or nil.
+local function trimOutput(actorPath, out)
+    local have = boxes.counts(out)
+    local keep = kept[actorPath]
+    if not keep then
+        out:ClearItems(true)
+        return boxes.encode(have)
+    end
+    local extra, any = {}, false
+    for item, n in pairs(have) do
+        local k = math.min(keep[item] or 0, n)
+        keep[item] = k
+        if n > k then extra[item] = k - n any = true end
+    end
+    for item in pairs(keep) do if not have[item] then keep[item] = nil end end
+    if next(keep) == nil then kept[actorPath] = nil end
+    if not any then return nil end
+    boxes.apply(out, extra)
+    local removed = {}
+    for item, n in pairs(extra) do removed[item] = -n end
+    return boxes.encode(removed)
+end
+
 
 -- Blueprints are build.lua's: as machines the copy's queue was sent back and
 -- the placer's queue went 1 -> 2 (petrol generator, 2026-11-20).
@@ -255,9 +294,8 @@ local function arm()
         if not isMachine(owner) or runsJobAt(pathOf(owner)) then return end
         local out = owner.OutputInventoryNew
         if out and out:IsValid() and out:GetTotalNumItems() > 0 then
-            local what = boxes.encode(boxes.counts(out))
-            out:ClearItems(true)
-            log("maskiner: min kopia av %s släpper inte %s (den andras kommer)", owner:GetFName():ToString(), what)
+            local what = trimOutput(pathOf(owner), out)
+            if what then log("maskiner: min kopia av %s släpper inte %s (den andras kommer)", owner:GetFName():ToString(), what) end
         end
     end }
     local left = 0
@@ -340,9 +378,8 @@ local function emptyOutputs()
         if m.out and not runsJobAt(m.actor) then
             local out = StaticFindObject(m.out)
             if out and out:IsValid() and out:GetTotalNumItems() > 0 then
-                local what = boxes.encode(boxes.counts(out))
-                out:ClearItems(true)
-                log("maskiner: tömde min kopias utdata (%s), den andras kommer som släpp", what)
+                local what = trimOutput(m.actor, out)
+                if what then log("maskiner: tömde min kopias utdata (%s), den andras kommer som släpp", what) end
             end
         end
     end
@@ -360,7 +397,7 @@ function M.init(netModule, logFn, localPCFn, nowFn, propsModule, boxesModule, ho
     net, log, localPC, now, props, boxes, isHost = netModule, logFn, localPCFn, nowFn, propsModule, boxesModule, host
 end
 
-function M.reset() machinePaths, machines, lastScan, jobOwner = {}, {}, -100, {} end
+function M.reset() machinePaths, machines, lastScan, jobOwner, kept = {}, {}, -100, {}, {} end
 
 function M.tick()
     arm()

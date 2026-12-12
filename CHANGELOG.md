@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.55 — 2026-12-12
+
+Fixes for lag and a crash after long trips, freezing after a revive, grinder output and cables laid by player 2 on the boat. Still a beta for 2 players; feedback is very welcome.
+
+- No more lag after the host has been far from the boat (over 5 km) and comes back
+- Player 2 is no longer thrown off the boat or crashes when the host returns from far away; nothing on deck doubles or vanishes
+- Less general lag for player 2 after the host has been far away
+- After a revive in a cold place you stay warm for 5 minutes instead of freezing to death again
+- Grinder output left in the tray by one player is no longer deleted when the other player runs the machine
+- Grinders on land no longer give double output right after arriving at a new place
+- Cables laid by player 2 on the boat now have the same shape for the host, plugged into the boxes (GitHub #4)
+- Lamps and other things no longer vanish for player 2 when the host leaves a place
+
 ## 0.2.54 — 2026-12-11
 
 Fixes for crates on the moored boat, junk on land, far-away egg sacks and the Surface Runner, and pak mods in the Mods menu. Still a beta for 2 players; feedback is very welcome.

@@ -117,9 +117,25 @@ local pairedLocal = {}      -- our ids that are copies of a peer object
 local ownNew = {}           -- our ids made here this session
 local function myTag() return M.isHost and "h" or "g" end
 
+-- A component found earlier may have been freed with its streamed-out cell and its
+-- address taken by another object, which is valid and answered for the old id: a
+-- gone message for scrap at Lazarus Complex removed two floodlights at the quay in
+-- the guest's game, which crashed a second later (bench 2026-12-12). A hit counts only
+-- while it still carries the id.
+local function stillIs(pc, id)
+    if not (pc and pc:IsValid()) then return false end
+    if id:find("_UAID_", 1, true) then
+        local ok, pid = pcall(idOf, pc)
+        return ok and pid == id
+    end
+    local ok, raw = pcall(function() return tostring(pc.PersistentUniqueId) end)
+    return ok and raw == id
+end
+
 local function findLocal(id)
     local hit = byId[id]
-    if hit and hit:IsValid() then return hit end
+    if stillIs(hit, id) then return hit end
+    byId[id] = nil
     -- Each component is indexed once it has its id, and only after a fresh
     -- scan: going through all of them on every miss took up to 28 ms, and a
     -- charge message with many unknown modules 19 ms (2026-11-17).
@@ -132,7 +148,7 @@ local function findLocal(id)
         end
     end
     hit = byId[id]
-    if hit and hit:IsValid() then return hit end
+    if stillIs(hit, id) then return hit end
     return nil
 end
 
@@ -214,6 +230,7 @@ function M.suppressGone(localId) removedByPeer[localId] = true end
 -- not removals the peer should mirror.
 local muteUntil = 0
 local goneQueue = {}
+local reloadWait = {}
 -- Junk taken apart with the dismantle tool spawns in each game with its own save id:
 -- the gone message found nothing and the other player could take it apart again for
 -- the same materials (Zanek31 2026-12-07, 136 and 274 misses in one evening). Its
@@ -296,14 +313,45 @@ local function onEndPlay(ctx, reason)
     end
     local g = { id = id, wireId = wireId, name = actor:GetFullName() }
     local cls = actor:GetClass():GetFName():ToString()
+    if cls == "BP_Boat_Barge_PlaceHolder_C" then return end
     if BY_PLACE[cls] then
         local l = actor:K2_GetActorLocation()
         g.place = string.format("%s|%.0f|%.0f|%.0f", cls, l.X, l.Y, l.Z)
+    end
+    -- The boat's level instance (its crates, furniture, modules) loads again under a
+    -- new name when the player comes back from far away, and its actors end play as
+    -- Destroyed right beside the player: the host sent two of the boat's crates as
+    -- gone on each trip (bench 2026-12-12). Sent only if nothing with the id is
+    -- back after 15 s (the crates came back after more than 5 s once).
+    if g.name:find("_LevelInstance_", 1, true) then
+        g.at = now() + 5
+        reloadWait[#reloadWait + 1] = g
+        return
     end
     goneQueue[#goneQueue + 1] = g
 end
 
 local function flushGone()
+    for i = #reloadWait, 1, -1 do
+        local g = reloadWait[i]
+        if now() >= g.at then
+            table.remove(reloadWait, i)
+            -- A destroyed actor stays valid and indexed a while; only another one
+            -- (the reloaded level's, under a new instance name) counts.
+            byId[g.id] = nil
+            if now() - lastScan >= 0.5 then lastScan = -100 end   -- a fresh scan, not a skipped one
+            local pc = findLocal(g.id)
+            local ok, back = pcall(function() return pc and pc:GetOwner():GetFullName() ~= g.name end)
+            if ok and back then
+                log("borta men laddad igen (båtens nivå), skickas inte: %s", g.name)
+            elseif (g.tries or 0) < 2 then
+                g.tries, g.at = (g.tries or 0) + 1, now() + 5
+                reloadWait[#reloadWait + 1] = g
+            else
+                goneQueue[#goneQueue + 1] = g
+            end
+        end
+    end
     local q = goneQueue
     if #q == 0 then return end
     goneQueue = {}
@@ -1752,7 +1800,7 @@ function M.reset()
     aliased, pairedLocal, ownNew, toPeer, removedByPeer = {}, {}, {}, {}, {}
     detached, boundsCache, watching, lastReweld, onBack, goneAt = {}, {}, {}, {}, {}, {}
     hiddenOutput = {}
-    muteUntil, stampOffset, goneQueue = 0, nil, {}
+    muteUntil, stampOffset, goneQueue, reloadWait = 0, nil, {}, {}
     boxes, boxListAt, boxPollAt, boxSeen, boxQuiet = {}, -100, -100, {}, {}
     live, paused = false, false
 end
