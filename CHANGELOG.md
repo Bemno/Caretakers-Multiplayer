@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.57 — 2026-12-13
+
+A new Multiplayer window on the title screen. Still a beta for 2 players; feedback is very welcome.
+
+- Multiplayer on the title screen now opens a window like the game's Options, with the tabs Host, Join, Options and Mods and a help text on the right for every row, in all languages
+- Host: your name, a Save button with the ten slots, Steam or LAN, the invite (Steam code or your LAN address) with a Copy button, and Start hosting
+- Join: your name, hosts and online friends in green, and one box for an IP address, Steam id or invite code (paste with Ctrl+V)
+- Options: manage saves (play, rename, move, delete, autosaves, import singleplayer), autosave interval, friends, Check for updates, bug report, and the version with the latest changelog
+
 ## 0.2.56 — 2026-12-12
 
 A fix for the boat being launched into the air when something landed askew on its deck. Still a beta for 2 players; feedback is very welcome.

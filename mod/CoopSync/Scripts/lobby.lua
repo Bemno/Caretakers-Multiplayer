@@ -290,6 +290,21 @@ function M.joinIp(text)
     return levelName() ~= MAP
 end
 
+-- The Join tab's one box takes an IP or host name, a Steam id or profile link, or an
+-- invite code; coopnet tells the Steam forms apart and a host name falls back to LAN.
+local typedJoin
+function M.joinText(text)
+    local t = (text or ""):gsub("|", ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if t == "" then return end
+    local steamish = t:find("/", 1, true) or (t:match("^%d+$") and #t >= 15) or not t:find("[%.:]")
+    if M.noSteam or not steamish then return M.joinIp(t) end
+    typedJoin = t
+    net.send("steam", "joinid", t)
+end
+
+-- This computer's LAN addresses (comma separated), for the Host tab's invite row.
+M.lanIps = ""
+
 function M.lanList()
     local out = {}
     for _, s in pairs(M.lanServers) do
@@ -893,6 +908,14 @@ function M.handle(msg)
         elseif what == "clipped" then status("copied", tostring(msg[4]))
         elseif what == "clipcode" then M.join(msg[4])
         elseif what == "clipbad" then status("no_invite")
+        elseif what == "lanip" then M.lanIps = msg[4] or ""
+        elseif what == "joinid" then
+            typedJoin = nil
+            M.join(msg[4])
+        elseif what == "joinbad" then
+            local t = typedJoin
+            typedJoin = nil
+            if t then M.joinIp(t) end
         elseif what == "lanserver" then
             M.lanServers[msg[4]] = { addr = msg[4], world = msg[5] or "", name = msg[6] or "", version = msg[7] or "", t = os.time() }
         elseif what == "joinrequest" then

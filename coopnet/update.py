@@ -141,12 +141,16 @@ class Updater:
                 self.busy = False
         threading.Thread(target=wrap, daemon=True).start()
 
-    def check(self):
+    def check(self, asked=False):
+        """asked: the player pressed Check for updates, so an answer is wanted
+        also when there is nothing newer."""
         if not self.enabled or not self.version:
+            if asked:
+                self._emit("update|0|unavailable")
             return
-        self._run(self._check)
+        self._run(lambda: self._check(asked))
 
-    def _check(self):
+    def _check(self, asked=False):
         release = json.loads(self.fetch(API))
         latest = parse_version(release.get("tag_name", ""))
         asset = pick_setup(release, self.wine)
@@ -156,6 +160,8 @@ class Updater:
         if latest > self.version:
             self.latest, self.asset = latest, asset
             self._emit(f"update|0|available|{'.'.join(map(str, latest))}")
+        elif asked:
+            self._emit(f"update|0|latest|{'.'.join(map(str, self.version))}")
 
     def download(self):
         if self.asset and not self.ready:
@@ -187,7 +193,7 @@ class Updater:
         if args and args[0] == "get":
             self.download()
         elif args and args[0] == "check":
-            self.check()
+            self.check(asked=True)
 
     def install(self):
         """Called after the game has closed: elevated silent install, then the

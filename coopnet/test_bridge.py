@@ -260,6 +260,25 @@ def test_my_id_and_resolve_on_udp(tmp_path):
     b.link.sock.close()
 
 
+def test_joinid_and_lanip(tmp_path):
+    a, b = _pair(tmp_path)
+    _lua(a, "steam|1|joinid|udp:47102")
+    _lua(a, "steam|2|joinid|hej")
+    _lua(a, "steam|3|lanip")
+    a.step()
+    out = _in(a)
+    assert "steam|0|joinid|udp:47102" in out
+    assert "steam|0|joinbad" in out
+    assert "steam|0|lanip|" in out
+    a.link.sock.close()
+    b.link.sock.close()
+
+
+def test_lan_addresses_are_ipv4():
+    for ip in coopnet.lan_addresses():
+        assert ip.count(".") == 3 and not ip.startswith("127.")
+
+
 def test_lan_host_and_join(tmp_path):
     import lan
     a_dir, b_dir = tmp_path / "a", tmp_path / "b"

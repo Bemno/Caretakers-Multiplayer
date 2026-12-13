@@ -57,6 +57,18 @@ def test_same_or_older_is_quiet(tmp_path):
     assert events(u) == []
 
 
+def test_asked_check_answers_when_up_to_date(tmp_path):
+    u = update.Updater(mod(tmp_path), fake(release("v0.2.5")))
+    u.command(["check"])
+    assert events(u) == ["update|0|latest|0.2.5"]
+
+
+def test_asked_check_without_ini_says_unavailable(tmp_path):
+    u = update.Updater(mod(tmp_path, version=None), lambda *a, **k: None)
+    u.command(["check"])
+    assert events(u) == ["update|0|unavailable"]
+
+
 def test_no_ini_means_no_check(tmp_path):
     called = []
     u = update.Updater(mod(tmp_path, version=None), lambda *a, **k: called.append(a))

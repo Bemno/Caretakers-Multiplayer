@@ -107,6 +107,26 @@ def left_mouse_down():
     return bool(ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x8001)
 
 
+
+def lan_addresses():
+    """This computer's IPv4 addresses on its networks, the default route first.
+    The UDP connect sends nothing; it only picks the outgoing interface."""
+    import socket
+    out = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))
+            out.append(s.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+            if ip not in out and not ip.startswith("127."):
+                out.append(ip)
+    except OSError:
+        pass
+    return [ip for ip in out if not ip.startswith("0.")]
+
 class UdpLink:
     """Test bench link. Friend-list traffic (channel 1 on Steam) travels as
     lines starting with q|, addressed udp:<port> on the peer's host."""
@@ -287,6 +307,17 @@ class Bridge:
     def control(self, args):
         """steam|<seq>|<cmd>|... from Lua; returns lines for Lua."""
         link, cmd = self.link, args[0]
+        # The multiplayer window's Host tab shows the LAN address to give a friend.
+        if cmd == "lanip":
+            return [f"steam|0|lanip|{','.join(lan_addresses())}"]
+        if cmd == "cliptext":
+            import clip
+            clip.write(args[1] if len(args) > 1 else "")
+            return [f"steam|0|clipped|{args[1] if len(args) > 1 else ''}"]
+        # Join tab: a Steam id, profile link or invite code typed or pasted.
+        if cmd == "joinid":
+            sid = social.parse_id(args[1] if len(args) > 1 else "")
+            return [f"steam|0|joinid|{sid}"] if sid else ["steam|0|joinbad"]
         if cmd == "lanhost" and self.lan:
             self.lan.host(*(args[1:4] + ["", "", ""])[:3])
             self.game = self.lan

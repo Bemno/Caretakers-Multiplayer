@@ -21,18 +21,23 @@ local MAX_LIST = 6
 -- release.lua is written by package.py; a source install has none.
 local okRelease, RELEASE = pcall(require, "release")
 if not okRelease then RELEASE = "dev" end
+-- changelog.lua (the newest CHANGELOG section) is written by package.py too.
+local okLog, CHANGELOG = pcall(require, "changelog")
+if not okLog or type(CHANGELOG) ~= "string" then CHANGELOG = nil end
 
 local lobby, log, localPC, friends
 local page = "main"
 local selected           -- world chosen in the archive
 local selectedFriend     -- friend id chosen in the friend list
-local draft = ""         -- text in the name box; kept when the page is redrawn
-local boxAddr            -- the name box, when the page has one
-local focusBox = false
-local reportWhich, reportBack = "last", "mp"
+local drafts = {}        -- box key -> its text; kept when the page is redrawn
+local boxes = {}         -- box key -> address of the text box drawn for it
+local focusKey           -- box that takes the keyboard once drawn
+local rows = {}          -- address of a row holding two widgets side by side
+local hostSlot           -- slot picked on the Host tab; nil = the newest
+local hostNet = 1         -- 1 Steam, 2 LAN: the game's list box holds numbers
+local reportWhich, reportBack = "last", "options"
 local ours = {}          -- address -> action (false for the status line)
 local origVis = {}       -- address of a game button -> its visibility
-local renderedFor, renderedSig = nil, nil
 local clicked = {}
 local hooked = false
 local mouseWas = false
@@ -47,6 +52,28 @@ local placeAddr = {}     -- list position -> our button's address (only above an
 local addrPlace = {}     -- our button's address -> list position
 local stillPlace, stillAt = nil, nil   -- position hovered at the redraw, and the cursor then
 local WLL = "/Script/UMG.Default__WidgetLayoutLibrary"
+
+-- The multiplayer pages show in the game's own Options window, rebuilt (user 2026-12-13):
+-- its first five tabs are renamed and carry our pages, the rest are hidden. Only a window
+-- this module opened is changed; the game's own Options stays as it is.
+-- Host, Join, Options and Mods (user 2026-12-13).
+local TABS = {
+    { key = "tab_host", page = "host" },
+    { key = "tab_join", page = "join" },
+    { key = "tab_options", page = "options" },
+    { key = "tab_mods", page = "mods" },
+}
+local PAGE_TAB = {
+    join = 2, modsync = 2,
+    options = 3, manage = 3, autos = 3, archive = 3, world = 3, confirm = 3, rename = 3, import = 3,
+    friend = 3, confirmfriend = 3, addfriend = 3, report = 3,
+    mods = 4,
+}
+local TAB_PAGES = { "BP_Options_Game", "BP_Options_Accessability", "BP_Options_Audio", "BP_Options_Video", "BP_Options_Graphics" }
+local win = { addr = nil, openedAt = nil, tab = nil, sig = nil }
+local values = {}        -- address of our list box/check box -> { get, value, fn }
+local helpOf = {}        -- address of our widget -> { title, text } for the help column
+local mainRendered       -- address of the title menu our Multiplayer button was put in
 
 local function mousePos()
     local ok, p = pcall(function()
@@ -85,12 +112,20 @@ local function buttonPanel(menu)
     return menu.ButtonRoot
 end
 
-local function findMenu()
+-- The Options window takes the title menu out of the viewport while it is open, so then
+-- any live title menu will do.
+local function findMenu(windowOpen)
     local ok, found = pcall(FindObjects, 0, "BP_VoyageMainMenu_C", "", 0, RF_CLASS_DEFAULT, true)
+    local hidden
     for _, m in ipairs((ok and found) or {}) do
         local okV, inView = pcall(function() return m:IsValid() and m:IsInViewport() end)
         if okV and inView then return m end
+        if okV and windowOpen and not hidden and m:IsValid() then
+            local okL, f = pcall(function() return m:GetFullName() end)
+            if okL and f:find("/Engine/Transient", 1, true) then hidden = m end
+        end
     end
+    return hidden
 end
 
 local function stamp(t)
@@ -112,25 +147,76 @@ local function friendText(e)
     return t
 end
 
-local function boxWidget(menu)
-    if not boxAddr then return nil end
-    for _, w in ipairs(children(buttonPanel(menu))) do
-        if w:GetAddress() == boxAddr then return w end
+local function isLive(x)
+    local ok, f = pcall(function() return x:GetFullName() end)
+    return ok and f:find("/Engine/Transient", 1, true) ~= nil
+end
+
+-- FindAllOf also returns the class's template inside its WidgetTree; touching that one
+-- crashed the game (bench 2026-12-13), hence the Transient check.
+local function shownDialog()
+    for _, d in ipairs(FindAllOf("BP_Options_Dialog_C") or {}) do
+        if d:IsValid() and isLive(d) then
+            local ok, shown = pcall(function() return d:IsInViewport() end)
+            if ok and shown then return d end
+        end
     end
 end
 
-local function readBox(menu)
-    local w = boxWidget(menu)
-    if not w then return draft end
+local function ownDialog()
+    if not win.addr then return nil end
+    local d = shownDialog()
+    if d and d:GetAddress() == win.addr then return d end
+end
+
+local function listPanel(d, tab)
+    local ok, p = pcall(function() return d[TAB_PAGES[tab]].WidgetTree.RootWidget:GetChildAt(0) end)
+    if ok and p and p:IsValid() then return p end
+end
+
+-- The panels our widgets sit in now: the title menu's buttons and the window's open page.
+local function ourPanels(menu)
+    local out = { buttonPanel(menu) }
+    local d = win.tab and ownDialog()
+    local p = d and listPanel(d, win.tab)
+    if p then out[#out + 1] = p end
+    return out
+end
+
+-- Our widgets, including those inside a side-by-side row.
+local function ourChildren(menu)
+    local out = {}
+    for _, p in ipairs(ourPanels(menu)) do
+        for _, w in ipairs(children(p)) do
+            out[#out + 1] = w
+            if rows[w:GetAddress()] then
+                for _, c in ipairs(children(w)) do out[#out + 1] = c end
+            end
+        end
+    end
+    return out
+end
+
+local function boxWidget(menu, key)
+    local a = boxes[key]
+    if not a then return nil end
+    for _, w in ipairs(ourChildren(menu)) do
+        if w:GetAddress() == a then return w end
+    end
+end
+
+local function readBox(menu, key)
+    local w = boxWidget(menu, key)
+    if not w then return drafts[key] or "" end
     local ok, t = pcall(function() return w.EditableTextBox:GetText():ToString() end)
-    if ok and t then draft = t end
-    return draft
+    if ok and t then drafts[key] = t end
+    return drafts[key] or ""
 end
 
 local currentMenu
-local function typedName() return readBox(currentMenu) end
+local function typed(key) return readBox(currentMenu, key) end
 
-local copiedUntil = 0    -- the Copy invite button says "Copied" until then
+local copiedUntil = 0    -- the Copy button says "Copied" until then
 
 -- After a mod install the game has to start again: UE4SS loads the mods
 -- while the game starts.
@@ -139,21 +225,14 @@ local function restartGame()
     UEHelpers.GetKismetSystemLibrary():QuitGame(localPC(), localPC(), 0, false)
 end
 
-local function copyInvite()
-    return function()
-        lobby.copyInvite()
-        copiedUntil = os.time() + 4
-    end
-end
-
-local function inviteLabel()
-    return os.time() < copiedUntil and T("copied_clip") or T("copy_invite")
+local function copyLabel()
+    return os.time() < copiedUntil and T("copy_done") or T("copy")
 end
 
 -- coopnet found a newer release on GitHub (update|0|available|x.y.z). The
 -- download is verified there; quitting lets coopnet run the installer, which
 -- starts the game again through Steam.
-local upd = { version = nil, pct = nil, ready = false, failed = false }
+local upd = { version = nil, pct = nil, ready = false, failed = false, check = nil, checkAt = 0 }
 
 local function updateEntry(add)
     if not upd.version then return end
@@ -161,15 +240,30 @@ local function updateEntry(add)
         add(T("update_restart", upd.version), function()
             log("uppdatering: avslutar för installation av %s", upd.version)
             UEHelpers.GetKismetSystemLibrary():QuitGame(localPC(), localPC(), 0, false)
-        end)
+        end, "help_update")
     elseif upd.pct then
-        add(T("update_downloading", upd.pct), false)
+        add(T("update_downloading", upd.pct), false, "help_update")
     else
         add(T(upd.failed and "update_failed" or "update_to", upd.version), function()
             upd.pct, upd.failed = 0, false
             net.send("update", "get")
-        end)
+        end, "help_update")
     end
+end
+
+-- The Options tab asks coopnet on demand. A source install has no updater and never
+-- answers, hence the time limit.
+local function checkEntry(add)
+    if upd.version then updateEntry(add) return end
+    if upd.check == "checking" and os.time() - upd.checkAt > 20 then upd.check = "unavailable" end
+    local label = upd.check == "checking" and T("checking")
+        or upd.check == "latest" and T("up_to_date")
+        or upd.check == "unavailable" and T("update_unavailable")
+        or T("check_update")
+    add(label, upd.check ~= "checking" and function()
+        upd.check, upd.checkAt = "checking", os.time()
+        net.send("update", "check")
+    end or false, "help_check_update")
 end
 
 local SLOTS = 10
@@ -183,26 +277,66 @@ local function firstFreeSlot()
     for _, w in ipairs(lobby.worlds) do local n = slotOf(w.name) if n then used[n] = true end end
     for i = 1, SLOTS do if not used[i] then return i end end
 end
+local function slotWorld(i)
+    for _, w in ipairs(lobby.worlds) do
+        if slotOf(w.name) == i then return w end
+    end
+end
+-- The slot the Host tab starts: the player's pick, else the world played last.
+local function chosenSlot()
+    if hostSlot then return hostSlot end
+    local best
+    for _, w in ipairs(lobby.worlds) do
+        local n = slotOf(w.name)
+        if n and (not best or (w.time or 0) > (best.time or 0)) then best = w end
+    end
+    return best and slotOf(best.name) or firstFreeSlot() or 1
+end
+local function slotText(i)
+    local w = slotWorld(i)
+    return T("slot", i, w and stamp(w.time) or T("new_world"))
+end
+
+local function openTab(p)
+    page = p
+    friends.message = nil
+    if p == "host" then
+        lobby.refresh()
+        drafts.name = lobby.playerName
+        net.send("steam", "lanip")
+    elseif p == "join" then
+        lobby.refresh()
+        drafts.name = lobby.playerName
+        drafts.manual = lobby.loadLastIp()
+    elseif p == "options" then lobby.refresh()
+    elseif p == "mods" then modsync.requestCatalog() end
+end
 
 local function entries()
     local e = {}
-    local function add(text, fn) e[#e + 1] = { text = text, fn = fn } end
-    local function box(hint, max) e[#e + 1] = { box = true, text = "[box]", hint = hint, max = max } end
+    -- help: a text key shown in the help column while the row is hovered.
+    local function add(text, fn, help) e[#e + 1] = { text = text, fn = fn, help = help } return e[#e] end
+    local function box(key, hint, max, help, focus) e[#e + 1] = { box = key, text = "[box]" .. key, hint = hint, max = max, help = help, focus = focus } end
+    local function choice(text, opts, value, fn, help) e[#e + 1] = { kind = "list", text = text, opts = opts, value = value, fn = fn, help = help } end
+    local function check(text, value, fn, help) e[#e + 1] = { kind = "check", text = text, value = value, fn = fn, help = help } end
+    local function back(p) add(T("back"), go(p), "help_back") end
+    local function cancel(p) add(T("cancel"), go(p), "help_cancel") end
+    local function nameBox() box("name", "player_hint", 30, "help_player_name") end
     -- The mods of the host are a question, so it is answerable while the join
     -- still runs: that is exactly when the host asks.
     if page == "modsync" then
         for _, line in ipairs(modsync.lines()) do add(line, false) end
         if modsync.pending() then
-            add(T("mods_install"), function() modsync.accept() page = "mp" end)
+            add(T("mods_install"), function() modsync.accept() page = "join" end, "help_mods_install")
             add(T("mods_decline"), function()
                 modsync.decline()
                 if lobby.canCancel() then lobby.cancelJoin() end
-                page = "mp"
-            end)
+                page = "join"
+            end, "help_mods_decline")
         elseif modsync.toRestart() then
-            add(T("mods_restart"), restartGame)
+            add(T("mods_restart"), restartGame, "help_restart")
         end
-        add(T("back"), go("mp"))
+        back("join")
         return e
     end
     -- Joining (also after following the host out of a world) waits until the
@@ -210,243 +344,254 @@ local function entries()
     if lobby.isConnecting() then
         add(lobby.statusText() ~= "" and lobby.statusText() or T("joining"), false)
         if modsync.pending() or modsync.busy() then
-            add(modsync.summary(), modsync.pending() and function() page = "modsync" end or false)
+            add(modsync.summary(), modsync.pending() and function() page = "modsync" end or false, "help_mods_install")
         end
-        if modsync.toRestart() then add(T("mods_restart"), restartGame) end
-        if lobby.canCancel() then add(T("cancel"), function() lobby.cancelJoin() page = "mp" end) end
+        if modsync.toRestart() then add(T("mods_restart"), restartGame, "help_restart") end
+        if lobby.canCancel() then add(T("cancel"), function() lobby.cancelJoin() page = "join" end, "help_cancel_join") end
         return e
     end
     local function openReport(which, back)
-        return function() draft, reportWhich, reportBack = "", which, back bugreport.reset() page = "report" end
+        return function() drafts.report, reportWhich, reportBack = "", which, back bugreport.reset() page = "report" end
     end
-    if page == "main" then
-        add(T("multiplayer"), function() page = "mp" lobby.refresh() end)
-        return e
+    if page == "main" then return e end
+    local function statusLine()
+        local status = lobby.statusText()
+        if friends.message then status = friends.message end
+        if status ~= "" or lobby.modWarning then
+            add((lobby.modWarning and T("mods_differ", lobby.modWarning) or status), false)
+        end
     end
-    -- The update button tops the multiplayer page; servers to join follow, then
-    -- a status line. No gap below the servers: it showed as an empty button
-    -- (user 2026-11-21).
-    if page == "mp" then
+    if page == "host" then
+        nameBox()
+        updateEntry(add)
+        local slot = chosenSlot()
+        add(T("save_pick", slotText(slot)), go("saves"), "help_pick_save")
+        local mode = (lobby.noSteam or hostNet == 2) and "lan" or "online"
+        if not lobby.noSteam then
+            choice(T("net_h"), { { 1, T("net_steam") }, { 2, T("net_lan") } }, hostNet, function(v)
+                hostNet = v
+                if v == 2 then net.send("steam", "lanip") end
+            end, "help_network")
+        end
+        -- What the friend needs: the Steam invite code, or this computer's LAN address.
+        local invite = mode == "lan" and (lobby.lanIps ~= "" and lobby.lanIps or "…") or (lobby.code or "…")
+        e[#e + 1] = { kind = "invite", text = "[invite]" .. invite, value = invite, help = "help_invite", helpCopy = "help_copy",
+            fn = function()
+                if mode == "lan" then
+                    local first = (lobby.lanIps or ""):match("^[^,]+")
+                    if first then
+                        net.send("steam", "cliptext", first)
+                        copiedUntil = os.time() + 4
+                    end
+                else
+                    lobby.copyInvite()
+                    copiedUntil = os.time() + 4
+                end
+            end, copy = copyLabel() }
+        local name = "Slot" .. slot
+        local exists = slotWorld(slot) ~= nil
+        add(T("host_start"), function()
+            if exists then lobby.host(slotWorld(slot).name, mode) else lobby.newWorld(name, mode) end
+        end, "help_host_start")
+        statusLine()
+    elseif page == "saves" then
+        -- Ten numbered slots like singleplayer (user 2026-11-20); a slot is the
+        -- world named Slot<n>. Picking one returns to Host (user 2026-12-13).
+        local cur = chosenSlot()
+        for i = 1, SLOTS do
+            add((i == cur and "» " or "") .. slotText(i), function() hostSlot = i page = "host" end,
+                slotWorld(i) and "help_pick_slot" or "help_pick_new")
+        end
+        back("host")
+    elseif page == "join" then
+        nameBox()
         updateEntry(add)
         if modsync.pending() or modsync.busy() then
-            add(modsync.summary(), modsync.pending() and function() page = "modsync" end or false)
+            add(modsync.summary(), modsync.pending() and function() page = "modsync" end or false, "help_mods_install")
         elseif modsync.notice() then
             -- The join is cancelled after a declined sync: say why it is over.
             add(T(modsync.notice()), false)
         end
-        if modsync.toRestart() then add(T("mods_restart"), restartGame) end
-        local joins = 0
-        for _, f in ipairs(friends.list()) do
-            if f.state == "ok" and friends.online(f) and f.mode == "host" then
-                local id = f.id
-                add(T("join_server", f.world or "", f.name), function() lobby.join(id) end)
-                joins = joins + 1
-            end
-        end
+        if modsync.toRestart() then add(T("mods_restart"), restartGame, "help_restart") end
+        -- Hosts that can be joined now are green (user 2026-12-13).
+        local shown = 0
         for _, l in ipairs(lobby.lanList()) do
             local addr = l.addr
-            add(T("join_lan", l.world, l.name), function() lobby.join("lan:" .. addr) end)
-            joins = joins + 1
+            add(T("join_lan", l.world, l.name) .. "  " .. addr:gsub(":%d+$", ""), function() lobby.join("lan:" .. addr) end, "help_join_lan").green = true
+            shown = shown + 1
         end
-    end
-    local status = lobby.statusText()
-    if friends.message then status = friends.message end
-    if status ~= "" or lobby.modWarning then
-        add((lobby.modWarning and T("mods_differ", lobby.modWarning) or status), false)
-    end
-    if page == "mp" then
-        -- Just the name once one is typed; the label only while it is empty.
-        local nameLabel = lobby.playerName ~= "" and lobby.playerName
-            or (T("player_name", ""):gsub("[:：]%s*$", ""))
-        add(nameLabel, function()
-            draft = lobby.playerName page = "playername"
-        end)
-        add(T("host"), function() page = "host" lobby.refresh() end)
-        add(T("join_ip"), function() draft = lobby.loadLastIp() page = "joinip" end)
-        add(T("mp_options"), go("options"))
-        local reqs = #friends.requests()
-        -- The friend list goes over Steam.
-        if not lobby.noSteam then
-            add(reqs > 0 and T("friends_req", reqs) or T("friends"), function() draft = "" page = "friendlist" end)
+        for _, f in ipairs(friends.list()) do
+            if f.state == "ok" and shown < MAX_LIST * 2 then
+                local id = f.id
+                if friends.online(f) and f.mode == "host" then
+                    add(T("join_server", f.world or "", f.name), function() lobby.join(id) end, "help_join_server").green = true
+                elseif friends.online(f) then
+                    add(friendText(f), false, "help_friend_online").green = true
+                else
+                    add(friendText(f), false, "help_friend_offline")
+                end
+                shown = shown + 1
+            end
         end
+        if shown == 0 then add(T("no_hosts"), false, "help_no_hosts") end
+        box("manual", "join_hint", 80, "help_join_manual")
+        add(T("connect"), function() lobby.joinText(typed("manual")) end, "help_connect")
+        statusLine()
+    elseif page == "options" then
+        add(T("manage_saves"), go("manage"), "help_manage_saves")
+        -- The host's settings: used when this player hosts; a guest plays with the host's choices.
+        for _, d in ipairs(options.DEFS) do
+            local key = d.key
+            local opts = {}
+            for _, v in ipairs(d.values) do opts[#opts + 1] = { v, options.valueText(key, v) } end
+            choice(T(d.header), opts, options.get(key), function(v) options.set(key, v) end, d.help)
+        end
+        for _, r in ipairs(friends.requests()) do
+            local id = r.id
+            add(T("approve", r.name), function() friends.approve(id) end, "help_approve")
+            add(T("decline", r.name), function() friends.decline(id) end, "help_decline")
+        end
+        local list = friends.list()
+        if #list == 0 then add(T("no_friends_yet"), false, "help_add_friend") end
+        for i, f in ipairs(list) do
+            if i > MAX_LIST * 2 then break end
+            local id = f.id
+            local row = add(friendText(f), function() selectedFriend = id page = "friend" end, "help_friend_entry")
+            row.green = friends.online(f) and f.state == "ok"
+        end
+        add(T("add_friend"), function() drafts.friend = "" page = "addfriend" end, "help_add_friend")
+        checkEntry(add)
         if not bugreport.disabled() then
             local which = bugreport.which()
             local label = which == "now" and "report_bug" or bugreport.pendingCrash and "report_crash" or "report_last"
-            add(T(label), openReport(which, "mp"))
+            add(T(label), openReport(which, "options"), "help_report")
         end
-        add(T("back"), go("main"))
-        add(RELEASE, false)
-    elseif page == "options" then
-        -- Used when this player hosts; a guest plays with the host's choices.
-        for _, d in ipairs(options.DEFS) do
-            local key = d.key
-            add(options.text(key), function() options.cycle(key) end)
+        local v = add(T("version_line", RELEASE), false, "help_version")
+        if CHANGELOG then v.helpText = T("help_version") .. "\n\n" .. CHANGELOG end
+        statusLine()
+    elseif page == "manage" then
+        for i = 1, SLOTS do
+            local w = slotWorld(i)
+            if w then
+                local wn = w.name
+                add(T("slot", i, stamp(w.time)), function() selected, worldBack = wn, "manage" page = "world" end, "help_slot")
+            end
         end
-        add(T("mods_menu"), function() modsync.requestCatalog() page = "mods" end)
-        add(T("back"), go("mp"))
+        if #lobby.autosaves() > 0 then add(T("autosaves"), go("autos"), "help_autosaves") end
+        local others = 0
+        for _, w in ipairs(lobby.worlds) do
+            if not slotOf(w.name) and not lobby.isAuto(w.name) then others = others + 1 end
+        end
+        if others > 0 then add(T("other_worlds"), go("archive"), "help_other_worlds") end
+        add(T("import"), go("import"), "help_import")
+        statusLine()
+        back("options")
     elseif page == "mods" then
-        add(T("mods_hint"), false)
+        add(T("mods_hint"), false, "help_mods")
         local list = modsync.catalog()
         if not list then
             add(T("mods_loading"), false)
         elseif #list == 0 then
-            add(T("mods_none"), false)
+            add(T("mods_none"), false, "help_mods")
         else
             for _, m in ipairs(list) do
                 local name = m.name
-                add((modsync.ticked(name) and "[x] " or "[  ] ") .. modsync.label(name) .. (m.version ~= "" and ("  v" .. m.version) or ""),
-                    function() modsync.toggle(name) end)
+                check(modsync.label(name) .. (m.version ~= "" and ("  v" .. m.version) or ""), modsync.ticked(name),
+                    function(on) if modsync.ticked(name) ~= on then modsync.toggle(name) end end, "help_mods")
             end
         end
         if modsync.applied() and not modsync.changed() then
-            add(T("mods_restart"), restartGame)
+            add(T("mods_restart"), restartGame, "help_restart")
         elseif modsync.changed() then
-            add(T("mods_apply"), function() modsync.apply() end)
+            add(T("mods_apply"), function() modsync.apply() end, "help_mods_apply")
         end
-        add(T("back"), go("options"))
     elseif page == "report" then
-        box("report_hint", 200)
+        box("report", "report_hint", 200, "help_report", true)
         if bugreport.status() ~= "" then add(bugreport.status(), false) end
-        if bugreport.canSend() then add(T("send"), function() bugreport.send(reportWhich, typedName()) end) end
+        if bugreport.canSend() then add(T("send"), function() bugreport.send(reportWhich, typed("report")) end, "help_send") end
         if reportWhich == "last" and bugreport.pendingCrash then
-            add(T("dont_send"), function() bugreport.dismiss() page = "mp" end)
+            add(T("dont_send"), function() bugreport.dismiss() page = reportBack end, "help_dont_send")
         end
-        add(T("back"), go(reportBack))
-    elseif page == "playername" then
-        box("player_hint", 30)
-        add(T("save_name"), function() if lobby.setPlayerName(typedName()) then page = "mp" end end)
-        add(T("cancel"), go("mp"))
-    elseif page == "host" then
-        -- Ten numbered slots like singleplayer (user 2026-11-20); a slot is the
-        -- world named Slot<n>. Older named worlds stay under Other worlds.
-        local byName, others = {}, 0
-        for _, w in ipairs(lobby.worlds) do
-            byName[w.name:lower()] = w
-            if not slotOf(w.name) and not lobby.isAuto(w.name) then others = others + 1 end
-        end
-        for i = 1, SLOTS do
-            local name = "Slot" .. i
-            local w = byName[name:lower()]
-            if w then
-                add(T("slot", i, stamp(w.time)), function() selected, worldBack = w.name, "host" page = "world" end)
-            else
-                add(T("slot", i, T("new_world")), function() selected = name page = "newslot" end)
-            end
-        end
-        -- The newest autosaves of all worlds (user 2026-11-30).
-        if #lobby.autosaves() > 0 then add(T("autosaves"), go("autos")) end
-        if others > 0 then add(T("other_worlds"), go("archive")) end
-        if not lobby.noSteam then add(inviteLabel(), copyInvite()) end
-        add(T("back"), go("mp"))
+        back(reportBack)
     elseif page == "autos" then
         for _, w in ipairs(lobby.autosaves()) do
             local name = w.name
-            add(lobby.displayName(name), function() selected, worldBack = name, "autos" page = "world" end)
+            add(lobby.displayName(name), function() selected, worldBack = name, "autos" page = "world" end, "help_autosave_entry")
         end
-        add(T("back"), go("host"))
-    elseif page == "newslot" then
-        local name = selected
-        if not lobby.noSteam then add(T("host_online"), function() if lobby.newWorld(name, "online") then page = "host" end end) end
-        add(T("host_lan"), function() if lobby.newWorld(name, "lan") then page = "host" end end)
-        add(T("back"), go("host"))
-    elseif page == "friendlist" then
-        for _, r in ipairs(friends.requests()) do
-            local id = r.id
-            add(T("approve", r.name), function() friends.approve(id) end)
-            add(T("decline", r.name), function() friends.decline(id) end)
-        end
-        local list = friends.list()
-        if #list == 0 then add(T("no_friends_yet"), false) end
-        for i, f in ipairs(list) do
-            if i > MAX_LIST * 2 then break end
-            local id = f.id
-            add(friendText(f), function() selectedFriend = id page = "friend" end)
-        end
-        add(T("add_friend"), function() draft = "" page = "addfriend" end)
-        add(inviteLabel(), copyInvite())
-        add(T("back"), go("mp"))
+        back("manage")
     elseif page == "addfriend" then
-        box("id_hint", 80)
-        add(T("add"), function() friends.add(typedName()) draft = "" page = "friendlist" end)
-        add(T("back"), go("friendlist"))
+        box("friend", "id_hint", 80, "help_add_friend", true)
+        add(T("add"), function() friends.add(typed("friend")) drafts.friend = "" page = "options" end, "help_add_friend")
+        back("options")
     elseif page == "friend" then
         -- A friend hosting can be joined or removed; otherwise the click asks
         -- whether to remove.
         local f = selectedFriend and friends.entries[selectedFriend]
-        if not f then page = "friendlist" return entries() end
+        if not f then page = "options" return entries() end
         local id = f.id
         if f.state == "ok" and friends.online(f) and f.mode == "host" then
-            add(T("join_server", f.world or "", f.name), function() lobby.join(id) end)
-            add(T("remove_friend", f.name), go("confirmfriend"))
-            add(T("back"), go("friendlist"))
+            add(T("join_server", f.world or "", f.name), function() lobby.join(id) end, "help_join_server").green = true
+            add(T("remove_friend", f.name), go("confirmfriend"), "help_remove_friend")
+            back("options")
         else
             add(T("remove_question", f.name), false)
-            add(T("confirm_remove", f.name), function() friends.remove(id) selectedFriend = nil page = "friendlist" end)
-            add(T("cancel"), go("friendlist"))
+            add(T("confirm_remove", f.name), function() friends.remove(id) selectedFriend = nil page = "options" end, "help_remove_friend")
+            cancel("options")
         end
     elseif page == "confirmfriend" then
         local f = selectedFriend and friends.entries[selectedFriend]
-        if not f then page = "friendlist" return entries() end
+        if not f then page = "options" return entries() end
         local id = f.id
-        add(T("confirm_remove", f.name), function() friends.remove(id) selectedFriend = nil page = "friendlist" end)
-        add(T("cancel"), go("friend"))
-    elseif page == "joinip" then
-        box("ip_hint", 60)
-        add(T("connect"), function() if lobby.joinIp(typedName()) then page = "mp" end end)
-        add(T("cancel"), go("mp"))
-    elseif page == "newname" then
-        box()
-        if not lobby.noSteam then add(T("host_online"), function() if lobby.newWorld(typedName(), "online") then page = "host" end end) end
-        add(T("host_lan"), function() if lobby.newWorld(typedName(), "lan") then page = "host" end end)
-        add(T("back"), go("host"))
+        add(T("confirm_remove", f.name), function() friends.remove(id) selectedFriend = nil page = "options" end, "help_remove_friend")
+        cancel("friend")
     elseif page == "rename" then
-        box()
+        box("rename", "name_hint", 40, "help_rename", true)
         local old = selected
         add(T("save_name"), function()
-            if lobby.renameWorld(old, typedName()) then page = "archive" end
-        end)
-        add(T("cancel"), go("world"))
+            if lobby.renameWorld(old, typed("rename")) then page = "manage" end
+        end, "help_rename")
+        cancel("world")
     elseif page == "archive" then
         local shown = 0
         for _, w in ipairs(lobby.worlds) do
             if not slotOf(w.name) and not lobby.isAuto(w.name) and shown < MAX_LIST * 2 then
                 shown = shown + 1
-                add(w.name .. "  (" .. stamp(w.time) .. ")", function() selected, worldBack = w.name, "archive" page = "world" end)
+                add(w.name .. "  (" .. stamp(w.time) .. ")", function() selected, worldBack = w.name, "archive" page = "world" end, "help_slot")
             end
         end
         if shown == 0 then add(T("no_worlds"), false) end
-        add(T("import"), go("import"))
-        add(T("back"), go("host"))
+        back("manage")
     elseif page == "world" then
         local name = selected
         local shown = lobby.displayName(name)
-        if not lobby.noSteam then add(T("play_online", shown), function() lobby.host(name, "online") end) end
-        add(T("play_lan", shown), function() lobby.host(name, "lan") end)
+        if not lobby.noSteam then add(T("play_online", shown), function() lobby.host(name, "online") end, "help_play_online") end
+        add(T("play_lan", shown), function() lobby.host(name, "lan") end, "help_play_lan")
         if not slotOf(name) then
             local free = firstFreeSlot()
             if free then
-                add(T("to_slot", free), function() if lobby.renameWorld(name, "Slot" .. free) then page = "host" end end)
+                add(T("to_slot", free), function() if lobby.renameWorld(name, "Slot" .. free) then page = "manage" end end, "help_to_slot")
             end
-            if not lobby.isAuto(name) then add(T("rename"), function() draft = name page = "rename" end) end
+            if not lobby.isAuto(name) then add(T("rename"), function() drafts.rename = name page = "rename" end, "help_rename") end
         end
-        add(T("delete", shown), go("confirm"))
-        add(T("back"), go(worldBack or "archive"))
+        add(T("delete", shown), go("confirm"), "help_delete")
+        back(worldBack or "manage")
     elseif page == "confirm" then
         local name = selected
-        add(T("confirm_delete", lobby.displayName(name)), function() lobby.deleteWorld(name) page = worldBack or "archive" end)
-        add(T("cancel"), go("world"))
+        add(T("confirm_delete", lobby.displayName(name)), function() lobby.deleteWorld(name) page = worldBack or "manage" end, "help_delete")
+        cancel("world")
     elseif page == "import" then
         for _, s in ipairs(lobby.spSlots) do
-            add(T("slot", s.index, stamp(s.time)), function() lobby.import(s.index) page = "archive" end)
+            add(T("slot", s.index, stamp(s.time)), function() lobby.import(s.index) page = "manage" end, "help_import")
         end
-        add(T("back"), go("archive"))
+        if #lobby.spSlots == 0 then add(T("no_worlds"), false, "help_import") end
+        back("manage")
     end
     return e
 end
 
 local function signature(list)
     local t = { page }
-    for _, x in ipairs(list) do t[#t + 1] = x.text end
+    for _, x in ipairs(list) do t[#t + 1] = x.text .. (x.kind and ("=" .. tostring(x.value)) or "") end
     return table.concat(t, "\n")
 end
 
@@ -468,10 +613,10 @@ local LOOK = {
     "LeftMouseActivation", "PrimaryActionActivation",
 }
 
-local function copyLook(from, to)
+local function copyLook(from, to, quiet)
     for _, k in ipairs(LOOK) do
         local ok, err = pcall(function() to[k] = from[k] end)
-        if not ok then log("meny: kan inte kopiera %s: %s", k, tostring(err)) end
+        if not ok and not quiet then log("meny: kan inte kopiera %s: %s", k, tostring(err)) end
     end
 end
 
@@ -491,8 +636,8 @@ local function applySlot(slot, src)
 end
 
 -- UMG has no insert, so the game's buttons from Options down are taken out
--- and put back after ours, which puts ours just above Options.
-local function render(menu, list)
+-- and put back after ours, which puts the Multiplayer button just above Options.
+local function renderMain(menu)
     stillPlace = hoverWas and addrPlace[hoverWas]
     stillAt = stillPlace and mousePos()
     placeAddr, addrPlace = {}, {}
@@ -501,56 +646,231 @@ local function render(menu, list)
         local a = w:GetAddress()
         if ours[a] ~= nil then
             w:RemoveFromParent()
+            ours[a] = nil
         else
             if origVis[a] == nil then origVis[a] = w:GetVisibility() end
-            w:SetVisibility((page == "main" and not lobby.isConnecting()) and origVis[a] or COLLAPSED)
+            w:SetVisibility(origVis[a])
         end
     end
-    ours = {}
     local tail = {}
-    local okO, options = pcall(function() return menu.OptionsBtn end)
-    local optAddr = okO and options and options:IsValid() and options:GetAddress()
+    local okO, opt = pcall(function() return menu.OptionsBtn end)
+    local optAddr = okO and opt and opt:IsValid() and opt:GetAddress()
     local moving = false
     for _, w in ipairs(children(root)) do
         if w:GetAddress() == optAddr then moving = true end
         if moving then tail[#tail + 1] = { w = w, slot = slotOf(w) } end
     end
     for _, t in ipairs(tail) do root:RemoveChild(t.w) end
-    local look = slotOf(menu.NewBtn)
-    local cls = StaticFindObject(BTN_CLASS)
-    local wbl = StaticFindObject(WBL)
-    boxAddr = nil
-    local boxSeen = false
-    for i, x in ipairs(list) do
-        if x.box then
-            boxSeen = true
-            local b = wbl:Create(menu, StaticFindObject(BOX_CLASS), localPC())
-            if b and b:IsValid() then
-                local max, hint = x.max or 40, x.hint or "name_hint"
-                pcall(function() b.MaxTextLength = max end)
-                applySlot(root:AddChild(b), look)
-                pcall(function() b:SetHintText(FText(T(hint))) end)
-                pcall(function() b:SetEditTextNoDelegate(FText(draft)) end)
-                b:SetVisibility(VISIBLE)
-                boxAddr, focusBox = b:GetAddress(), true
-                -- Ours, so the next render removes it like the buttons.
-                ours[boxAddr] = false
-            end
-            goto continue
-        end
-        local btn = wbl:Create(menu, cls, localPC())
-        if btn and btn:IsValid() then
-            copyLook(menu.NewBtn, btn)
-            applySlot(root:AddChild(btn), look)
-            btn:SetText(FText(x.text), 0)
-            btn:SetVisibility(VISIBLE)
-            local a = btn:GetAddress()
-            ours[a] = x.fn or false
-            if not boxSeen then placeAddr[i], addrPlace[a] = a, i end
-        end
-        ::continue::
+    local btn = StaticFindObject(WBL):Create(menu, StaticFindObject(BTN_CLASS), localPC())
+    if btn and btn:IsValid() then
+        copyLook(menu.NewBtn, btn)
+        applySlot(root:AddChild(btn), slotOf(menu.NewBtn))
+        btn:SetText(FText(T("multiplayer")), 0)
+        btn:SetVisibility(VISIBLE)
+        local a = btn:GetAddress()
+        ours[a] = function() openTab("host") end
+        placeAddr[1], addrPlace[a] = a, 1
     end
     for _, t in ipairs(tail) do applySlot(root:AddChild(t.w), t.slot) end
+end
+
+local LIST_CLASS = "/Game/UI/Focusable/BP_FocusableListBox.BP_FocusableListBox_C"
+local CHECK_CLASS = "/Game/UI/Focusable/BP_FocusableCheckBox.BP_FocusableCheckBox_C"
+
+-- The parts of the Options window that belong to the game's settings: their buttons
+-- and every setting on the pages we use. The game shows some of them
+-- again by itself (Apply after a change), so this runs at every redraw.
+local function hideGameParts(d)
+    for _, f in ipairs({ "DefaultsBtn", "RevertBtn", "ApplyBtn" }) do
+        pcall(function() d[f]:GetParent():SetVisibility(COLLAPSED) end)
+    end
+    for i = 1, #TABS do
+        local p = listPanel(d, i)
+        if p then
+            for _, w in ipairs(children(p)) do
+                if ours[w:GetAddress()] == nil then w:SetVisibility(COLLAPSED) end
+            end
+        end
+    end
+end
+
+local function detailsWidget(d)
+    local ok, w = pcall(function() return d.OptionDetailsWidget end)
+    if ok and w and w:IsValid() then return w end
+    ok, w = pcall(function() return d.DetailsRootSB:GetChildAt(0):GetChildAt(1) end)
+    if ok and w and w:IsValid() then return w end
+end
+
+-- The help column on the right, as the game's Options has it: the hovered row's name and
+-- what it does. The game writes its own text there when focus moves, so it is checked
+-- again at every look and put back.
+local function showHelp(d, info)
+    if not info then return end
+    -- The game collapses the box inside the column when focus is on something it has no
+    -- details for, such as a text box (bench 2026-12-13).
+    pcall(function()
+        local sb = d.DetailsRootSB
+        if tostring(sb:GetVisibility()) ~= "0" then sb:SetVisibility(VISIBLE) end
+        local vb = sb:GetChildAt(0)
+        if tostring(vb:GetVisibility()) ~= "0" then vb:SetVisibility(VISIBLE) end
+    end)
+    local w = detailsWidget(d)
+    if not w then return end
+    pcall(function()
+        if w.HeaderTB:GetText():ToString() ~= info.title then w.HeaderTB:SetText(FText(info.title)) end
+        if w.DescriptionTB:GetText():ToString() ~= info.text then w.DescriptionTB:SetText(FText(info.text)) end
+    end)
+    for _, f in ipairs({ "DetailsRTB", "ChangedRoot", "MotionComfortPreview" }) do
+        pcall(function()
+            if tostring(w[f]:GetVisibility()) ~= "1" then w[f]:SetVisibility(COLLAPSED) end
+        end)
+    end
+end
+
+local function labelTabs(d)
+    local reqs = #friends.requests()
+    for i, tab in ipairs(children(d.RootTabControl.ButtonRootPanel)) do
+        local t = TABS[i]
+        if t then
+            local text = (i == 3 and reqs > 0) and (T(t.key) .. " (" .. reqs .. ")") or T(t.key)
+            pcall(function() tab:SetText(FText(text), 0) end)
+        else
+            tab:SetVisibility(COLLAPSED)
+        end
+    end
+end
+
+-- The game's settings on the Game page are the look our widgets copy: created widgets
+-- start with class defaults and come out narrow (bench 2026-12-13).
+local function template(d, field)
+    local ok, w = pcall(function() return d.BP_Options_Game[field] end)
+    if ok and w and w:IsValid() then return w end
+end
+
+local function renderWindow(d, list, tab)
+    labelTabs(d)
+    for _, p in ipairs({ listPanel(d, 1), listPanel(d, 2), listPanel(d, 3), listPanel(d, 4), listPanel(d, 5) }) do
+        for _, w in ipairs(children(p)) do
+            local a = w:GetAddress()
+            if ours[a] ~= nil then
+                if rows[a] then
+                    for _, c in ipairs(children(w)) do
+                        local ca = c:GetAddress()
+                        ours[ca], values[ca], helpOf[ca] = nil, nil, nil
+                    end
+                    rows[a] = nil
+                end
+                w:RemoveFromParent()
+                ours[a], values[a], helpOf[a] = nil, nil, nil
+            end
+        end
+    end
+    hideGameParts(d)
+    local panel = listPanel(d, tab)
+    if not panel then log("meny: ingen sida för flik %s", tostring(tab)) return end
+    local owner = d[TAB_PAGES[tab]]
+    local wbl = StaticFindObject(WBL)
+    local tplList, tplCheck = template(d, "Autosave"), template(d, "AutoPickup")
+    local function make(path, look, header, parent, size)
+        local w = wbl:Create(owner, StaticFindObject(path), localPC())
+        if not (w and w:IsValid()) then log("meny: kunde inte skapa %s", path) return nil end
+        if look then copyLook(look, w, true) end
+        local slot = (parent or panel):AddChild(w)
+        local src = look and slotOf(look)
+        if src and size then src.Size = size end
+        applySlot(slot, src)
+        -- The game's settings show their name from Text, not Header (bench 2026-12-13).
+        if header then pcall(function() w:SetText(FText(header), 0) end) end
+        w:SetVisibility(VISIBLE)
+        return w
+    end
+    placeAddr, addrPlace = {}, {}
+    boxes = {}
+    win.help = nil
+    local function help(w, x, title, key)
+        key = key or x.help
+        if not (w and key) then return end
+        local info = { title = title, text = (key == x.help and x.helpText) or T(key) }
+        helpOf[w:GetAddress()] = info
+        win.help = win.help or info
+    end
+    local function textBox(x, parent, size)
+        local b = make(BOX_CLASS, tplList, nil, parent, size)
+        if not b then return nil end
+        pcall(function() b.MaxTextLength = x.max or 40 end)
+        pcall(function() b:SetHintText(FText(T(x.hint or "name_hint"))) end)
+        ours[b:GetAddress()] = false
+        return b
+    end
+    for _, x in ipairs(list) do
+        if x.box then
+            local b = textBox(x)
+            if b then
+                pcall(function() b:SetEditTextNoDelegate(FText(drafts[x.box] or "")) end)
+                boxes[x.box] = b:GetAddress()
+                if x.focus then focusKey = x.box end
+                help(b, x, T(x.hint or "name_hint"))
+            end
+        elseif x.kind == "invite" then
+            -- The invite text and Copy side by side (user 2026-12-13); stacked if no row can be made.
+            local row
+            pcall(function()
+                local hb = StaticConstructObject(StaticFindObject("/Script/UMG.HorizontalBox"), owner.WidgetTree, 0, 0, 0, nil, false, false, nil)
+                if hb and hb:IsValid() then
+                    applySlot(panel:AddChild(hb), tplList and slotOf(tplList))
+                    row = hb
+                end
+            end)
+            if row then
+                local a = row:GetAddress()
+                rows[a], ours[a] = true, false
+            else
+                log("meny: ingen rad för inbjudan, staplar")
+            end
+            local b = textBox({ max = 200, hint = "invite_h" }, row, row and { SizeRule = 1, Value = 1 })
+            if b then
+                pcall(function() b:SetEditTextNoDelegate(FText(x.value)) end)
+                pcall(function() b.EditableTextBox:SetIsReadOnly(true) end)
+                help(b, x, T("invite_h"))
+            end
+            local c = make(BTN_CLASS, tplList, nil, row, row and { SizeRule = 0, Value = 1 })
+            if c then
+                c:SetText(FText(x.copy), 0)
+                ours[c:GetAddress()] = x.fn
+                help(c, x, x.copy, x.helpCopy)
+            end
+        elseif x.kind == "list" then
+            local w = make(LIST_CLASS, tplList, x.text)
+            if w then
+                for _, o in ipairs(x.opts) do pcall(function() w:AddOptionK2(FText(o[2]), o[1]) end) end
+                pcall(function() w:SetSelectedByValue(x.value) end)
+                local a = w:GetAddress()
+                ours[a] = false
+                values[a] = { get = function(v) return v:GetSelectedValue() end, value = x.value, fn = x.fn }
+                help(w, x, x.text)
+            end
+        elseif x.kind == "check" then
+            local w = make(CHECK_CLASS, tplCheck, x.text)
+            if w then
+                pcall(function() w:SetIsChecked(x.value and true or false, false) end)
+                local a = w:GetAddress()
+                ours[a] = false
+                values[a] = { get = function(v) return v:IsChecked() end, value = x.value and true or false, fn = x.fn }
+                help(w, x, x.text)
+            end
+        else
+            local w = make(BTN_CLASS, tplList)
+            if w then
+                w:SetText(FText(x.text), 0)
+                ours[w:GetAddress()] = x.fn or false
+                help(w, x, x.text)
+                if x.green then
+                    pcall(function() w.MainTB:SetColorAndOpacity({ SpecifiedColor = { R = 0.3, G = 0.9, B = 0.35, A = 1 }, ColorUseRule = 0 }) end)
+                end
+            end
+        end
+    end
+    showHelp(d, win.help)
 end
 
 local function onActivated(widget)
@@ -590,7 +910,7 @@ local function pollMouse(menu)
     local okD, down = pcall(function() return pc:IsInputKeyDown({ KeyName = FName("LeftMouseButton") }) end)
     down = okD and down
     local hovered
-    for _, w in ipairs(children(buttonPanel(menu))) do
+    for _, w in ipairs(ourChildren(menu)) do
         local a = w:GetAddress()
         if ours[a] ~= nil and w:IsHovered() then hovered = a end
         -- The button's own pressed state is read inside the game, so it also works when the mouse
@@ -619,7 +939,7 @@ local function pollMouse(menu)
     end
     if down ~= mouseWas then log("meny: musknapp %s", tostring(down)) end
     if down and not mouseWas then
-        for _, w in ipairs(children(buttonPanel(menu))) do
+        for _, w in ipairs(ourChildren(menu)) do
             local a = w:GetAddress()
             if ours[a] and w:IsHovered() then addClick(a, "mus") end
         end
@@ -632,16 +952,18 @@ function M.handle(msg)
     if msg[1] == "update" then
         local what = msg[3]
         log("uppdatering: %s %s", tostring(what), tostring(msg[4]))
-        if what == "available" then upd.version = msg[4]
+        if what == "available" then upd.version, upd.check = msg[4], nil
         elseif what == "progress" then upd.pct = tonumber(msg[4]) or upd.pct
         elseif what == "ready" then upd.ready, upd.pct = true, nil
+        elseif what == "latest" then upd.check = "latest"
+        elseif what == "unavailable" then upd.check = "unavailable"
         elseif what == "error" and upd.version then upd.failed, upd.pct = true, nil
         end
         return true
     end
     if msg[1] ~= "mouse" then return false end
     -- Clicks only: every press and release over a hovered button filled reports mid-game.
-    if msg[3] == "1" and (hoverWas or renderedFor) then log("meny: mus %s, hover %s", tostring(msg[3]), tostring(hoverWas)) end
+    if msg[3] == "1" and (hoverWas or mainRendered) then log("meny: mus %s, hover %s", tostring(msg[3]), tostring(hoverWas)) end
     if msg[3] == "1" and hoverWas and ours[hoverWas] then addClick(hoverWas, "coopnet") end
     return true
 end
@@ -650,11 +972,73 @@ function M.init(lobbyModule, logFn, localPCFn, friendsModule)
     lobby, log, localPC, friends = lobbyModule, logFn, localPCFn, friendsModule
 end
 
+local function activeTab(d)
+    local ok, i = pcall(function() return d.WidgetSwitcher:GetActiveWidgetIndex() end)
+    return ok and i and i + 1 or nil
+end
+
+local function showTab(d, i)
+    pcall(function() d.RootTabControl:SetActiveTab(i - 1) end)
+    if activeTab(d) ~= i then pcall(function() d.WidgetSwitcher:SetActiveWidgetIndex(i - 1) end) end
+end
+
+-- A list box or check box the player changed since the last tick.
+local function pollValues(menu)
+    for _, w in ipairs(ourChildren(menu)) do
+        local v = values[w:GetAddress()]
+        if v then
+            local ok, now = pcall(v.get, w)
+            if ok and now ~= nil and now ~= v.value then
+                log("meny: värde %s -> %s", tostring(v.value), tostring(now))
+                v.value = now
+                local okF, err = pcall(v.fn, now)
+                if not okF then log("menyfel: %s", tostring(err)) end
+            end
+        end
+    end
+end
+
+-- Opens the Options window for the multiplayer pages, adopts it when it shows, and notices
+-- when the player closed it. Returns the window while it is ours and open.
+local function window(menu, wanted)
+    local d = ownDialog()
+    if wanted and not d then
+        if win.addr then
+            log("meny: rutan stängd")
+            win.addr, win.tab, win.sig = nil, nil, nil
+            if lobby.isConnecting() and lobby.canCancel() then lobby.cancelJoin() end
+            page = "main"
+            return nil
+        end
+        local shown = win.openedAt and shownDialog()
+        if shown then
+            win.addr, win.openedAt, win.tab, win.sig = shown:GetAddress(), nil, nil, nil
+            log("meny: rutan öppen")
+            return shown
+        end
+        if not win.openedAt or os.time() - win.openedAt >= 3 then
+            win.openedAt = os.time()
+            local ok, err = pcall(function() menu.OptionsBtn:Click() end)
+            log("meny: öppnar rutan (%s)", ok and "ok" or tostring(err))
+        end
+        return nil
+    end
+    if not wanted and d then
+        pcall(function() d.BackBtn:Click() end)
+        win.addr, win.tab, win.sig = nil, nil, nil
+        return nil
+    end
+    return d
+end
+
 -- Runs on the title screen only.
 function M.tick()
-    local menu = findMenu()
-    friends.setActive(menu ~= nil and (page == "mp" or page == "friendlist" or page == "friend"))
-    if not menu then renderedFor = nil return end
+    local menu = findMenu(win.addr ~= nil or win.openedAt ~= nil)
+    friends.setActive(menu ~= nil and (page == "join" or page == "options" or page == "friend"))
+    if not menu then
+        mainRendered, win.addr, win.openedAt, win.tab, win.sig = nil, nil, nil, nil, nil
+        return
+    end
     hook()
     currentMenu = menu
     local q = clicked
@@ -667,22 +1051,50 @@ function M.tick()
             if not ok then log("menyfel: %s", tostring(err)) end
         end
     end
+    pollValues(menu)
     pollMouse(menu)
+    if hoverWas and helpOf[hoverWas] and helpOf[hoverWas] ~= win.help then
+        win.help = helpOf[hoverWas]
+        local d = ownDialog()
+        if d then showHelp(d, win.help) end
+    end
     if os.clock() - lastCheck < 0.25 and #q == 0 then return end
     lastCheck = os.clock()
-    local list = entries()
-    local sig = signature(list)
-    local addr = menu:GetAddress()
-    if focusBox then
-        -- Typing goes to the box only once it has keyboard focus.
-        local w = boxWidget(menu)
-        if w and pcall(function() w.EditableTextBox:SetKeyboardFocus() end) then focusBox = false end
-    end
-    if addr ~= renderedFor or sig ~= renderedSig then
-        readBox(menu)
-        local ok, err = pcall(render, menu, list)
+    if menu:GetAddress() ~= mainRendered then
+        local ok, err = pcall(renderMain, menu)
         if not ok then log("meny-ritfel: %s", tostring(err)) end
-        renderedFor, renderedSig = addr, sig
+        mainRendered = menu:GetAddress()
+    end
+    local connecting = lobby.isConnecting()
+    local d = window(menu, page ~= "main" or connecting)
+    if not d then return end
+    local cur = activeTab(d)
+    if win.tab and cur and cur ~= win.tab and TABS[cur] and not connecting then
+        log("meny: flik %d", cur)
+        openTab(TABS[cur].page)
+    end
+    local want = connecting and 1 or PAGE_TAB[page] or 1
+    if cur ~= want then showTab(d, want) end
+    win.tab = want
+    if focusKey then
+        -- Typing goes to the box only once it has keyboard focus.
+        local w = boxWidget(menu, focusKey)
+        if w and pcall(function() w.EditableTextBox:SetKeyboardFocus() end) then focusKey = nil end
+    end
+    -- The name is saved as it is typed, on both Host and Join (user 2026-12-13).
+    if boxes.name then
+        local n = readBox(menu, "name")
+        if n:gsub("%s", "") ~= "" and n:gsub("^%s+", ""):gsub("%s+$", "") ~= lobby.playerName then lobby.setPlayerName(n) end
+    end
+    local list = entries()
+    local sig = want .. signature(list)
+    if sig ~= win.sig then
+        for key in pairs(boxes) do readBox(menu, key) end
+        local ok, err = pcall(renderWindow, d, list, want)
+        if not ok then log("meny-ritfel: %s", tostring(err)) end
+        win.sig = sig
+    else
+        showHelp(d, win.help)
     end
 end
 

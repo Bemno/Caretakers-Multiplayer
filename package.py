@@ -95,10 +95,23 @@ def write_sums(files):
     return path
 
 
+def write_changelog():
+    """The newest section of CHANGELOG.md, shown in the multiplayer window's help column
+    next to the version."""
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    parts = text.split("\n## ")
+    section = parts[1] if len(parts) > 1 else ""
+    body = section.partition("\n")[2].strip()
+    head = section.partition("\n")[0].strip()
+    lua = f"{head}\n\n{body}".strip().replace("]]", "] ]")
+    (SCRIPTS / "changelog.lua").write_text(f"return [[\n{lua}\n]]\n", encoding="utf-8")
+
+
 def main(version):
     DIST.mkdir(exist_ok=True)
     # Shown on the Multiplayer page.
     (SCRIPTS / "release.lua").write_text(f'return "{version}"\n', encoding="ascii")
+    write_changelog()
     fetch_ue4ss()
     build_coopnet()
     files = [build_installer(version), build_zip(version)]

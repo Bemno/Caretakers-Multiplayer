@@ -9,7 +9,8 @@ local T = require("text")
 -- with M.get(key, role == "guest").
 M.DEFS = {
     -- Minutes between the host's saves; the guest saves when the host has. 0 = never.
-    { key = "autosave", values = { 5, 10, 15, 20, 30, 0 }, default = 10, text = "opt_autosave", zeroText = "opt_autosave_never" },
+    { key = "autosave", values = { 5, 10, 15, 20, 30, 0 }, default = 10, text = "opt_autosave", zeroText = "opt_autosave_never",
+      header = "opt_autosave_h", valueText = "opt_minutes", zeroValueText = "opt_never", help = "help_autosave" },
 }
 
 local net, log, path
@@ -70,16 +71,32 @@ function M.send()
     net.send("opts", encode(own))
 end
 
+-- The value alone, for the multiplayer window's list box (its header names the setting).
+function M.valueText(key, v)
+    local d = def(key)
+    if v == 0 and d.zeroValueText then return T(d.zeroValueText) end
+    return T(d.valueText, v)
+end
+
+local function store(key, v)
+    own[key] = v
+    local f = io.open(path, "w")
+    if f then f:write(encode(own)) f:close() end
+    log("inställning %s = %s", key, tostring(own[key]))
+    M.send()
+end
+
 function M.cycle(key)
     local d = def(key)
     local cur = M.get(key)
     local i = 1
     for n, x in ipairs(d.values) do if x == cur then i = n end end
-    own[key] = d.values[i % #d.values + 1]
-    local f = io.open(path, "w")
-    if f then f:write(encode(own)) f:close() end
-    log("inställning %s = %s", key, tostring(own[key]))
-    M.send()
+    store(key, d.values[i % #d.values + 1])
+end
+
+function M.set(key, v)
+    local d = def(key)
+    if d and valid(d, v) and v ~= M.get(key) then store(key, v) end
 end
 
 -- A guest leaving the host's world goes back to its own choices.
