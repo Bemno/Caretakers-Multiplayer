@@ -377,7 +377,7 @@ def test_now_report_takes_last_run_until_uploaded(tmp_path):
 
 def test_now_report_without_last_run(tmp_path):
     p = _game(tmp_path, "one")
-    assert report.add_previous(p, p.now_dir) is None
+    assert report.add_previous(p, p.now_dir) == []
 
 
 def test_failed_post_keeps_last_run_for_next_report(tmp_path):
@@ -410,3 +410,23 @@ def test_prune_keeps_two_newest_crashes(tmp_path):
     assert report.prune(p) == 4
     assert sorted(n for n in os.listdir(p.ue4ss_dir) if n.endswith(".dmp")) == ["crash_2.dmp", "crash_3.dmp"]
     assert sorted(os.listdir(p.crashes)) == ["UECC-2", "UECC-3"]
+
+
+def test_three_earlier_runs_go_along_until_uploaded(tmp_path):
+    p = _game(tmp_path, "old")
+    for i in range(4):
+        report.keep_older(p)
+        report.snapshot(p, p.last_dir, time.time() - 600, exit_code=i)
+    assert [report._run_info(d)["exit_code"] for d in p.run_dirs] == [3, 2, 1]
+    post = FakePost()
+    s = report.Sender("https://discord.test/hook", p, time.time() - 60, post=post, spawn=lambda f: f())
+    s.command(SEND)
+    assert all(os.path.isdir(os.path.join(p.now_dir, n)) for n in ("prev", "prev2", "prev3"))
+    assert b"Previous runs in prev/ (crash: yes), prev2/ (crash: yes), prev3/ (crash: yes)" in post.calls[0][1]
+    assert all(report._run_info(d)["uploaded"] for d in p.run_dirs)
+    report.keep_older(p)
+    report.snapshot(p, p.last_dir, time.time() - 60)
+    s.last_send = None
+    s.command(SEND[:1] + ["20261123-101700-ef56"] + SEND[2:])
+    assert os.path.isdir(os.path.join(p.now_dir, "prev"))
+    assert not os.path.exists(os.path.join(p.now_dir, "prev2"))

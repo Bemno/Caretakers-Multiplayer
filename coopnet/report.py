@@ -25,6 +25,9 @@ LIMIT = 9_500_000   # Discord takes 10 MB per webhook call
 TEXT_EXT = (".log", ".txt", ".xml", ".runtime-xml", ".json", ".ini")
 MIN_GAP = 60
 KEEP_CRASHES = 2
+# The runs before this one kept for a report: last, last2, last3 (Vxlancity 2026-12-13,
+# a player who restarted twice after the problem had lost its logs).
+KEEP_RUNS = 3
 AGENT = "CaretakersMultiplayer (https://github.com/Bemno/Caretakers-Multiplayer)"
 USER_RE = re.compile(r"[A-Za-z]:[\\/]+users[\\/]+[^\\/\s\"'<>|]+", re.I)
 # Under Proton the Linux home shows up as Z:\home\<name> or /home/<name>.
@@ -50,6 +53,7 @@ class Paths:
         self.crashes = os.path.join(localappdata, "Voyage", "Saved", "Crashes")
         reports = os.path.join(self.mod_dir, "reports", self.io_name)
         self.last_dir = os.path.join(reports, "last")
+        self.run_dirs = [self.last_dir] + [os.path.join(reports, f"last{i}") for i in range(2, KEEP_RUNS + 1)]
         self.now_dir = os.path.join(reports, "now")
 
 
@@ -85,18 +89,45 @@ def snapshot(paths, dest, since, exit_code=None, names=()):
     return info
 
 
-def add_previous(paths, dest):
-    """The last run goes along as prev/ until it has reached Discord once: a player
-    who restarted after the problem sent a report without it (report 2026-12-05)."""
+def keep_older(paths):
+    """Before a new last run is written: last becomes last2, last2 last3, the oldest goes."""
+    dirs = paths.run_dirs
+    shutil.rmtree(dirs[-1], ignore_errors=True)
+    for newer, older in zip(reversed(dirs[:-1]), reversed(dirs[1:])):
+        if os.path.isdir(newer):
+            os.replace(newer, older)
+
+
+def _run_info(d):
     try:
-        with open(os.path.join(paths.last_dir, "info.json"), encoding="utf-8") as f:
-            info = json.load(f)
+        with open(os.path.join(d, "info.json"), encoding="utf-8") as f:
+            return json.load(f)
     except (OSError, ValueError):
         return None
-    if info.get("uploaded"):
-        return None
-    shutil.copytree(paths.last_dir, os.path.join(dest, "prev"), dirs_exist_ok=True)
-    return info
+
+
+def add_previous(paths, dest):
+    """The runs before this one go along as prev/, prev2/, prev3/ until each has
+    reached Discord once: a player who restarted after the problem sent a report
+    without it (report 2026-12-05). Returns [(run folder, info)], newest first."""
+    out = []
+    for i, d in enumerate(paths.run_dirs):
+        info = _run_info(d)
+        if not info or info.get("uploaded"):
+            continue
+        shutil.copytree(d, os.path.join(dest, "prev" if i == 0 else f"prev{i + 1}"), dirs_exist_ok=True)
+        out.append((d, info))
+    return out
+
+
+def mark_uploaded(runs):
+    for d, info in runs:
+        info = dict(info, sent=True, uploaded=True)
+        try:
+            with open(os.path.join(d, "info.json"), "w", encoding="utf-8") as f:
+                json.dump(info, f)
+        except OSError:
+            pass
 
 
 def prune(paths, keep=KEEP_CRASHES):
@@ -132,7 +163,7 @@ def recover_unsaved(paths):
     newest = max(os.path.getmtime(p) for p in prev)
     if newest <= saved_at + 30:
         return None
-    shutil.rmtree(paths.last_dir, ignore_errors=True)
+    keep_older(paths)
     os.makedirs(paths.last_dir, exist_ok=True)
     for p in prev:
         shutil.copy2(p, paths.last_dir)
@@ -360,22 +391,23 @@ class Sender:
         try:
             if which == "last" and not os.path.isdir(self.paths.last_dir):
                 which = "now"
-            prev = None
+            prev = []
             if which == "last":
                 src, info = self.paths.last_dir, self._last_info() or {}
             else:
                 src = self.paths.now_dir
                 info = snapshot(self.paths, src, self.session_start)
                 prev = add_previous(self.paths, src)
-                if prev:
-                    info = dict(info, names=info.get("names", []) + prev.get("names", []))
+                for _, old in prev:
+                    info = dict(info, names=info.get("names", []) + old.get("names", []))
             names = names + [n for n in sorted(self.names) + info.get("names", []) if n not in names]
             data, dropped = build_zip(src, names)
             role = (re.search(r"role=(\w+)", header) or [None, self.paths.io_name])[1]
             content = (f"**Bug report {rid}** ({which}, crash: {'yes' if info.get('crashed') else 'no'})\n"
                        f"{scrub(header, names)} net={self.transport()} {environment(self.paths)} {platform()} {gamepads()}\n> {scrub(text.strip(), names) or '(no text)'}")
             if prev:
-                content += f"\nPrevious run in prev/ (crash: {'yes' if prev.get('crashed') else 'no'})"
+                runs = ", ".join(f"{'prev' if d == self.paths.last_dir else 'prev' + d[-1]}/ (crash: {'yes' if old.get('crashed') else 'no'})" for d, old in prev)
+                content += f"\nPrevious run{'s' if len(prev) > 1 else ''} in {runs}"
             if dropped:
                 content += f"\nLeft out (too big): {', '.join(dropped)}"
             body, ctype = multipart({"content": content[:2000], "allowed_mentions": {"parse": []}},
@@ -388,7 +420,8 @@ class Sender:
             detail = re.sub(r"[|\r\n]+", "/", str(e))[:120]
             self._event(f"report|0|failed|{rid}|{detail}")
             return
-        if which == "last" or prev:
+        if which == "last":
             self._mark_sent(uploaded=True)
+        mark_uploaded(prev)
         print(f"coopnet: felrapport {rid} skickad ({len(data)} byte)", flush=True)
         self._event(f"report|0|sent|{rid}")

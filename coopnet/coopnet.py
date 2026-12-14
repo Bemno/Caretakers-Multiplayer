@@ -698,6 +698,7 @@ def main():
                 code = game_exit_code(game) if game else None
                 r = bridge.reporter
                 try:
+                    report.keep_older(r.paths)
                     info = report.snapshot(r.paths, r.paths.last_dir, r.session_start, code, sorted(r.names))
                     print(f"coopnet: sessionen sparad i {r.paths.last_dir} (krasch: {'ja' if info['crashed'] else 'nej'}, exitkod {code})", flush=True)
                 except OSError as e:

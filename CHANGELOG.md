@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.59 — 2026-12-14
+
+Bug reports now keep the logs of your last three game runs, and this release also brings the Multiplayer window fixes from 0.2.58. Still a beta for 2 players; feedback is very welcome.
+
+- A bug report carries the logs of the three runs before the current one, so restarting a couple of times after a problem no longer loses them (idea by Vxlancity)
+- From 0.2.58: Start hosting in the Multiplayer window no longer sends you back to the title screen, and a friend joining over LAN or Tailscale gets in again (GitHub #16)
+- From 0.2.58: the Multiplayer window no longer jumps between two widths (GitHub #15)
+
 ## 0.2.58 — 2026-12-14
 
 Fixes for the new Multiplayer window on the current game build. Still a beta for 2 players; feedback is very welcome.
