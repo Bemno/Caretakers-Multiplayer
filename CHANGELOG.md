@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.58 — 2026-12-14
+
+Fixes for the new Multiplayer window on the current game build. Still a beta for 2 players; feedback is very welcome.
+
+- Start hosting in the Multiplayer window no longer sends you back to the title screen after a few seconds (GitHub #16)
+- The Multiplayer window no longer jumps between two widths, so the buttons work with one click (GitHub #15)
+
 ## 0.2.57 — 2026-12-13
 
 A new Multiplayer window on the title screen. Still a beta for 2 players; feedback is very welcome.

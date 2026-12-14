@@ -706,14 +706,9 @@ end
 -- again at every look and put back.
 local function showHelp(d, info)
     if not info then return end
-    -- The game collapses the box inside the column when focus is on something it has no
-    -- details for, such as a text box (bench 2026-12-13).
-    pcall(function()
-        local sb = d.DetailsRootSB
-        if tostring(sb:GetVisibility()) ~= "0" then sb:SetVisibility(VISIBLE) end
-        local vb = sb:GetChildAt(0)
-        if tostring(vb:GetVisibility()) ~= "0" then vb:SetVisibility(VISIBLE) end
-    end)
+    -- The game collapses the column when focus is on something it has no details for,
+    -- such as a text box. Showing it again fought the game every tick and the window
+    -- jumped between two widths (GitHub #15, 2026-12-14), so the game decides.
     local w = detailsWidget(d)
     if not w then return end
     pcall(function()

@@ -207,7 +207,22 @@ local function compareMods(theirs, theirVersion)
     if M.modWarning then log("moddar skiljer sig: %s", M.modWarning) end
 end
 
+-- The Multiplayer window is the game's Options window, and a travel started while it
+-- is open is undone when it closes: back on the title screen after a few seconds
+-- (GitHub #16, 2026-12-14). Closed first, the way its Close button does it.
+local function closeOptions()
+    local gi = UEHelpers.GetGameInstance()
+    local okS, st = pcall(function() return gi:GetCurrentState():ToString() end)
+    if not (okS and tostring(st):find("Options", 1, true)) then return end
+    for _, d in ipairs(FindAllOf("BP_Options_Dialog_C") or {}) do
+        pcall(function() if d:IsInViewport() then d.BackBtn:Click() end end)
+    end
+    local okA, after = pcall(function() return gi:GetCurrentState():ToString() end)
+    log("stänger Options före resan: %s -> %s", tostring(st), okA and tostring(after) or "?")
+end
+
 local function loadSlot(slot)
+    closeOptions()
     local save = UEHelpers.GetGameplayStatics():LoadGameFromSlot(slot, 0)
     if not (save and save:IsValid()) then
         log("LoadGameFromSlot(%s): finns inte", slot)
@@ -442,6 +457,7 @@ function M.newWorld(name, mode)
     -- An empty save game starts the game from the beginning. Passing a Lua
     -- table as FGameProgress to TravelToWorldWithGameProgess crashes the game.
     local slot = "Coop/" .. name
+    closeOptions()
     local ok, res = pcall(function()
         local save = UEHelpers.GetGameplayStatics():CreateSaveGameObject(StaticFindObject("/Script/Voyage.VoyageSaveGame"))
         save:SetToDefaults()
