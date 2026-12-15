@@ -187,7 +187,8 @@ local function readModList()
     local mods = {}
     for line in f:lines() do
         local name, on = line:match("^%s*([^;:%s][^:]-)%s*:%s*(%d)")
-        if name then mods[#mods + 1] = name .. ":" .. on end
+        -- Vortex lists CoopSync in mods.txt, the installers use enabled.txt (GitHub #17); its version is compared on its own.
+        if name and name ~= "CoopSync" then mods[#mods + 1] = name .. ":" .. on end
     end
     f:close()
     table.sort(mods)

@@ -4,6 +4,9 @@
 -- own chance and rang at other times. The host's chance rings for both; the
 -- guest's chance is off, its fragment rings still go to the host.
 -- IsRinging is polled; OnAnswerPhone tells an answer from a ring that ended.
+-- Answering unlocks a log fragment for the answerer and plays its call there only;
+-- the call's wave is sent and played with subtitles in the other game too (GitHub #19,
+-- voice.lua plays it).
 local M = {}
 
 local CLASS = "BP_Module_Boat_Phone_C"
@@ -15,6 +18,14 @@ local phonePath, lastFind, lastPoll = nil, -100, -100
 local seenRinging, seenCounter
 local quietUntil, answeredAt = 0, -100
 local hooked, chanceOff = false, false
+local callPending, waveAtRing, counterAtRing = false, nil, nil
+
+local function waveName(w)
+    local n
+    pcall(function() if w and w:IsValid() then n = w:GetFullName():match("%S+%s+(%S+)") end end)
+    return n
+end
+
 
 local function phone()
     local a = phonePath and StaticFindObject(phonePath)
@@ -34,7 +45,7 @@ end
 local function hook()
     if hooked then return end
     hooked = true
-    local ok, err = pcall(RegisterHook, ANSWER_FN, function() answeredAt = now() end)
+    local ok, err = pcall(RegisterHook, ANSWER_FN, function() answeredAt, callPending = now(), true end)
     log("telefon: krok på svar %s", ok and "ok" or tostring(err))
 end
 
@@ -51,6 +62,15 @@ local function poll()
     local ringing, counter = a.IsRinging, a.PlayCounter
     local wasRinging, wasCounter = seenRinging, seenCounter
     seenRinging, seenCounter = ringing, counter
+    if callPending and now() - answeredAt >= POLL then
+        callPending = false
+        local path = waveName(a.UnlockedSoundWave)
+        if path and (path ~= waveAtRing or counter ~= counterAtRing) then
+            net.send("phone", "call", path)
+            log("telefon: samtalet %s skickas", path)
+        end
+    end
+    if ringing and not wasRinging then waveAtRing, counterAtRing = waveName(a.UnlockedSoundWave), counter end
     if wasRinging == nil or now() < quietUntil then return end
     if ringing and not wasRinging then
         net.send("phone", "ring")
@@ -75,6 +95,7 @@ end
 function M.reset()
     phonePath, lastFind, lastPoll = nil, -100, -100
     seenRinging, seenCounter, quietUntil, answeredAt, chanceOff = nil, nil, 0, -100, false
+    callPending, waveAtRing, counterAtRing = false, nil, nil
 end
 
 function M.tick()
@@ -86,6 +107,11 @@ function M.handle(msg)
     local a = phone()
     if not a then log("telefon: %s från den andra, ingen telefon här", tostring(msg[3])) return true end
     quietUntil = now() + QUIET
+    if msg[3] == "call" then
+        if a.IsRinging then pcall(function() a:StopRinging() end) end
+        if msg[4] and msg[4] ~= "" and M.voice then M.voice.play(msg[4], a) end
+        return true
+    end
     if msg[3] == "ring" then
         if not a.IsRinging then
             local ok, err = pcall(function() a:StartRinging() end)

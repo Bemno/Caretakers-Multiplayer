@@ -5,6 +5,9 @@
 -- jumping, and stays quiet for a while afterwards so the change is not echoed.
 -- Doors are matched by object path, the same in both games (same save).
 -- Model: Not The Last Caretaker (docs/andra-moddar.md).
+-- Locks (VoyageDoorActor.Locked) are set by quest logic (BP_QuestLogic_Set_Door_Locked_C)
+-- in the game whose quest moved on, and are polled and sent the same way (doorlock);
+-- a lock for a door not loaded here waits until it is (bench 2026-12-15).
 local M = {}
 
 local DOOR = "/Game/Blueprints/Modules/Utility/Door/BP_DoorBase.BP_DoorBase_C"
@@ -16,6 +19,14 @@ local PER_TICK = 40
 local net, log
 local doors, order, scanAt, cursor = {}, {}, -100, 1
 local missing = {}
+local pendingLock = {}      -- path -> locked, for doors not loaded here yet
+
+local function applyLock(d, locked)
+    if (d.a.Locked == true) == locked then return end
+    d.a:SetDoorLocked(locked)
+    d.locked = locked
+    log("dörr %s: %s av den andra", d.path, locked and "låst" or "upplåst")
+end
 
 local function now() return os.clock() end
 
@@ -42,7 +53,11 @@ local function rescan()
             seen[path] = true
             local d = doors[path]
             if d and d.a:IsValid() and d.a:GetAddress() == a:GetAddress() then return end
-            doors[path] = { a = a, path = path, want = wantOpen(a), last = a.DoorPosition, quiet = 0, next = 0 }
+            doors[path] = { a = a, path = path, want = wantOpen(a), last = a.DoorPosition, quiet = 0, next = 0, locked = a.Locked == true }
+            if pendingLock[path] ~= nil then
+                applyLock(doors[path], pendingLock[path])
+                pendingLock[path] = nil
+            end
         end)
     end
     order = {}
@@ -81,6 +96,12 @@ local function glide(d, t)
 end
 
 local function poll(d, t)
+    local locked = d.a.Locked == true
+    if locked ~= d.locked then
+        d.locked = locked
+        net.send("doorlock", d.path, locked and "1" or "0")
+        log("dörr %s %s här, skickas", d.path, locked and "låstes" or "låstes upp")
+    end
     local w = wantOpen(d.a)
     if w ~= nil and w ~= d.want then
         d.want = w
@@ -189,7 +210,7 @@ local function findDoor(path)
     if d and d.a:IsValid() then return d end
     local a = StaticFindObject(path)
     if a and a:IsValid() then
-        d = { a = a, path = path, want = wantOpen(a), last = a.DoorPosition, quiet = 0, next = 0 }
+        d = { a = a, path = path, want = wantOpen(a), last = a.DoorPosition, quiet = 0, next = 0, locked = a.Locked == true }
         doors[path] = d
         order[#order + 1] = path
         return d
@@ -221,6 +242,15 @@ end
 function M.handle(msg)
     local kind = msg[1]
     if kind == "liftpos" then handleLift(msg) return true end
+    if kind == "doorlock" then
+        local locked = msg[4] == "1"
+        local a = StaticFindObject(msg[3])
+        if not (a and a:IsValid()) then pendingLock[msg[3]] = locked return true end
+        local d = doors[msg[3]] or { a = a, path = msg[3] }
+        local ok, err = pcall(applyLock, d, locked)
+        if not ok then log("dörrfel lås: %s", tostring(err)) end
+        return true
+    end
     if kind ~= "doorstate" and kind ~= "doorpos" then return false end
     local d = findDoor(msg[3])
     if not d then return true end
@@ -250,6 +280,7 @@ end
 -- A new world in the same game run.
 function M.reset()
     doors, order, scanAt, cursor, missing = {}, {}, -100, 1, {}
+    pendingLock = {}
     lifts, liftScan, liftAt = {}, -100, 0
 end
 

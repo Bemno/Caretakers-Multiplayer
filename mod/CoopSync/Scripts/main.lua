@@ -56,6 +56,7 @@ local net = require("net")
 local spy = require("spy")
 local doors = require("doors")
 local ladders = require("ladders")
+local questworld = require("questworld")
 local quests = require("quests")
 local props = require("props")
 local drops = require("drops")
@@ -81,6 +82,7 @@ local repair = require("repair")
 local vehicles = require("vehicles")
 local lamp = require("lamp")
 local phone = require("phone")
+local voice = require("voice")
 local paint = require("paint")
 local gear = require("gear")
 local zap = require("zap")
@@ -1020,7 +1022,7 @@ local function handle(msg)
         end
         return
     end
-    if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg, puppet) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) then return end
+    if doors.handle(msg) or ladders.handle(msg) or questworld.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg, puppet) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or voice.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) then return end
 end
 
 local sectionCost, sectionAt = {}, os.time()
@@ -1126,6 +1128,7 @@ local worldModules = {
     { "vehicles", function() return vehicles.tick() end, "fordons-fel" },
     { "lamp", function() return lamp.tick() end, "lamp-fel" },
     { "phone", function() return phone.tick() end, "telefon-fel" },
+    { "voice", function() return voice.tick() end, "röst-fel" },
     { "paint", function() return paint.tick() end, "färg-fel" },
     { "gear", function() return gear.tick() end, "utrustning-fel" },
     { "mapicons", function() return mapicons.tick() end, "karta-fel" },
@@ -1159,13 +1162,13 @@ local function tick()
         -- Left a world (the guest follows the host to a reload or another world):
         -- nothing of the old world carries over into the next one.
         early = {}
-        props.reset() power.reset() drops.reset() doors.reset() ladders.reset() prog.reset() quests.reset()
+        props.reset() power.reset() drops.reset() doors.reset() ladders.reset() questworld.reset() prog.reset() quests.reset()
     end
     if level == "Empty" then settledAt, calmSince, lastTickAt = nil, nil, nil end
     -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
     -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
     if level == "Empty" then lastPosSent, posOffset, jitterPeak, posRelaxedAt = -100, nil, 0, nil posGap.lastRecv, posGap.lastSt = nil, nil end
-    if level == "Empty" then worldSince = nil posReady, posBuf = false, {} death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() require("alone").reset() return end
+    if level == "Empty" then worldSince = nil posReady, posBuf = false, {} death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() voice.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() require("alone").reset() return end
     worldSince = worldSince or realTime()
     updateSettle()
     timed("rapportnot", reportstate.tick)
@@ -1190,6 +1193,7 @@ local function tick()
     armFallGuard()
     doors.flush()
     timed("stegar", ladders.tick, realTime())
+    timed("uppdragsvärld", questworld.tick, realTime())
     timed("uppdrag", quests.tick, realTime())
     timed("moddar", mods.tick)
     timed("modds", require("modsync").tick)
@@ -1240,6 +1244,7 @@ mods.init(net, log, props, ioName)
 log("laddad (%s), roll %s, sparplats %s, ansluter %s", ioName, tostring(cmdRole), tostring(slot), tostring(join))
 doors.init(net, log)
 ladders.init(net, log)
+questworld.init(net, log)
 quests.init(net, log, localPC)
 props.init(net, log, localPC, realTime)
 drops.init(net, log, localPC, realTime, props)
@@ -1305,6 +1310,8 @@ boxes.skip = peerinv.isPuppetBox
 peerpower.init(net, log, localPC, realTime, function() return puppet end, peerinv, text, console)
 lamp.init(net, log, localPC, realTime, console, function() return puppet end)
 phone.init(net, log, realTime, function() return role == "host" end)
+voice.init(net, log, realTime, localPC)
+phone.voice = voice
 anim.init(net, log)
 anim.seated = function() return vehicles.peerSeated() end
 paint.init(net, log, realTime, function() return role == "host" end)
