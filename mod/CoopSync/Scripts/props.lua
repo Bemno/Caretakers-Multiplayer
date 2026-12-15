@@ -100,6 +100,31 @@ local function idOf(pc)
     return tostring(id)
 end
 
+local UTILS = "/Script/Voyage.Default__VoyageInventoryUtils"
+local function itemName(actor)
+    if not alive.of(actor) then return nil end
+    local ok, it = pcall(function() return actor.CurrentVisualizeItem end)
+    if not (ok and it and it:IsValid()) then
+        ok, it = pcall(function() return StaticFindObject(UTILS):FindItemForActor(actor) end)
+    end
+    if ok and it and it:IsValid() then return it:GetFName():ToString() end
+end
+
+-- Loose items the game creates when an area loads for the first time get their
+-- save ids in creation order, which differs between the two games: the same scrap
+-- at the same spot had another id there, and its id named a book 76 m away (bench
+-- 2026-12-15, DepotA; Gearpuller: looted rooms stayed full for the other). A bare id
+-- goes with its class, item and place, and the receiver checks it (resolveIdent).
+local function identOf(actor)
+    local item = itemName(actor)
+    if not item then return nil end
+    local l = actor:K2_GetActorLocation()
+    return string.format("@%s@%s|%.0f|%.0f|%.0f", actor:GetClass():GetFName():ToString(), item, l.X, l.Y, l.Z)
+end
+local identLeft = {}   -- wired id -> { fp, n }: the first poses of a carry carry the ident
+local identNone = {}   -- peer ids whose item is not here: our thing with that id is another one
+local removedZero = {}  -- addresses of items without a save id removed on the peer's word
+
 local DOOR_CLASS = "/Game/Blueprints/Modules/Utility/Door/BP_DoorBase.BP_DoorBase_C"
 
 -- Both games start from the same save, so they hand out the same new save
@@ -189,6 +214,7 @@ local function findById(id)
     end
     local paired = aliased[id]
     if paired and paired:IsValid() then return paired end
+    if identNone[id] then return nil end
     -- Our copy of some other peer object that happens to carry this id. Checked
     -- before the index too: there the peer's pose for its own new item moved our
     -- unrelated copy, and the two games removed each other's items (2026-11-19).
@@ -281,7 +307,13 @@ local function onEndPlay(ctx, reason)
     local pc = actor:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
     if not (pc and pc:IsValid()) then return end
     local id = idOf(pc)
-    if not id then return end
+    -- Items the game spawned without a save id (0: a tower's loot, bench 2026-12-15,
+    -- about half of 150 there in both games) go as "0" with their ident only.
+    if not id then
+        local addr = actor:GetAddress()
+        if removedZero[addr] then removedZero[addr] = nil return end
+        id = "0"
+    end
     -- The wire name is taken before the id is freed below: the other game knows
     -- this object by it ("h"/"g" for something made this session).
     local wireId = wire(id)
@@ -313,18 +345,23 @@ local function onEndPlay(ctx, reason)
         return
     end
     local g = { id = id, wireId = wireId, name = actor:GetFullName() }
+    local zero = id == "0"
     local cls = actor:GetClass():GetFName():ToString()
     if cls == "BP_Boat_Barge_PlaceHolder_C" then return end
     if BY_PLACE[cls] then
         local l = actor:K2_GetActorLocation()
         g.place = string.format("%s|%.0f|%.0f|%.0f", cls, l.X, l.Y, l.Z)
+    elseif wireId:match("^%-?%d+$") then
+        local okI, fp = pcall(identOf, actor)
+        if okI and fp then g.place = fp end
     end
+    if zero and not g.place then return end
     -- The boat's level instance (its crates, furniture, modules) loads again under a
     -- new name when the player comes back from far away, and its actors end play as
     -- Destroyed right beside the player: the host sent two of the boat's crates as
     -- gone on each trip (bench 2026-12-12). Sent only if nothing with the id is
     -- back after 15 s (the crates came back after more than 5 s once).
-    if g.name:find("_LevelInstance_", 1, true) then
+    if not zero and g.name:find("_LevelInstance_", 1, true) then
         g.at = now() + 5
         reloadWait[#reloadWait + 1] = g
         return
@@ -644,6 +681,12 @@ local function sendProp(id, comp, st)
     st = string.format("%.3f", st or require("boat").frameNow())
     local l = comp:K2_GetComponentLocation()
     local b = boatAt(l)
+    local ident = identLeft[id]
+    if ident then
+        ident.n = ident.n - 1
+        if ident.n <= 0 then identLeft[id] = nil end
+        st = st .. "|" .. ident.fp
+    end
     if b then
         local kml = StaticFindObject(KML)
         local rel = kml:MakeRelativeTransform(comp:K2_GetComponentToWorld(), b:GetTransform())
@@ -1377,6 +1420,10 @@ function M.tick()
                 log("låda %s tagen från ryggen till handen", tostring(id))
             end
             held, heldId, weldSent = comp, id, false
+            if id and wire(id):match("^%-?%d+$") then
+                local okI, fp = pcall(identOf, comp:GetOwner())
+                if okI and fp then identLeft[wire(id)] = { fp = fp, n = 5 } end
+            end
             -- A crate the mod welded keeps the welded collision when grabbed
             -- (the game's grab restores what it saw at its own weld) and
             -- would pass through the hull in the hand.
@@ -1489,9 +1536,54 @@ local function nearestByPlace(cls, x, y, z)
     return best, math.sqrt(bestD)
 end
 
+-- The peer's item under a bare id: kept if ours with that id is the same item,
+-- else the nearest actor of the class with that item within IDENT_RADIUS, paired
+-- with the peer's id; nothing (nil) if there is none, so a wrong one is never used.
+-- Physics moved a few pieces metres apart in the bench (median 3 m), most stayed
+-- within centimetres.
+local IDENT_RADIUS = 300
+local function resolveIdent(id, pc, tag, x, y, z)
+    local className, item = (tag or ""):match("^@([^@]+)@(.+)$")
+    x, y, z = tonumber(x), tonumber(y), tonumber(z)
+    if not (className and item and x and y and z) then return pc end
+    local owner = alive.of(pc) and pc:GetOwner()
+    if alive.of(owner) and itemName(owner) == item then return pc end
+    local best, bestD = nil, IDENT_RADIUS * IDENT_RADIUS
+    for _, a in ipairs(FindAllOf(className) or {}) do
+        if alive.of(a) then
+            local l = a:K2_GetActorLocation()
+            local d = (l.X - x) ^ 2 + (l.Y - y) ^ 2 + (l.Z - z) ^ 2
+            if d < bestD then
+                local apc = a:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+                local aid = alive.of(apc) and idOf(apc)
+                local free = aid and not pairedLocal[aid] and not ownNew[aid]
+                if alive.of(apc) and (free or (not aid and id == "0")) and itemName(a) == item then
+                    best, bestD = apc, d
+                end
+            end
+        end
+    end
+    if not best then
+        log("id %s: %s finns inte här inom %d cm (%s med id:t)", id, item, IDENT_RADIUS,
+            alive.of(owner) and tostring(itemName(owner)) or "inget")
+        if id ~= "0" then identNone[id] = true end
+        return nil
+    end
+    local bid = idOf(best)
+    if id ~= "0" and bid then
+        identNone[id] = nil
+        M.alias(id, bid, best)
+    end
+    log("id %s: %s är %s här (%.0f cm från den andras plats)", id, item, tostring(bid), math.sqrt(bestD))
+    return best
+end
+
 local function handleGone(id, msg)
     goneAt[id] = now()
-    local pc = findById(id)
+    local pc = id ~= "0" and findById(id) or nil
+    if msg and (msg[4] or ""):sub(1, 1) == "@" then
+        pc = resolveIdent(id, pc, msg[4], msg[5], msg[6], msg[7])
+    end
     local owner = pc and pc:GetOwner()
     local cls = msg and msg[4]
     if not (owner and owner:IsValid()) and cls and BY_PLACE[cls] and tonumber(msg[7]) then
@@ -1508,7 +1600,7 @@ local function handleGone(id, msg)
         end
     end
     if not (owner and owner:IsValid()) then
-        if M.missingGoneHook then pcall(M.missingGoneHook, id) end
+        if M.missingGoneHook and id ~= "0" then pcall(M.missingGoneHook, id) end
         log("borta-meddelande för %s, finns inte här", id)
         return
     end
@@ -1528,7 +1620,8 @@ local function handleGone(id, msg)
         log("borta-meddelande för båten %s (id %s) ignoreras", owner:GetFullName(), id)
         return
     end
-    removedByPeer[idOf(pc) or id] = true
+    local ownId = idOf(pc)
+    if ownId then removedByPeer[ownId] = true else removedZero[owner:GetAddress()] = true end
     remote[id] = nil
     hiddenOutput[owner:GetAddress()] = nil
     log("tar bort %s (id %s)", owner:GetFullName(), id)
@@ -1744,6 +1837,7 @@ function M.handle(msg)
     if not rem and goneAt[id] and now() - goneAt[id] < 10 then return true end
     if not rem then
         local pc = findById(id)
+        if (msg[12] or ""):sub(1, 1) == "@" then pc = resolveIdent(id, pc, msg[12], msg[13], msg[14], msg[15]) end
         local owner = alive.of(pc) and pc:GetOwner()
         local root = alive.of(owner) and owner.RootComponent
         if not alive.of(root) then
@@ -1799,6 +1893,7 @@ function M.peerJoined()
     for _ in pairs(ownNew) do n = n + 1 end
     for _ in pairs(toPeer) do n = n + 1 end
     aliased, pairedLocal, ownNew, toPeer, removedByPeer = {}, {}, {}, {}, {}
+    identLeft, identNone = {}, {}
     remote, missing, early = {}, {}, {}
     log("föremål: gästen får världen, %d egna märken och parningar glömda", n)
 end
@@ -1814,7 +1909,7 @@ function M.reset()
     persistComps, byId, indexed, lastScan = {}, {}, {}, -100
     aliased, pairedLocal, ownNew, toPeer, removedByPeer = {}, {}, {}, {}, {}
     detached, boundsCache, watching, lastReweld, onBack, goneAt = {}, {}, {}, {}, {}, {}
-    hiddenOutput = {}
+    hiddenOutput, identLeft, identNone, removedZero = {}, {}, {}, {}
     muteUntil, stampOffset, goneQueue, reloadWait = 0, nil, {}, {}
     boxes, boxListAt, boxPollAt, boxSeen, boxQuiet = {}, -100, -100, {}, {}
     live, paused = false, false

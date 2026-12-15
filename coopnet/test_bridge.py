@@ -339,3 +339,28 @@ def test_lan_without_steam(tmp_path):
     finally:
         for x in (a, b):
             x.lan.close()
+
+
+def test_io_files_are_emptied_as_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(coopnet, "IO_LIMIT", 100)
+    d = tmp_path / "io"
+    d.mkdir()
+    br = coopnet.Bridge(str(d), coopnet.UdpLink(47103, "127.0.0.1:47104"), str(tmp_path / "save"))
+    _lua(br, "a|1|" + "y" * 100)
+    assert [l[:1] for l in br.read_lua()] == [b"a"]
+    assert _in(br).endswith("iofull|0|1|105\n")
+    _lua(br, "b|2|z")
+    assert br.read_lua() == []          # waits for Lua to drop what was read
+    _lua(br, "c|3|" + "u" * 200)
+    assert br.read_lua() == []          # grown past 105, but not emptied yet
+    data = open(br.out_path, "rb").read()
+    open(br.out_path, "wb").write(b"iotrim|0|1\n" + data[105:])
+    assert [l[:1] for l in br.read_lua()] == [b"b", b"c"]
+
+    br.to_lua([b"c|3|" + b"w" * 100])
+    n = len(_in(br))
+    br.to_lua([b"d|4|v"])
+    _lua(br, f"iofull|0|1|{n}")
+    br.read_lua()
+    assert _in(br).startswith("iotrim|0|1\nd|4|v\n")
+    br.link.sock.close()

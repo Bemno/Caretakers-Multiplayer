@@ -610,7 +610,7 @@ local LOOK = {
     "bOverrideMainFontTransformPolicy", "MainFontTextTransformPolicy",
     "bCanFocus", "bCanHover", "bFocusOnHover", "bCanSelect", "bFocusOnSelect", "bFocusOnActivation",
     "FocusableSoundData", "ActivateAnimData", "FocusAnimData", "HoverAnimData", "SelectAnimData",
-    "LeftMouseActivation", "PrimaryActionActivation",
+    "LeftMouseActivation", "PrimaryActionActivation", "bAutoBindToOwningMenuWidget",
 }
 
 local function copyLook(from, to, quiet)
@@ -661,7 +661,9 @@ local function renderMain(menu)
         if moving then tail[#tail + 1] = { w = w, slot = slotOf(w) } end
     end
     for _, t in ipairs(tail) do root:RemoveChild(t.w) end
-    local btn = StaticFindObject(WBL):Create(menu, StaticFindObject(BTN_CLASS), localPC())
+    -- No OwningPlayer: then the menu's WidgetTree becomes the outer, as for the game's own buttons,
+    -- and the button binds to the menu, which is what gamepad navigation goes by (GitHub #18).
+    local btn = StaticFindObject(WBL):Create(menu, StaticFindObject(BTN_CLASS), nil)
     if btn and btn:IsValid() then
         copyLook(menu.NewBtn, btn)
         applySlot(root:AddChild(btn), slotOf(menu.NewBtn))
@@ -767,7 +769,7 @@ local function renderWindow(d, list, tab)
     local wbl = StaticFindObject(WBL)
     local tplList, tplCheck = template(d, "Autosave"), template(d, "AutoPickup")
     local function make(path, look, header, parent, size)
-        local w = wbl:Create(owner, StaticFindObject(path), localPC())
+        local w = wbl:Create(owner, StaticFindObject(path), nil)
         if not (w and w:IsValid()) then log("meny: kunde inte skapa %s", path) return nil end
         if look then copyLook(look, w, true) end
         local slot = (parent or panel):AddChild(w)

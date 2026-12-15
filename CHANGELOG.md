@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.60 — 2026-12-15
+
+Fixes for items not syncing in places you have not visited since the last save, smaller log files, and controller support in the Multiplayer menu. Still a beta for 2 players; feedback is very welcome.
+
+- Items picked up or carried in a newly loaded area now vanish and move for the other player too. The two games can give the same item different ids there; the item's type and place now go along, so the right one is used and nothing else disappears
+- Items without a save id (common at some places) now vanish for the other player when picked up
+- The io files between the mod and coopnet are emptied while playing and stay around 1 MB (GitHub #20)
+- With a controller you can select and open Multiplayer on the title screen, and one press per button is enough in the Multiplayer window (GitHub #18, not yet tested with a real controller)
+
 ## 0.2.59 — 2026-12-14
 
 Bug reports now keep the logs of your last three game runs, and this release also brings the Multiplayer window fixes from 0.2.58. Still a beta for 2 players; feedback is very welcome.

@@ -28,6 +28,14 @@ GUARD_EVERY = 2.0
 CHUNKS_PER_LOOP = 200
 DISK_FULL = (112, 39)   # Windows: ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
 KEYS_EVERY = 0.01       # polling every key of the keyboard, not at the loop's 2 ms
+# The io files grew without end (40 MB in 15 minutes, GitHub #20). A reader
+# that has read all of a file past IO_LIMIT asks the writer with
+# iofull|0|<gen>|<n> to drop the first n bytes, and reads nothing more from it
+# until it starts with iotrim|0|<gen>; the writer keeps what came after n, so
+# nothing is lost.
+# While it waits it still picks the other side's iofull out of the new lines,
+# or both would wait for each other. net.lua does the same.
+IO_LIMIT = 1 << 20
 
 
 def disk_full(e):
@@ -256,6 +264,9 @@ class Bridge:
             open(p, "wb").close()
         self.out_offset = 0
         self.out_file = None
+        self.out_wait = None
+        self.out_gen = 0
+        self.in_trimmed = None
         self.rx = transfer.Receiver(savedir)
         # io_dir is ue4ss/Mods/CoopSync/io/<name>: Mods is three levels up from it.
         self.mods_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(io_dir))))
@@ -294,6 +305,18 @@ class Bridge:
             self.out_file = open(self.out_path, "rb")
         f = self.out_file
         size = f.seek(0, os.SEEK_END)
+        if self.out_wait is not None:
+            f.seek(0)
+            # Smaller than when it asked: emptied (or coopnet's own restart).
+            if size >= self.out_wait and f.readline() != b"iotrim|0|%d\n" % self.out_gen:
+                f.seek(self.out_wait)
+                data = f.read(size - self.out_wait)
+                for line in data[:data.rfind(b"\n") + 1].splitlines():
+                    if line.startswith(b"iofull|0|"):
+                        self.trim_in(line)
+                return []
+            self.out_wait = None
+            self.out_offset = 0
         if size < self.out_offset:
             self.out_offset = 0
         if size <= self.out_offset:
@@ -302,7 +325,31 @@ class Bridge:
         data = f.read(size - self.out_offset)
         end = data.rfind(b"\n") + 1
         self.out_offset += end
-        return data[:end].splitlines()
+        lines = []
+        for line in data[:end].splitlines():
+            if line.startswith(b"iofull|0|"):
+                self.trim_in(line)
+            elif not line.startswith(b"iotrim|0|"):
+                lines.append(line)
+        if self.out_offset >= IO_LIMIT and self.out_offset == size:
+            self.out_wait = self.out_offset
+            self.out_gen += 1
+            self.to_lua([b"iofull|0|%d|%d" % (self.out_gen, self.out_offset)])
+        return lines
+
+    def trim_in(self, line):
+        _, _, gen, n = line.split(b"|")
+        if gen == self.in_trimmed:
+            return
+        self.in_trimmed = gen
+        n = int(n)
+        with open(self.in_path, "rb") as f:
+            if f.seek(0, os.SEEK_END) < n:
+                return
+            f.seek(n)
+            tail = f.read()
+        with open(self.in_path, "wb") as f:
+            f.write(b"iotrim|0|" + gen + b"\n" + tail)
 
     def control(self, args):
         """steam|<seq>|<cmd>|... from Lua; returns lines for Lua."""
