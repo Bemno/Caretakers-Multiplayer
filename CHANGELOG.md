@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.63 — 2026-12-16
+
+Fixes a host crash when the other player lays cables. Still a beta for 2 players; feedback is very welcome.
+
+- The host's game no longer crashes when player 2 lays cables or builds cable extenders: the host plugs in cable copies the 0.2.61 way again, and only player 2's game uses the game's own ConnectCable (from an in-game bug report)
+
 ## 0.2.62 — 2026-12-16
 
 A big thank you to meigrafd: this release is built on ideas and code from the fork by meigrafd (github.com/meigrafd/Caretakers-Multiplayer), with a C++ part that makes the mod faster, calmer mooring with the game's own lines and several fixes. Still a beta for 2 players; feedback is very welcome.

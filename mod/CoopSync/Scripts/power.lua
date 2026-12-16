@@ -838,6 +838,11 @@ function M.plugBoth(cable, sockA, sockB)
     -- Mooring lines keep TryEstablishConnection: ConnectCable on the boat's
     -- rolled-in lines crashed the host (bench 2026-12-16).
     if cable.bMooringCable then return false end
+    -- The host keeps TryEstablishConnection too: ConnectCable on a host copy
+    -- crashed the host in play (report 20261216-161145, access violation
+    -- within a second of re-making a copy with both ends), as on the bench
+    -- 2026-12-06. Every ConnectCable crash so far has been in the host's game.
+    if isHost then return false end
     local a0, b0 = plugsOf(cable)
     if a0 == sockA and b0 == sockB then return true end
     local sa, sb = findSocket(sockA), findSocket(sockB)
