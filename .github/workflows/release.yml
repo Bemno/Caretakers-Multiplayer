@@ -21,7 +21,8 @@ jobs:
       - name: Build tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends build-essential curl ca-certificates git pkg-config file desktop-file-utils
+          apt-get install -y --no-install-recommends build-essential curl ca-certificates git pkg-config file desktop-file-utils \
+            libxkbcommon0 libxkbcommon-x11-0 libxcb-xkb1 libxcursor1 libxrandr2 libxi6
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
@@ -38,6 +39,22 @@ jobs:
         with:
           name: linux-appimage
           path: installer-linux/dist/Caretakers-Multiplayer-Setup-*.AppImage
+
+  # Like the AppImageHub catalog test: a bare system without network, the window must stay open.
+  appimage-test:
+    needs: appimage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-appimage
+          path: app
+      - name: Start without network on a bare Debian
+        run: |
+          chmod +x app/*.AppImage
+          docker run --name base debian:bookworm-slim sh -c 'apt-get update && apt-get install -y --no-install-recommends xvfb libgl1 libegl1 && (apt-get remove -y libxkbcommon-x11-0 libxkbcommon0 || true)'
+          docker commit base bare
+          docker run --rm --network none -v "$PWD/app:/app" bare sh -c 'Xvfb :99 & sleep 2; DISPLAY=:99 timeout 15 /app/*.AppImage --appimage-extract-and-run; s=$?; echo "exit $s"; [ $s = 124 ]'
 
   build:
     needs: appimage
