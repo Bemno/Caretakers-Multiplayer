@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.64 — 2026-12-16
+
+Fixes game crashes when laying cables, and the Linux AppImage now starts on minimal systems. Still a beta for 2 players; feedback is very welcome.
+
+- No more crash a second or two after a cable is plugged in, for the host or the guest: cables are connected the 0.2.61 way again, without the game's ConnectCable (from two in-game bug reports)
+- Linux: the AppImage carries the X11 keyboard and cursor libraries it needs, so it starts on systems without libxkbcommon-x11 (Linux launcher by WeslieDE)
+
 ## 0.2.63 — 2026-12-16
 
 Fixes a host crash when the other player lays cables. Still a beta for 2 players; feedback is very welcome.

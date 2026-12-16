@@ -828,33 +828,6 @@ local function findSocket(sockKey)
     end
 end
 
--- Both ends through the game's ConnectCable, as a player's plug-in is, and
--- saved so (meigrafd's fork, 0.3.32). TryEstablishConnection only finds
--- sockets near the ends and stays the fallback. True when the cable then sits
--- as wanted. Bench 2026-12-16 (kabelkoppla.lua): 5 of 5 plugged in, with and
--- without CableItem, no crash (the crash of 2026-12-06 did not come back).
-function M.plugBoth(cable, sockA, sockB)
-    if sockA == "-" or sockB == "-" then return false end
-    -- Mooring lines keep TryEstablishConnection: ConnectCable on the boat's
-    -- rolled-in lines crashed the host (bench 2026-12-16).
-    if cable.bMooringCable then return false end
-    -- The host keeps TryEstablishConnection too: ConnectCable on a host copy
-    -- crashed the host in play (report 20261216-161145, access violation
-    -- within a second of re-making a copy with both ends), as on the bench
-    -- 2026-12-06. Every ConnectCable crash so far has been in the host's game.
-    if isHost then return false end
-    local a0, b0 = plugsOf(cable)
-    if a0 == sockA and b0 == sockB then return true end
-    local sa, sb = findSocket(sockA), findSocket(sockB)
-    if not (sa and sb) then return false end
-    local lib = StaticFindObject("/Script/Voyage.Default__VoyageMiscBlueprintFunctionLibrary")
-    if not (lib and lib:IsValid()) then return false end
-    if not pcall(function() lib:ConnectCable(cable, sa, sb) end) then return false end
-    if not cable:IsValid() then return false end
-    local a, b = plugsOf(cable)
-    return a == sockA and b == sockB
-end
-
 -- A summoned cable has no CableItem, and TryEstablishConnection then drops
 -- every socket it finds (disassembly 2026-11-16); it is the main reason only
 -- 8 of 35 copies plugged in. Taken from a cable of the same class in the world.
@@ -1391,13 +1364,10 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len)
         end
     end
     pcall(giveCableItem, cable)
-    local okT, res
-    local okP, plugged = pcall(M.plugBoth, cable, sockA, sockB)
-    if okP and plugged then
-        okT, res = true, "ConnectCable"
-    else
-        okT, res = pcall(function() return cable:TryEstablishConnection(40) end)
-    end
+    -- Not the game's ConnectCable: it plugged both ends in, but the game died
+    -- 0-2 s later, on the bench (2026-12-06) and in play in both games
+    -- (0.2.62/0.2.63, reports 20261216-161145 host and 20261216-192659 guest).
+    local okT, res = pcall(function() return cable:TryEstablishConnection(40) end)
     if not cable:IsValid() then
         retries[key], follow[key] = nil, nil
         log("kabel %s: borta under inkopplingen", key)
