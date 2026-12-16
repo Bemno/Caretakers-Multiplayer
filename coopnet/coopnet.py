@@ -26,6 +26,10 @@ DEFAULT_SAVEDIR = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Voyage", "Sa
 RESEND_AFTER = 1.0
 GUARD_EVERY = 2.0
 CHUNKS_PER_LOOP = 200
+# Chunks of a file sent and not yet acknowledged (about 160 KB): the transfer
+# goes as fast as the acknowledgements come back, so Steam's higher send rate
+# (steam.SEND_RATE_MIN) does not flood a slow uplink (meigrafd's fork, 0.3.32).
+IN_FLIGHT = 128
 DISK_FULL = (112, 39)   # Windows: ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
 KEYS_EVERY = 0.01       # polling every key of the keyboard, not at the loop's 2 ms
 # The io files grew without end (40 MB in 15 minutes, GitHub #20). A reader
@@ -227,12 +231,16 @@ class Outgoing:
         # 2 ms loop cost more than sending them once.
         self.queue = deque(range(len(self.lines)))
         self.acked = 0
+        self.in_flight = {}     # index -> when sent, until acknowledged or due again
 
     def due(self, now, limit):
         """(index, line) pairs that are due now, at most `limit` of them looked at."""
         out, q = [], self.queue
         looks = 0
-        while q and looks < limit:
+        for i, at in list(self.in_flight.items()):
+            if now - at >= RESEND_AFTER:
+                del self.in_flight[i]
+        while q and looks < limit and len(self.in_flight) + len(out) < IN_FLIGHT:
             i = q.popleft()
             looks += 1
             if self.lines[i] is None:
@@ -243,6 +251,7 @@ class Outgoing:
         return out
 
     def ack(self, i):
+        self.in_flight.pop(i, None)
         if self.lines[i] is not None:
             self.lines[i] = None
             self.acked += 1
@@ -311,7 +320,7 @@ class Bridge:
             if size >= self.out_wait and f.readline() != b"iotrim|0|%d\n" % self.out_gen:
                 f.seek(self.out_wait)
                 data = f.read(size - self.out_wait)
-                for line in data[:data.rfind(b"\n") + 1].splitlines():
+                for line in data[:max(data.rfind(b"\n"), 0)].split(b"\n"):
                     if line.startswith(b"iofull|0|"):
                         self.trim_in(line)
                 return []
@@ -326,7 +335,10 @@ class Bridge:
         end = data.rfind(b"\n") + 1
         self.out_offset += end
         lines = []
-        for line in data[:end].splitlines():
+        # Line feeds only: splitlines also cuts at a lone \r, and a field a peer
+        # sent that the mod passes on became a local command of its own
+        # (meigrafd's fork, 0.3.32: "\rsave|0|delete|<world>").
+        for line in data[:end - 1].split(b"\n") if end else ():
             if line.startswith(b"iofull|0|"):
                 self.trim_in(line)
             elif not line.startswith(b"iotrim|0|"):
@@ -605,6 +617,9 @@ class Bridge:
                 if o.tid == tid:
                     o.ack(int(i))
             return
+        if b"\n" in pkt or b"\r" in pkt:
+            print(f"coopnet: rad med radbrytning från nätet kastad: {pkt[:60]!r}", flush=True)
+            return
         lua_lines.append(pkt)
         self.received += 1
 
@@ -621,12 +636,16 @@ class Bridge:
             for i, line in o.due(now, budget):
                 self.game.send(line)
                 o.sent_at[i] = now
+                o.in_flight[i] = now
                 budget -= 1
 
     def step(self):
         now = time.monotonic()
         for line in self.read_lua():
-            self.from_lua(line)
+            try:
+                self.from_lua(line)
+            except (ValueError, IndexError) as e:
+                print(f"coopnet: rad från moden hoppades över ({e}): {line[:80]!r}", flush=True)
         lua_lines = []
         if self.game is not self.link:
             self.link.receive()  # Steam's channel 0 is drained, not used

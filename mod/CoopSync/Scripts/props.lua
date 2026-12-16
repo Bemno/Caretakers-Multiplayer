@@ -6,6 +6,8 @@
 -- with physics off, eased between updates and relative to the boat it is on.
 local M = {}
 
+local native = require("native")
+
 -- Dead objects answer false without a line in the report log (see alive.lua).
 local alive = require("alive")
 
@@ -72,7 +74,7 @@ local function scanPersistent()
     if now() - lastScan < 2 then return false end
     lastScan = now()
     -- 0x30: no class defaults or templates (see boxes.scan), a third fewer.
-    local ok, found = pcall(FindObjects, 0, "VoyagePersistentActorComponent", "", 0, 0x30, false)
+    local ok, found = pcall(native.all, "VoyagePersistentActorComponent", 0x30)
     if not ok or not found then
         ok, found = pcall(FindAllOf, "VoyagePersistentActorComponent")
     end
@@ -1595,7 +1597,7 @@ local function handleGone(id, msg)
             local aid = apc and apc:IsValid() and idOf(apc)
             if aid then removedByPeer[aid] = true end
             log("tar bort %s på platsen (%.0f cm, id %s här, %s där)", a:GetFullName(), d, tostring(aid), id)
-            a:K2_DestroyActor()
+            require("persist").destroy(a)
             return
         end
     end
@@ -1624,8 +1626,7 @@ local function handleGone(id, msg)
     if ownId then removedByPeer[ownId] = true else removedZero[owner:GetAddress()] = true end
     remote[id] = nil
     hiddenOutput[owner:GetAddress()] = nil
-    log("tar bort %s (id %s)", owner:GetFullName(), id)
-    owner:K2_DestroyActor()
+    log("tar bort %s (id %s): %s", owner:GetFullName(), id, require("persist").destroy(owner))
 end
 
 local function componentNamed(actor, name)
@@ -1769,7 +1770,7 @@ function M.claimed(id)
         if owner and owner:IsValid() then
             removedByPeer[idOf(pc) or id] = true
             log("föremål %s: borta hos den andra innan kopian fanns, tas bort", id)
-            owner:K2_DestroyActor()
+            require("persist").destroy(owner)
         end
         return
     end

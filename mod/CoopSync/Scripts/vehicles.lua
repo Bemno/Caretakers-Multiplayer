@@ -7,6 +7,8 @@
 -- driven is left to each game.
 local M = {}
 
+local native = require("native")
+
 local VEHICLE_CLASS = "/Script/Voyage.VoyageVehiclePawn"
 local BOAT_CLASS = "/Script/Voyage.VoyageBoatPawn"
 local DRONE_CLASS = "/Script/Voyage.VoyageVehicleCameraDronePawn"
@@ -41,7 +43,7 @@ local function scan()
     lastScan = now()
     local fresh = {}
     local boatCls, droneCls = StaticFindObject(BOAT_CLASS), StaticFindObject(DRONE_CLASS)
-    local ok, found = pcall(FindObjects, 0, "VoyageVehiclePawn", "", 0, 0x10, false)
+    local ok, found = pcall(native.all, "VoyageVehiclePawn", 0x10)
     for _, a in ipairs((ok and found) or {}) do
         pcall(function()
             if not a:IsValid() then return end

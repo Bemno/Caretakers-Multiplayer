@@ -22,6 +22,16 @@ SEND_AUTO_RESTART = 32
 IDENTITY_STEAMID = 16
 PERSONA_OFFLINE = 0
 FRIEND_FLAG_IMMEDIATE = 4
+CONFIG_SEND_RATE_MIN = 10       # k_ESteamNetworkingConfig_SendRateMin
+CONFIG_SEND_RATE_MAX = 11       # k_ESteamNetworkingConfig_SendRateMax
+CONFIG_SCOPE_GLOBAL = 1
+CONFIG_TYPE_INT32 = 1
+# Steam does not estimate the bandwidth here: it sends at SendRateMin, 256 KB/s
+# by default, and a world went at about 165 KB/s whatever the line took
+# (meigrafd's fork, 0.3.32). The file pump keeps no more than
+# coopnet.IN_FLIGHT chunks unacknowledged, so a slow uplink is not flooded.
+SEND_RATE_MIN = 2 * 1024 * 1024
+SEND_RATE_MAX = 4 * 1024 * 1024
 
 
 class SteamUnavailable(Exception):
@@ -98,6 +108,9 @@ class SteamLink:
         dll.SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess(c_void_p(dll.SteamAPI_SteamNetworkingUtils_SteamAPI_v004()))
         self.me = dll.SteamAPI_ISteamUser_GetSteamID(self.user)
         self.my_id = str(self.me)
+        self.utils = c_void_p(dll.SteamAPI_SteamNetworkingUtils_SteamAPI_v004())
+        rates = [self.set_global_int(CONFIG_SEND_RATE_MAX, SEND_RATE_MAX), self.set_global_int(CONFIG_SEND_RATE_MIN, SEND_RATE_MIN)]
+        print(f"coopnet: Steam SendRateMin/Max satta: {rates}", flush=True)
         self.peer = None
         self.peer_heard = 0.0
         self.events = []
@@ -106,6 +119,17 @@ class SteamLink:
         # One buffer for both receive calls: they run in the 2 ms loop, and a new
         # 64-pointer array each time was a thousand allocations a second.
         self.buf = (ctypes.POINTER(NetMessage) * 64)()
+
+    def set_global_int(self, key, value):
+        """Sets a global Int32 setting before any session: whether it took."""
+        f = getattr(self.dll, "SteamAPI_ISteamNetworkingUtils_SetConfigValue", None)
+        if f is None:
+            return False
+        v = c_int(value)
+        try:
+            return bool(f(self.utils, key, CONFIG_SCOPE_GLOBAL, 0, CONFIG_TYPE_INT32, ctypes.byref(v)))
+        except OSError:
+            return False
 
     def _prototypes(self):
         d = self.dll
@@ -130,6 +154,10 @@ class SteamLink:
         d.SteamAPI_ISteamFriends_InviteUserToGame.argtypes = [c_void_p, c_uint64, c_char_p]
         d.SteamAPI_ISteamFriends_InviteUserToGame.restype = c_bool
         d.SteamAPI_ISteamNetworkingMessages_SendMessageToUser.argtypes = [c_void_p, ctypes.POINTER(Identity), c_void_p, c_uint32, c_int, c_int]
+        if hasattr(d, "SteamAPI_ISteamNetworkingUtils_SetConfigValue"):
+            f = d.SteamAPI_ISteamNetworkingUtils_SetConfigValue
+            f.argtypes = [c_void_p, c_int, c_int, ctypes.c_ssize_t, c_int, c_void_p]
+            f.restype = c_bool
         d.SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel.argtypes = [c_void_p, c_int, ctypes.POINTER(ctypes.POINTER(NetMessage)), c_int]
         d.SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser.argtypes = [c_void_p, c_void_p]
         d.SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser.restype = c_bool

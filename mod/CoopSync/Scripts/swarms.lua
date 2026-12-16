@@ -24,6 +24,8 @@
 -- game does it when something spawns that kind); until then a copy waits.
 local M = {}
 
+local native = require("native")
+
 local SCAN_SECONDS = 0.5
 local RADIUS = 8000           -- host: sent around each player
 local GUEST_RADIUS = 9000     -- guest: copies looked for around each player
@@ -206,7 +208,7 @@ end
 local SPAWNER_CLASSES = { "VoyageSwarmSpawnerActor", "BP_Night_Swarm_Spawner_C", "LogicAction_BugSpawner_C" }
 local function stopSpawners()
     for _, cls in ipairs(SPAWNER_CLASSES) do
-        for _, s in ipairs(FindObjects(0, cls, "", 0, 0x10, false) or {}) do
+        for _, s in ipairs(native.all(cls, 0x10) or {}) do
             pcall(function()
                 if not s:IsValid() then return end
                 local p = pathOf(s)

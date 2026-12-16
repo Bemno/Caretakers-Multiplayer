@@ -8,6 +8,8 @@
 -- the memory leak in docs/arkiv.md). Item state (ItemData) does not travel.
 local M = {}
 
+local native = require("native")
+
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
 local RANGE = 1200
 local SCAN_EVERY = 2
@@ -149,7 +151,7 @@ local function scan()
     candidates = {}
     local persistCls = StaticFindObject("/Script/Voyage.VoyagePersistentActorComponent")
     local c0 = os.clock()
-    local ok, comps = pcall(FindObjects, 0, "VoyageBaseInventoryComponent", "", 0, 0x30, false)
+    local ok, comps = pcall(native.all, "VoyageBaseInventoryComponent", 0x30)
     local c1, checked = os.clock(), 0
     local t, cache = now(), {}
     for _, c in ipairs((ok and comps) or {}) do
@@ -266,18 +268,47 @@ end
 
 -- Blueprint class names do not work in FindObjects; modules are found through
 -- their C++ module component, filtered on the owner's class name.
+-- Walking every module of the world (about 750, five calls each) every 3 s
+-- (machines) and 5 s (terminals) gave the same answer until a module was made
+-- or destroyed. It is kept per name while native.all's list version is the
+-- same (meigrafd's fork, 0.3.32); without the DLL every call walks as before.
+-- A component whose owner is not there yet is kept aside and asked again: the
+-- version does not change when its owner comes.
+local namedKept = {}        -- match -> { version, owners, open }
+local function namedOwner(c, match)
+    local owner = c:GetOwner()
+    if not (owner and owner:IsValid()) then return nil, c:IsValid() end
+    if owner:GetClass():GetFName():ToString():find(match) then
+        local full = pathOf(owner)
+        if not (full:find("Default__", 1, true) or full:find("_GEN_VARIABLE", 1, true)) then return owner end
+    end
+    return nil, false
+end
+
 function M.modulesNamed(match)
     local out = {}
-    local ok, comps = pcall(FindObjects, 0, "VoyageModuleComponent", "", 0, 0x30, false)
-    for _, c in ipairs((ok and comps) or {}) do
-        pcall(function()
-            local owner = c:GetOwner()
-            if owner and owner:IsValid() and owner:GetClass():GetFName():ToString():find(match) then
-                local full = pathOf(owner)
-                if not (full:find("Default__", 1, true) or full:find("_GEN_VARIABLE", 1, true)) then out[#out + 1] = owner end
-            end
-        end)
+    local ok, comps, version = pcall(native.all, "VoyageModuleComponent", 0x30)
+    local kept = ok and version and namedKept[match]
+    if kept and kept.version == version then
+        local open = {}
+        for _, c in ipairs(kept.open) do
+            local okC, owner, later = pcall(namedOwner, c, match)
+            if okC and owner then kept.owners[#kept.owners + 1] = owner
+            elseif okC and later then open[#open + 1] = c end
+        end
+        kept.open = open
+        for _, owner in ipairs(kept.owners) do
+            if owner:IsValid() then out[#out + 1] = owner end
+        end
+        return out
     end
+    local open = {}
+    for _, c in ipairs((ok and comps) or {}) do
+        local okC, owner, later = pcall(namedOwner, c, match)
+        if okC and owner then out[#out + 1] = owner
+        elseif not okC or later then open[#open + 1] = c end
+    end
+    namedKept[match] = ok and version and { version = version, owners = { table.unpack(out) }, open = open } or nil
     return out
 end
 
@@ -290,6 +321,7 @@ end
 
 function M.reset()
     candidates, known, lastScan, lastPoll, invCache = {}, {}, -100, -100, {}
+    namedKept = {}
 end
 
 function M.tick()

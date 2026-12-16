@@ -316,7 +316,7 @@ end
 
 local function allCables()
     -- 0x30: no class defaults or templates (see boxes.scan).
-    local ok, found = pcall(FindObjects, 0, "ModulesConnectCable", "", 0, 0x30, false)
+    local ok, found = pcall(require("native").all, "ModulesConnectCable", 0x30)
     local list = {}
     for _, c in ipairs((ok and found) or {}) do
         local okV, valid = pcall(function() return c:IsValid() and not c:GetFullName():find("Default__", 1, true) end)
@@ -647,7 +647,7 @@ local function inSlice(obj, slice, n) return (obj:GetAddress() // 16) % n == sli
 -- allCables for one slice: the address test before the name check, which
 -- over all cables in every slice cost more than the slice itself.
 local function sliceCables(slice)
-    local ok, found = pcall(FindObjects, 0, "ModulesConnectCable", "", 0, 0x30, false)
+    local ok, found = pcall(require("native").all, "ModulesConnectCable", 0x30)
     local list = {}
     for _, c in ipairs((ok and found) or {}) do
         local okV, valid = pcall(function()
@@ -828,6 +828,28 @@ local function findSocket(sockKey)
     end
 end
 
+-- Both ends through the game's ConnectCable, as a player's plug-in is, and
+-- saved so (meigrafd's fork, 0.3.32). TryEstablishConnection only finds
+-- sockets near the ends and stays the fallback. True when the cable then sits
+-- as wanted. Bench 2026-12-16 (kabelkoppla.lua): 5 of 5 plugged in, with and
+-- without CableItem, no crash (the crash of 2026-12-06 did not come back).
+function M.plugBoth(cable, sockA, sockB)
+    if sockA == "-" or sockB == "-" then return false end
+    -- Mooring lines keep TryEstablishConnection: ConnectCable on the boat's
+    -- rolled-in lines crashed the host (bench 2026-12-16).
+    if cable.bMooringCable then return false end
+    local a0, b0 = plugsOf(cable)
+    if a0 == sockA and b0 == sockB then return true end
+    local sa, sb = findSocket(sockA), findSocket(sockB)
+    if not (sa and sb) then return false end
+    local lib = StaticFindObject("/Script/Voyage.Default__VoyageMiscBlueprintFunctionLibrary")
+    if not (lib and lib:IsValid()) then return false end
+    if not pcall(function() lib:ConnectCable(cable, sa, sb) end) then return false end
+    if not cable:IsValid() then return false end
+    local a, b = plugsOf(cable)
+    return a == sockA and b == sockB
+end
+
 -- A summoned cable has no CableItem, and TryEstablishConnection then drops
 -- every socket it finds (disassembly 2026-11-16); it is the main reason only
 -- 8 of 35 copies plugged in. Taken from a cable of the same class in the world.
@@ -933,7 +955,7 @@ local function sendCharges()
     if puppet and puppet:IsValid() then centres[#centres + 1] = puppet:K2_GetActorLocation() end
     if #centres == 0 then return end
     local character = StaticFindObject("/Script/Engine.Character")
-    local ok, found = pcall(FindObjects, 0, "VoyageModuleComponent", "", 0, 0x30, false)
+    local ok, found = pcall(require("native").all, "VoyageModuleComponent", 0x30)
     local batch = {}
     local function flush()
         if #batch > 0 then net.send("charge", table.concat(batch, ";")) batch = {} end
@@ -998,7 +1020,7 @@ local function listModuleStates()
     local puppet = puppetOf()
     if puppet and puppet:IsValid() then centres[#centres + 1] = puppet:K2_GetActorLocation() end
     local character = StaticFindObject("/Script/Engine.Character")
-    local ok, found = pcall(FindObjects, 0, "VoyageModuleComponent", "", 0, 0x30, false)
+    local ok, found = pcall(require("native").all, "VoyageModuleComponent", 0x30)
     for _, m in ipairs((ok and found) or {}) do
         if inSlice(m, slice, MS.SLICES) then pcall(function()
             if not m:IsValid() then return end
@@ -1364,7 +1386,18 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len)
         end
     end
     pcall(giveCableItem, cable)
-    local okT, res = pcall(function() return cable:TryEstablishConnection(40) end)
+    local okT, res
+    local okP, plugged = pcall(M.plugBoth, cable, sockA, sockB)
+    if okP and plugged then
+        okT, res = true, "ConnectCable"
+    else
+        okT, res = pcall(function() return cable:TryEstablishConnection(40) end)
+    end
+    if not cable:IsValid() then
+        retries[key], follow[key] = nil, nil
+        log("kabel %s: borta under inkopplingen", key)
+        return
+    end
     if hand then
         for _, side in ipairs({ { sockA, cable.SphereA }, { sockB, cable.SphereB } }) do
             if side[1] == "-" then side[2]:K2_SetWorldLocation(hand, false, {}, true) end
@@ -1493,12 +1526,16 @@ spawnCopy = function(key, class, sockA, sockB, maxLen, len)
     log("kabel %s: skapar %s", key, class)
 end
 
--- The guest's copies stay out of the save room and the Lazarus modules:
--- powering them there brought up the backup dialog in the guest's game, and
--- the backup belongs to the host's world. A room outlet has no link to its
--- room, so the save room's is the one with a save room light close by.
+-- The guest's copies stay out of the save room: powering it there brought up
+-- the backup dialog in the guest's game, and the backup belongs to the host's
+-- world. The Lazarus modules were kept out too, but the only one is the human
+-- growth rack (BP_Module_Lazarus_Rack_C): the guest could not use it, and it
+-- said "no water" there while it grew at the host (meigrafd 2026-12-14, his
+-- fork 0.3.31). A room outlet has no link to its room, so the save room's is
+-- the one with a save room light close by; 15 m took the next room's outlet,
+-- 7 m is the save room itself (his fork).
 local SAVE_LIGHT = "LightBP_Scifi_Ceiling_SaveRoom_C"
-local SAVE_ROOM_RADIUS = 1500
+local SAVE_ROOM_RADIUS = 700
 
 local function nearestSaveLight(actor)
     local ok, found = pcall(FindObjects, 0, SAVE_LIGHT, "", 0, 0, false)
@@ -1523,7 +1560,7 @@ local function blockedForGuest(key, sockKey)
         local owner = ownerKey and resolve(ownerKey)
         if not owner then return false end
         local cls = className(owner)
-        local block = cls:find("Lazarus", 1, true) ~= nil
+        local block = false
         local dist
         if cls == "BP_Module_RoomOutlet_C" then
             dist = nearestSaveLight(owner)
@@ -1755,7 +1792,7 @@ local function sendSnapshot()
     end
     -- Machines too (user 2026-12-01: everything the host turned on before 2an
     -- joined should be on for 2an), in batches like the charges.
-    local okM, mods = pcall(FindObjects, 0, "VoyageModuleComponent", "", 0, 0x30, false)
+    local okM, mods = pcall(require("native").all, "VoyageModuleComponent", 0x30)
     local batch, machines = {}, 0
     for _, m in ipairs((okM and mods) or {}) do
         pcall(function()

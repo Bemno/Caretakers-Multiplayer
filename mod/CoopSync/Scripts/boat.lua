@@ -341,7 +341,7 @@ end
 local function scan()
     if now() - lastScan < 5 then return end
     lastScan = now()
-    local ok, found = pcall(FindObjects, 0, "VoyageBoatPawn", "", 0, 0x10, false)
+    local ok, found = pcall(require("native").all, "VoyageBoatPawn", 0x10)
     local fresh = {}
     for _, a in ipairs((ok and found) or {}) do
         local okK, key = pcall(function() if a:IsValid() then return keyOf(a) end end)
@@ -497,7 +497,7 @@ local function sendState(key, actor, driving)
     net.send("boat", key, f1(l.X), f1(l.Y), f1(l.Z), string.format("%.2f", RotP(r) or 0), string.format("%.2f", r.Yaw or 0),
         string.format("%.2f", r.Roll or 0), f1(v.X), f1(v.Y), f1(v.Z), f1(w.Z), (okA and anch) and 1 or 0, driving and 1 or 0,
         string.format("%.3f", st), string.format("%.3f", control(actor, "GetThrottleActual")),
-        string.format("%.3f", control(actor, "GetSteeringActual")), h and 1 or 0, modulesOrEmpty(key, actor))
+        string.format("%.3f", control(actor, "GetSteeringActual")), (h or (M.gameMoors and #M.linesOf(key) > 0)) and 1 or 0, modulesOrEmpty(key, actor))
 end
 
 local lastFollowLog = 0
@@ -969,6 +969,13 @@ end
 M.moored = false
 -- Test bench (kajmatning.lua): leave the moored boat to the game alone, as in singleplayer.
 M.native = false
+-- The game that moves the boat lets its own lines moor it, as in singleplayer
+-- (meigrafd's fork, 0.3.32, docs/mooring-by-the-game.md there). Held by the mod
+-- (hull physics off, pulled and locked), the game saved lines stretched past
+-- their snap length or off their sockets, and the save loaded with the boat
+-- drifting free. The hull keeps its physics; its angular damping is raised
+-- while a line is in, so it still lies calm (M.calmHull). false: the old hold.
+M.gameMoors = true
 local REST_TAU = 3
 -- The game's own lines in singleplayer pull 12.7 m in 90 s (14 cm/s); the user
 -- wanted it faster (28 felt the same, 2026-11-19).
@@ -1304,7 +1311,7 @@ local function anchorRules(key, actor)
             loadHold[key] = okD and down or false
             if loadHold[key] then log("båt %s: laddad förtöjd med ankaret nere, ankaret ligger kvar", key) end
         end
-        if not loadHold[key] then keepAnchorsUp(key, actor, "förtöjd") end
+        if not loadHold[key] and not M.gameMoors then keepAnchorsUp(key, actor, "förtöjd") end
     elseif loadHold[key] then
         loadHold[key] = false
     end
@@ -1412,6 +1419,10 @@ local function updateHold(key, actor, driving)
     -- go and taken again, the hull got physics back each time and was knocked (2026-11-19).
     local lines = M.linesOf(key)
     local moored = #lines > 0
+    if M.gameMoors then
+        local okC, errC = pcall(M.calmHull, key, actor, moored)
+        if not okC then log("båt %s: lugnet: %s", key, tostring(errC)) end
+    end
     local h0 = hold[key]
     if h0 and not M.native and not moored then
         h0.zeroSince = h0.zeroSince or now()
@@ -1423,7 +1434,7 @@ local function updateHold(key, actor, driving)
     -- put while a line is in. Released, the hull got physics against taut lines
     -- and was thrown about (12 m/s, 27 degrees, 1.3 m too deep). Only when every
     -- line is out does the boat go, driven or not.
-    if not moored or M.native then
+    if not moored or M.native or M.gameMoors then
         if hold[key] then
             hold[key] = nil
             setHullPhysics(key, actor, true)
@@ -1498,7 +1509,57 @@ local function updateHold(key, actor, driving)
     end
 end
 
+-- Calm at the quay with the game's own mooring: the hull's angular damping
+-- raised while a line is in (user 2026-11-18: moored, the boat lies still), put
+-- back when the last line is out or the other game moves the boat. Read back
+-- each second: the game may put its own value back. From meigrafd's fork
+-- (boat.lua calmHull, ANGULAR 20; 4 was too weak).
+do
+local CALM = { ANGULAR = 20, CHECK = 1 }
+local calm = {}             -- key -> { b = hull, ang = damping before, t, told }
+
+local function restore(key, c, why)
+    calm[key] = nil
+    if c.b:IsValid() and c.ang < CALM.ANGULAR then pcall(function() c.b:SetAngularDamping(c.ang) end) end
+    log("båt %s: lugnet slut (%s), vinkeldämpning %.2f igen", key, why, c.ang)
+end
+
+function M.calmHull(key, actor, want)
+    local c = calm[key]
+    if c and not c.b:IsValid() then c, calm[key] = nil, nil end
+    if want and not c then
+        local b = body(actor)
+        if not b then return end
+        local ang = b:GetAngularDamping()
+        if type(ang) ~= "number" then return end
+        if ang < CALM.ANGULAR then b:SetAngularDamping(CALM.ANGULAR) end
+        calm[key] = { b = b, ang = ang, t = now() }
+        log("båt %s: förtöjd av spelets linor, lugnad (vinkeldämpning %.2f -> %.2f)", key, ang, math.max(ang, CALM.ANGULAR))
+    elseif want and now() - c.t >= CALM.CHECK then
+        c.t = now()
+        local ang = c.b:GetAngularDamping()
+        if type(ang) == "number" and ang < CALM.ANGULAR - 0.01 then
+            c.b:SetAngularDamping(CALM.ANGULAR)
+            if not c.told then
+                c.told = true
+                log("båt %s: vinkeldämpningen var %.2f igen, satt till %.2f", key, ang, CALM.ANGULAR)
+            end
+        end
+    elseif c and not want then
+        restore(key, c, "ingen lina")
+    end
+end
+
+function M.calmSweep()
+    for key, c in pairs(calm) do
+        if not c.b:IsValid() then calm[key] = nil
+        elseif M.peerControls(key) then restore(key, c, "den andra styr båten") end
+    end
+end
+end
+
 local function holdAll()
+    pcall(M.calmSweep)
     for key, h in pairs(hold) do
         local actor = boats[key]
         if actor and actor:IsValid() and not M.peerControls(key) then
@@ -1910,7 +1971,7 @@ local lastControls, lastControlSend = {}, 0
 local leverLogged = false
 local function controlLevers()
     local list, seen = {}, {}
-    local ok, found = pcall(FindObjects, 0, "VoyageModuleGenericSwitchActor", "", 0, 0x10, false)
+    local ok, found = pcall(require("native").all, "VoyageModuleGenericSwitchActor", 0x10)
     for _, sw in ipairs((ok and found) or {}) do
         pcall(function()
             if not sw:IsValid() then return end

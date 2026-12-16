@@ -364,3 +364,55 @@ def test_io_files_are_emptied_as_read(tmp_path, monkeypatch):
     br.read_lua()
     assert _in(br).startswith("iotrim|0|1\nd|4|v\n")
     br.link.sock.close()
+
+
+def test_carriage_return_is_no_line_break(tmp_path):
+    # A field from the other game that the mod passes on must not become a
+    # local command (meigrafd's fork, 0.3.32).
+    a, b = _pair(tmp_path)
+    _lua(a, "swarm|1|x\rsave|0|list")
+    _lua(a, "door|2|x|y")
+    assert _run(a, b, lambda: "door|2|x|y" in _in(b))
+    assert "listdone" not in _in(a) and "save|0|list" not in _in(b)
+    a.link.sock.close()
+    b.link.sock.close()
+
+
+def test_peer_line_with_line_break_is_dropped(tmp_path):
+    a, b = _pair(tmp_path)
+    a.game.send(b"door|1|x\nsavefile|0|C:/evil.sav")
+    _lua(a, "door|2|x|y")
+    assert _run(a, b, lambda: "door|2|x|y" in _in(b))
+    assert "savefile" not in _in(b) and "door|1|x" not in _in(b)
+    a.link.sock.close()
+    b.link.sock.close()
+
+
+def test_short_local_command_does_not_end_coopnet(tmp_path):
+    a, b = _pair(tmp_path)
+    _lua(a, "sendfile|1")
+    _lua(a, "door|3|x|y")
+    assert _run(a, b, lambda: "door|3|x|y" in _in(b))
+    a.link.sock.close()
+    b.link.sock.close()
+
+
+def test_file_keeps_few_chunks_in_flight(tmp_path, monkeypatch):
+    monkeypatch.setattr(coopnet, "IN_FLIGHT", 8)
+    a, b = _pair(tmp_path)
+    src = tmp_path / "w.sav"
+    src.write_bytes(os.urandom(200_000))
+    sent = []
+    orig = a.game.send
+    def spy(data, reliable=True):
+        if data.startswith(b"file|"):
+            sent.append(data)
+        orig(data, reliable)
+    a.game.send = spy
+    _lua(a, f"sendfile|7|{src}|_w.sav")
+    a.step()
+    assert len(sent) == 8
+    assert _run(a, b, lambda: "savefile|0|" in _in(b))
+    assert len(sent) >= 200_000 // 900
+    a.link.sock.close()
+    b.link.sock.close()

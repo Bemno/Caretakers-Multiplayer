@@ -184,7 +184,7 @@ local function destroyLocal(path)
     if not (a and a:IsValid()) then return end
     local id = idOf(a)
     if id then props.suppressGone(id) end
-    a:K2_DestroyActor()
+    require("persist").destroy(a)
 end
 
 -- Remote blueprints -----------------------------------------------------------

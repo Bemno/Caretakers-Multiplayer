@@ -41,6 +41,7 @@ Source: "ue4ss\ue4ss\UE4SS.dll"; DestDir: "{#Win64}\ue4ss"; Flags: ignoreversion
 Source: "ue4ss\ue4ss\*"; Excludes: "UE4SS.dll"; DestDir: "{#Win64}\ue4ss"; Flags: recursesubdirs onlyifdoesntexist uninsneveruninstall
 Source: "..\mod\CoopSync\Scripts\*.lua"; DestDir: "{#ModDir}\Scripts"; Flags: ignoreversion
 Source: "..\mod\CoopSync\coopnet\*"; DestDir: "{#ModDir}\coopnet"; Flags: ignoreversion recursesubdirs
+Source: "..\mod\CoopSync\dlls\main.dll"; DestDir: "{#ModDir}\dlls"; Flags: ignoreversion
 Source: "enabled.txt"; DestDir: "{#ModDir}"; Flags: ignoreversion
 
 [INI]

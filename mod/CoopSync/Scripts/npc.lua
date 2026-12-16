@@ -19,6 +19,8 @@
 -- through the world. It needs copies made like the game's spawner makes them.
 local M = {}
 
+local native = require("native")
+
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
 local NPC_CLASS = "VoyageNPCBaseCharacter"
 local SCAN_SECONDS, LIST_SECONDS = 2, 2
@@ -62,7 +64,7 @@ end
 local function scan()
     if now() - lastScan < SCAN_SECONDS then return end
     lastScan = now()
-    local ok, found = pcall(FindObjects, 0, NPC_CLASS, "", 0, 0x10, false)
+    local ok, found = pcall(native.all, NPC_CLASS, 0x10)
     local fresh = {}
     for _, a in ipairs((ok and found) or {}) do
         pcall(function()
@@ -256,7 +258,7 @@ M.stoppedSpawners = {}
 -- Spawners the host has used up: the guest's own copy of the save may be older.
 M.hostSpent = {}
 local function stopSpawners()
-    local ok, found = pcall(FindObjects, 0, "VoyageNPCSpawnerActor", "", 0, 0x10, false)
+    local ok, found = pcall(native.all, "VoyageNPCSpawnerActor", 0x10)
     for _, s in ipairs((ok and found) or {}) do
         pcall(function()
             if s:IsValid() and (s.MaxSpawn ~= 0 or s.ToSpawn ~= 0) then
@@ -673,7 +675,7 @@ local function clearNearBoat()
                 if d < CLEAR_RADIUS then
                     log("npc: haj %s %.0f m från båten vid laddningen, tas bort", key, d / 100)
                     npcs[key] = nil
-                    a:K2_DestroyActor()
+                    require("persist").destroy(a)
                     return
                 end
             end

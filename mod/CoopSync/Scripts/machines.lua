@@ -20,6 +20,8 @@
 -- by) belongs to the host's world; the guest's copy empties its intake.
 local M = {}
 
+local native = require("native")
+
 local FAB_CLASS = "/Script/Voyage.VoyageFabricatorComponent"
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
 local PAWN_CLASS = "/Script/Engine.Pawn"
@@ -321,7 +323,7 @@ local machines = {}         -- { actor = path, out = output inventory path, fab 
 local function scan()
     lastScan = now()
     machines, machinePaths = {}, {}
-    local ok, comps = pcall(FindObjects, 0, "VoyageFabricatorComponent", "", 0, 0x10, false)
+    local ok, comps = pcall(native.all, "VoyageFabricatorComponent", 0x10)
     for _, c in ipairs((ok and comps) or {}) do
         pcall(function()
             local owner = c:GetOwner()

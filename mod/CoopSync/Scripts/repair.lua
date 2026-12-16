@@ -5,6 +5,8 @@
 -- Durability lost over time is left to each game.
 local M = {}
 
+local native = require("native")
+
 local MODULE_CLASS = "/Script/Voyage.VoyageModuleComponent"
 local NEAR = 2000           -- cm: repairing is done standing next to a module
 local SCAN_EVERY = 5
@@ -27,7 +29,7 @@ local function scan()
     local p = pawn:K2_GetActorLocation()
     local found = {}
     -- 0x30: no class defaults or templates (see boxes.scan); the name check stays.
-    local ok, comps = pcall(FindObjects, 0, "VoyageModuleComponent", "", 0, 0x30, false)
+    local ok, comps = pcall(native.all, "VoyageModuleComponent", 0x30)
     for _, c in ipairs((ok and comps) or {}) do
         pcall(function()
             if not c:IsValid() then return end

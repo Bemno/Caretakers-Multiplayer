@@ -9,6 +9,8 @@
 -- or empty (todo 24/11).
 local M = {}
 
+local native = require("native")
+
 local BOX_CLASS = "/Game/Blueprints/Interactives/Containers/BP_Inventory_PlayerBox_Small.BP_Inventory_PlayerBox_Small_C"
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
 local MODULE_CLASS = "/Script/Voyage.VoyageModuleComponent"
@@ -44,7 +46,7 @@ end
 
 local function boxesNow()
     local set = {}
-    local ok, comps = pcall(FindObjects, 0, "VoyageBaseInventoryComponent", "", 0, 0x10, false)
+    local ok, comps = pcall(native.all, "VoyageBaseInventoryComponent", 0x10)
     for _, c in ipairs((ok and comps) or {}) do
         pcall(function()
             local o = c:GetOwner()

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.62 — 2026-12-16
+
+A big thank you to meigrafd: this release is built on ideas and code from the fork by meigrafd (github.com/meigrafd/Caretakers-Multiplayer), with a C++ part that makes the mod faster, calmer mooring with the game's own lines and several fixes. Still a beta for 2 players; feedback is very welcome.
+
+- New C++ part (dlls/main.dll, from meigrafd's fork): the engine tells the mod when objects appear and disappear, so the mod's world scans are 10-50 times faster. Without the DLL the mod works as before
+- Mooring with the game's own lines (from meigrafd's fork): a moored boat is held by its lines as in singleplayer and lies calm at the quay
+- Cables the other player plugs in are connected with the game's own ConnectCable, so both ends sit in the right sockets (from meigrafd's fork)
+- Things the other player picks up or scraps stay gone after loading (removed through the game's persistence, from meigrafd's fork)
+- Lazarus grow shelves get water and power for both (report by meigrafd)
+- Worlds over Steam transfer faster (higher Steam send rate, from meigrafd's fork)
+- coopnet is stricter with what it reads from the game and the other player, and a null-object guard turns rare engine crashes into harmless errors (from meigrafd's fork)
+
 ## 0.2.61 — 2026-12-15
 
 Quest voice lines, phone calls and the world changes quests make now reach both players. Still a beta for 2 players; feedback is very welcome.

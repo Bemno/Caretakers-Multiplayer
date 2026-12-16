@@ -1140,6 +1140,8 @@ local WORLD_BUDGET = 4
 local worldTurn, worldNext = 0, 0
 
 local function tick()
+    local guard = require("nullguard")
+    if not guard.done then guard.arm() end
     -- Once per tick: GetCurrentLevelName is a game call that makes a string, and
     -- this loop asked for it five to ten times (plus once per message, see
     -- guestSettled).
@@ -1241,6 +1243,9 @@ end
 
 net.init(ioName)
 mods.init(net, log, props, ioName)
+require("native").init(log)
+require("nullguard").init(log)
+log("native: DLL %s", require("native").liveOn and "laddad" or "saknas, ren Lua")
 log("laddad (%s), roll %s, sparplats %s, ansluter %s", ioName, tostring(cmdRole), tostring(slot), tostring(join))
 doors.init(net, log)
 ladders.init(net, log)
@@ -1445,6 +1450,8 @@ LoopInGameThreadWithDelay(50, function()
         end
         sectionCost = {}
         log("diagnos: modens tick %.1f ms snitt, %.1f ms max (%d tick) %s", tickCost.sum / tickCost.n, tickCost.max, tickCost.n, table.concat(parts, ", "))
+        local okL, slowFinds = pcall(require("native").lookupReport)
+        if okL and slowFinds then log("diagnos: långsamma uppslag: %s", slowFinds) end
         tickCost = { at = os.time(), n = 0, sum = 0, max = 0 }
         if os.time() - hookLogAt >= 60 then
             local list = {}

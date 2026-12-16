@@ -11,6 +11,8 @@
 -- of nowhere in the other game. The host's is sent; the guest's is removed.
 local M = {}
 
+local native = require("native")
+
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
 local SCAN_SECONDS = 2
 local LOAD_GRACE = 60          -- loot already there or streaming in counts as the save's
@@ -49,7 +51,7 @@ local MAX_CHECKS = 300
 
 local function loot()
     local c0 = os.clock()
-    local ok, found = pcall(FindObjects, 0, "VoyageDynamicMeshActor", "", 0, 0x10, false)
+    local ok, found = pcall(native.all, "VoyageDynamicMeshActor", 0x10)
     local c1, checked = os.clock(), 0
     local list = {}
     local persistCls = StaticFindObject(PERSIST_CLASS)
@@ -107,7 +109,7 @@ end
 local function isLinked(id) return props.isCopy(id) end
 
 local function stopAreas()
-    local ok, found = pcall(FindObjects, 0, "VoyageOceanTrashArea", "", 0, 0x10, false)
+    local ok, found = pcall(native.all, "VoyageOceanTrashArea", 0x10)
     for _, a in ipairs((ok and found) or {}) do
         pcall(function()
             if a:IsValid() and a.MaxToSpawnActive ~= 0 then
@@ -122,7 +124,7 @@ end
 
 -- A guest alone far from the host (alone.lua): its stopped areas spawn again.
 local function resumeAreas()
-    local ok, found = pcall(FindObjects, 0, "VoyageOceanTrashArea", "", 0, 0x10, false)
+    local ok, found = pcall(native.all, "VoyageOceanTrashArea", 0x10)
     for _, a in ipairs((ok and found) or {}) do
         pcall(function()
             local name = a:GetFName():ToString()
