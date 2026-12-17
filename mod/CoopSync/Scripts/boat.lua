@@ -201,7 +201,17 @@ local function holdAnchors(key, actor)
     local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
     for _, part in ipairs(list) do
         local a, r = StaticFindObject(part.anchor), StaticFindObject(part.root)
-        if a and a:IsValid() and r and r:IsValid() then
+        -- A dropped anchor sinks to the bottom as in the other game: held under its
+        -- spool, the follower saw the anchors up while they were down at the driver
+        -- (bench 2026-12-17). The follower's hull is placed with physics off, so
+        -- the anchor's cable cannot pull it.
+        if a and a:IsValid() and anchorDown(part) then
+            if part.held then
+                part.held = false
+                pcall(function() a:SetSimulatePhysics(true) end)
+                log("båt %s: ankaret nere, sjunker som hos den andra", key)
+            end
+        elseif a and a:IsValid() and r and r:IsValid() then
             -- The game's DropAnchors/LiftAnchors gives the anchor physics again; left on,
             -- a held anchor fell through the world on its cable (bench 2026-11-30).
             if not part.held or a:IsSimulatingPhysics(FName("None")) then

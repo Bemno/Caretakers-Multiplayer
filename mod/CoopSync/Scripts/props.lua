@@ -308,6 +308,13 @@ local function onEndPlay(ctx, reason)
     if onPlayerBody(actor) then return end
     local pc = actor:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
     if not (pc and pc:IsValid()) then return end
+    local okV, notMine = pcall(function()
+        return actor:IsA(StaticFindObject("/Script/Voyage.VoyageVehiclePawn")) and not require("vehicles").ownsActor(actor)
+    end)
+    if okV and notMine then
+        log("fordon borta här men inte kört härifrån, skickas inte: %s", actor:GetFullName())
+        return
+    end
     local id = idOf(pc)
     -- Items the game spawned without a save id (0: a tower's loot, bench 2026-12-15,
     -- about half of 150 there in both games) go as "0" with their ident only.
@@ -338,7 +345,8 @@ local function onEndPlay(ctx, reason)
         local a, b = pawn:K2_GetActorLocation(), actor:K2_GetActorLocation()
         local dx, dy, dz = a.X - b.X, a.Y - b.Y, a.Z - b.Z
         local cls = actor:GetClass():GetFName():ToString()
-        local placed = cls:find("^BP_NPC_") or actor:GetFName():ToString():find("_UAID_", 1, true)
+        -- Sea mines are shot from far off too; one shot at 40 m stayed at the other player (bench 2026-12-17).
+        local placed = cls:find("^BP_NPC_") or cls:find("^BP_SeaMine") or actor:GetFName():ToString():find("_UAID_", 1, true)
         local limit = placed and M.FIXED_FAR or 3000
         far = dx * dx + dy * dy + dz * dz > limit * limit
     end)
@@ -1375,6 +1383,7 @@ local function freeStuckOnBoat()
     end
 end
 
+local retryPending
 function M.tick()
     local okSt, errSt = pcall(freeStuckOnBoat)
     if not okSt then log("frusna bitar: %s", tostring(errSt)) end
@@ -1382,6 +1391,8 @@ function M.tick()
     if not okHo then log("dold utmatning: %s", tostring(errHo)) end
     local okG, errG = pcall(flushGone)
     if not okG then log("borta-fel: %s", tostring(errG)) end
+    local okPg, errPg = pcall(retryPending)
+    if not okPg then log("väntande borta-fel: %s", tostring(errPg)) end
     local okBx, errBx = pcall(pollBoxes)
     if not okBx then log("låd-fel: %s", tostring(errBx)) end
     local comp, id = grabbed()
@@ -1544,17 +1555,23 @@ end
 -- Physics moved a few pieces metres apart in the bench (median 3 m), most stayed
 -- within centimetres.
 local IDENT_RADIUS = 300
-local function resolveIdent(id, pc, tag, x, y, z)
+-- Items without a save id are made when an area first loads, and each game's physics
+-- settles them on its own: a barrel lay 2-4 m from the other game's (bench 2026-12-17).
+local IDENT_RADIUS_ZERO = 1500
+local function resolveIdent(id, pc, tag, x, y, z, quiet)
     local className, item = (tag or ""):match("^@([^@]+)@(.+)$")
     x, y, z = tonumber(x), tonumber(y), tonumber(z)
     if not (className and item and x and y and z) then return pc end
     local owner = alive.of(pc) and pc:GetOwner()
     if alive.of(owner) and itemName(owner) == item then return pc end
-    local best, bestD = nil, IDENT_RADIUS * IDENT_RADIUS
+    local radius = id == "0" and IDENT_RADIUS_ZERO or IDENT_RADIUS
+    local best, bestD = nil, radius * radius
+    local nearD = math.huge
     for _, a in ipairs(FindAllOf(className) or {}) do
         if alive.of(a) then
             local l = a:K2_GetActorLocation()
             local d = (l.X - x) ^ 2 + (l.Y - y) ^ 2 + (l.Z - z) ^ 2
+            if d < nearD and itemName(a) == item then nearD = d end
             if d < bestD then
                 local apc = a:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
                 local aid = alive.of(apc) and idOf(apc)
@@ -1566,8 +1583,11 @@ local function resolveIdent(id, pc, tag, x, y, z)
         end
     end
     if not best then
-        log("id %s: %s finns inte här inom %d cm (%s med id:t)", id, item, IDENT_RADIUS,
-            alive.of(owner) and tostring(itemName(owner)) or "inget")
+        if not quiet then
+            log("id %s: %s finns inte här inom %d cm (%s med id:t, närmaste %s)", id, item, radius,
+                alive.of(owner) and tostring(itemName(owner)) or "inget",
+                nearD < math.huge and string.format("%.0f cm", math.sqrt(nearD)) or "ingen")
+        end
         if id ~= "0" then identNone[id] = true end
         return nil
     end
@@ -1580,31 +1600,35 @@ local function resolveIdent(id, pc, tag, x, y, z)
     return best
 end
 
-local function handleGone(id, msg)
+-- Returns true when the thing was removed here or needs nothing more, false when it
+-- was not found (then it waits in pendingGone).
+local function handleGone(id, msg, retry)
     goneAt[id] = now()
+    if retry then identNone[id] = nil end
     local pc = id ~= "0" and findById(id) or nil
     if msg and (msg[4] or ""):sub(1, 1) == "@" then
-        pc = resolveIdent(id, pc, msg[4], msg[5], msg[6], msg[7])
+        pc = resolveIdent(id, pc, msg[4], msg[5], msg[6], msg[7], retry)
     end
     local owner = pc and pc:GetOwner()
     local cls = msg and msg[4]
     if not (owner and owner:IsValid()) and cls and BY_PLACE[cls] and tonumber(msg[7]) then
         local a, d = nearestByPlace(cls, tonumber(msg[5]), tonumber(msg[6]), tonumber(msg[7]))
         if a and d > PLACE_RADIUS then
-            log("borta %s: ingen %s på platsen, närmaste %.0f cm bort", id, cls, d)
+            if not retry then log("borta %s: ingen %s på platsen, närmaste %.0f cm bort", id, cls, d) end
         elseif a then
             local apc = a:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
             local aid = apc and apc:IsValid() and idOf(apc)
             if aid then removedByPeer[aid] = true end
             log("tar bort %s på platsen (%.0f cm, id %s här, %s där)", a:GetFullName(), d, tostring(aid), id)
             require("persist").destroy(a)
-            return
+            return true
         end
     end
     if not (owner and owner:IsValid()) then
+        if retry then return false end
         if M.missingGoneHook and id ~= "0" then pcall(M.missingGoneHook, id) end
-        log("borta-meddelande för %s, finns inte här", id)
-        return
+        log("borta-meddelande för %s, finns inte här, väntar tills det laddas", id)
+        return false
     end
     local okH, heldNow = pcall(function()
         local grab = localPC().Pawn:GetComponentByClass(StaticFindObject(GRAB_CLASS))
@@ -1614,19 +1638,167 @@ local function handleGone(id, msg)
     if okH and heldNow then
         log("borta-meddelande för %s ignoreras, jag håller den", id)
         if M.heldGoneHook then pcall(M.heldGoneHook, owner) end
-        return
+        return true
     end
-    if M.goneHook and M.goneHook(owner, id) then return end
+    if M.goneHook and M.goneHook(owner, id) then return true end
     -- The bench world lost its boat on 2026-11-15 without a known cause.
     if owner:GetClass():GetFName():ToString():find("Boat", 1, true) then
         log("borta-meddelande för båten %s (id %s) ignoreras", owner:GetFullName(), id)
-        return
+        return true
     end
     local ownId = idOf(pc)
     if ownId then removedByPeer[ownId] = true else removedZero[owner:GetAddress()] = true end
     remote[id] = nil
     hiddenOutput[owner:GetAddress()] = nil
+    -- A mine shot in the other game blows up here too, with its own sound and blast
+    -- (user 2026-12-17: it only vanished). The loot it leaves is matched by ocean.lua.
+    if owner:GetClass():GetFName():ToString():find("^BP_SeaMine") then
+        local okD, errD = pcall(function() owner:Detonate() end)
+        log("mina %s (id %s) sprängs som hos den andra: %s", owner:GetFullName(), id, okD and "ok" or tostring(errD))
+        if okD then return true end
+    end
     log("tar bort %s (id %s): %s", owner:GetFullName(), id, require("persist").destroy(owner))
+    return true
+end
+
+-- Removals the other player made where this game had nothing loaded (the host 26 m
+-- off on another level of the quay, or far away) wait here and are tried again while
+-- this player is near their place; the host keeps them with the world, so they reach
+-- its save even after a restart (user 2026-12-17: whatever one player does must reach
+-- the other wherever it is).
+local pendingGone = {}       -- { id, f = { msg[4..7] }, misses, tries }
+local pendingAt, pendingFor = -100, nil
+local PENDING_EVERY = 5
+local PENDING_LOADED = 15000  -- cm: farther than this the place is not loaded here
+local PENDING_NEAR = 3000     -- cm: this close, a miss means it is not here at all
+local PENDING_MISSES = 3
+local PENDING_BARE_TRIES = 360  -- without a place: given up after half an hour
+
+local function pendingPath()
+    local world = require("lobby").home()
+    return M.isHost and world and M.ioName and ("ue4ss/Mods/CoopSync/io/" .. M.ioName .. "/borta_" .. world .. ".txt")
+end
+
+local function savePending()
+    local path = pendingPath()
+    if not path then return end
+    local f = io.open(path, "w")
+    if not f then return end
+    for _, e in ipairs(pendingGone) do
+        if tonumber(e.f[4]) then
+            local row = { e.id, e.f[1], e.f[2], e.f[3], e.f[4] }
+            if e.move then for _, v in ipairs(e.move) do row[#row + 1] = v end end
+            f:write(table.concat(row, "\t"), "\n")
+        end
+    end
+    f:close()
+end
+
+local function placeOf(e) return tonumber(e.f[2]), tonumber(e.f[3]), tonumber(e.f[4]) end
+
+local ensureLoaded, applyMove
+local function addPending(id, msg)
+    ensureLoaded()
+    local e = { id = id, f = { msg[4], msg[5], msg[6], msg[7] }, misses = 0, tries = 0 }
+    for _, o in ipairs(pendingGone) do
+        if o.id == e.id and o.f[1] == e.f[1] and o.f[2] == e.f[2] and o.f[3] == e.f[3] then return end
+    end
+    pendingGone[#pendingGone + 1] = e
+    if tonumber(e.f[4]) then savePending() end
+end
+
+local function loadPending()
+    pendingFor = require("lobby").home()
+    local path = pendingPath()
+    local f = path and io.open(path, "r")
+    if not f then return end
+    local n = 0
+    for line in f:lines() do
+        local parts = {}
+        for v in (line .. "\t"):gmatch("([^\t]*)\t") do parts[#parts + 1] = v end
+        if #parts >= 5 then
+            local e = { id = parts[1], f = { parts[2], parts[3], parts[4], parts[5] }, misses = 0, tries = 0 }
+            if #parts >= 11 then e.move = { parts[6], parts[7], parts[8], parts[9], parts[10], parts[11] } end
+            pendingGone[#pendingGone + 1] = e
+            n = n + 1
+        end
+    end
+    f:close()
+    log("borta: %d väntande borttagningar från förra gången (%s)", n, path)
+end
+
+-- A thing the other player carried off and set down where this game had nothing
+-- loaded: put at its last pose once it is found here (user 2026-12-17).
+-- e.f = { ident tag, x, y, z } where it was picked up, e.move = { x, y, z, pitch, yaw, roll }.
+function applyMove(e)
+    local pc = e.id ~= "0" and findById(e.id) or nil
+    if (e.f[1] or ""):sub(1, 1) == "@" then pc = resolveIdent(e.id, pc, e.f[1], e.f[2], e.f[3], e.f[4], true) end
+    local owner = alive.of(pc) and pc:GetOwner()
+    if not alive.of(owner) then return false end
+    local m = e.move
+    owner:K2_SetActorLocationAndRotation({ X = tonumber(m[1]), Y = tonumber(m[2]), Z = tonumber(m[3]) },
+        Rot(tonumber(m[4]), tonumber(m[5]), tonumber(m[6])), false, {}, true)
+    return true
+end
+
+function M.addPendingMove(id, pose)
+    ensureLoaded()
+    local tag = (pose[12] or ""):sub(1, 1) == "@" and pose[12] or "-"
+    local e = { id = id, f = { tag, pose[13] or pose[4], pose[14] or pose[5], pose[15] or pose[6] }, misses = 0, tries = 0,
+        move = { pose[4], pose[5], pose[6], pose[7], pose[8], pose[9] } }
+    for i = #pendingGone, 1, -1 do
+        if pendingGone[i].id == id and pendingGone[i].move then table.remove(pendingGone, i) end
+    end
+    pendingGone[#pendingGone + 1] = e
+    log("flytt: %s saknas här, väntar tills det laddas", id)
+    savePending()
+end
+
+function ensureLoaded()
+    if M.isHost and pendingFor ~= require("lobby").home() then
+        pendingGone = {}
+        loadPending()
+    end
+end
+
+function retryPending()
+    if now() - pendingAt < PENDING_EVERY then return end
+    pendingAt = now()
+    ensureLoaded()
+    if #pendingGone == 0 then return end
+    local okP, me = pcall(function() return localPC().Pawn:K2_GetActorLocation() end)
+    if not (okP and me) then return end
+    local changed = false
+    for i = #pendingGone, 1, -1 do
+        local e = pendingGone[i]
+        local x, y, z = placeOf(e)
+        local d = x and math.sqrt((me.X - x) ^ 2 + (me.Y - y) ^ 2 + (me.Z - z) ^ 2)
+        if not d or d < PENDING_LOADED then
+            local msg = { "gone", "", e.id, e.f[1], e.f[2], e.f[3], e.f[4] }
+            local okG, done
+            if e.move then
+                okG, done = pcall(applyMove, e)
+            else
+                okG, done = pcall(handleGone, e.id, msg, true)
+            end
+            e.tries = e.tries + 1
+            if okG and done then
+                log("%s: väntande %s (%s) %s nu", e.move and "flytt" or "borta", e.id, tostring(e.f[1]), e.move and "flyttad" or "borttagen")
+                table.remove(pendingGone, i)
+                changed = true
+            elseif d and d < PENDING_NEAR then
+                e.misses = e.misses + 1
+                if e.misses >= PENDING_MISSES then
+                    log("borta: väntande %s (%s) finns inte på platsen, ges upp", e.id, tostring(e.f[1]))
+                    table.remove(pendingGone, i)
+                    changed = true
+                end
+            elseif not d and e.tries >= PENDING_BARE_TRIES then
+                table.remove(pendingGone, i)
+            end
+        end
+    end
+    if changed then savePending() end
 end
 
 local function componentNamed(actor, name)
@@ -1782,10 +1954,20 @@ function M.claimed(id)
 end
 
 function M.handle(msg)
-    if msg[1] == "gone" then handleGone(msg[3], msg) return true end
+    if msg[1] == "gone" then
+        -- BP_Actor_Recycler_C is the dismantle tool's own helper, made with a fresh save
+        -- id in the cutting game only (bench 2026-12-17: the same id came up at the host
+        -- and the guest minutes apart); the item it took apart goes as its own message.
+        if not handleGone(msg[3], msg) and not BY_PLACE[msg[4] or ""] then addPending(msg[3], msg) end
+        return true
+    end
     if msg[1] == "weld" then handleWeld(msg) return true end
     if msg[1] == "rest" then
-        if not remote[msg[3]] and not findById(msg[3]) then noteEarly(msg[3], "rest", true) end
+        if not remote[msg[3]] and not findById(msg[3]) then
+            noteEarly(msg[3], "rest", true)
+            local e = early[msg[3]]
+            if e and e.pose then M.addPendingMove(msg[3], e.pose) end
+        end
         M.settle(msg[3])
         return true
     end
@@ -1912,6 +2094,7 @@ function M.reset()
     detached, boundsCache, watching, lastReweld, onBack, goneAt = {}, {}, {}, {}, {}, {}
     hiddenOutput, identLeft, identNone, removedZero = {}, {}, {}, {}
     muteUntil, stampOffset, goneQueue, reloadWait = 0, nil, {}, {}
+    pendingGone, pendingFor = {}, nil
     boxes, boxListAt, boxPollAt, boxSeen, boxQuiet = {}, -100, -100, {}, {}
     live, paused = false, false
 end

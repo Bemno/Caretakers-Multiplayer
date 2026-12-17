@@ -260,6 +260,7 @@ end
 
 local CABLE_POLL_SECONDS = 1
 local copies = {}           -- local save ids of cables summoned as copies
+M.copyLen = {}              -- cable key -> length of a copy while plugged at both ends
 local shapeLast = {}        -- key -> the other game's last cable shape, given again to a remade copy
 local lastPoll = 0
 local cableStates               -- key -> state, nil until the first scan
@@ -708,7 +709,12 @@ local function pollCables()
                 states[key] = st
                 pollDir(c, key, a, b, first)
                 local prev = not first and cableStates[key]
-                if not first and not prev and ((emptiedAt[a] and now() - emptiedAt[a] < RETURN_SECONDS)
+                -- Only a line back on its spool: the boat's own line came back plugged into
+                -- the quay where the other's copy had been, the boat lay moored here and the
+                -- other never saw the line (bench 2026-12-17).
+                local onBoatA, onBoatB = a:find("/Game/Maps/Boats/", 1, true) ~= nil, b:find("/Game/Maps/Boats/", 1, true) ~= nil
+                local toShore = a ~= "-" and b ~= "-" and onBoatA ~= onBoatB
+                if not first and not prev and not toShore and ((emptiedAt[a] and now() - emptiedAt[a] < RETURN_SECONDS)
                     or (emptiedAt[b] and now() - emptiedAt[b] < RETURN_SECONDS)) then
                     returned[key] = now() + RETURN_SECONDS
                     log("kabel %s: båtens egen lina tillbaka i tömt uttag, skickas inte", key)
@@ -768,6 +774,16 @@ local function pollCables()
                 local plugsChanged = not prev or prev:match("^(.*)|[^|]*$") ~= a .. "|" .. b
                 local pc = c:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
                 local isCopy = pc and pc:IsValid() and copies[tostring(pc.PersistentUniqueId)]
+                -- A copy whose module was taken apart here paid out cable: 18 m grew to 29 m
+                -- while the owner's lay at 18 m (bench 2026-12-17). Kept at its plugged length.
+                if isCopy and okL and len then
+                    if a ~= "-" and b ~= "-" then
+                        M.copyLen[key] = len
+                    elseif M.copyLen[key] and len > M.copyLen[key] + 100 then
+                        setLength(c, nil, M.copyLen[key])
+                        log("kabel %s: kopian lös i ena änden, %.0f cm tillbaka till %.0f", key, len, M.copyLen[key])
+                    end
+                end
                 -- Copies only report plug changes; their length follows the owner's.
                 if not first and prev and plugsChanged and not isCopy and plugCount(st) > plugCount(prev)
                     and (applyingCable[key] or 0) <= now() then
@@ -978,9 +994,10 @@ end
 -- script was (user 2026-12-01). So the desired state of modules near the
 -- players is read once a second and a change is sent as mstate.
 -- seen: module key -> desired state last seen or set here
-local MS = { RADIUS = 6000, SECONDS = 1, LIST_SECONDS = 10, SLICES = 5 }
+local MS = { RADIUS = 6000, SECONDS = 1, LIST_SECONDS = 10, SLICES = 5, pending = {}, tries = {}, pendingAt = -100 }
 local function resetModuleStates()
     MS.list, MS.building, MS.slice, MS.lastList, MS.lastPoll, MS.seen = {}, nil, nil, -100, -100, {}
+    MS.pending, MS.tries = {}, {}
 end
 resetModuleStates()
 
@@ -1024,6 +1041,20 @@ end
 local function pollModuleStates()
     if now() - MS.lastPoll < MS.SECONDS then return end
     MS.lastPoll = now()
+    if now() - MS.pendingAt >= 10 then
+        MS.pendingAt = now()
+        for key, st in pairs(MS.pending) do
+            pcall(MS.handle, { "mstate", "", key, tostring(st) })
+            MS.tries[key] = (MS.tries[key] or 0) + 1
+            if not MS.pending[key] then
+                MS.tries[key] = nil
+                log("maskin %s: väntande läge %d satt", key, st)
+            elseif MS.tries[key] >= 60 then
+                MS.pending[key], MS.tries[key] = nil, nil
+                log("maskin %s: väntande läge ges upp efter 10 min", key)
+            end
+        end
+    end
     for _, e in ipairs(MS.list) do
         pcall(function()
             local m = StaticFindObject(e.path)
@@ -1043,12 +1074,19 @@ local function handleModuleState(msg)
     if not st then return end
     local a = resolve(key)
     local m = a and a:GetComponentByClass(StaticFindObject(MODULE_CLASS))
-    if not (m and m:IsValid()) then log("maskin %s finns inte här", key) return end
+    if not (m and m:IsValid()) then
+        -- Set where this game had it unloaded: tried again later (user 2026-12-17).
+        if not MS.pending[key] then log("maskin %s finns inte här, läget väntar", key) end
+        MS.pending[key] = st
+        return
+    end
+    MS.pending[key] = nil
     MS.seen[key] = st
     if m:GetDesiredModuleState() == st then return end
     m:SetDesiredModuleState(st)
     log("maskin %s satt till läge %d (nu %s)", key, st, tostring(m:GetDesiredModuleState()))
 end
+MS.handle = handleModuleState
 
 -- A module the host has and this game has not (not streamed in here) sent
 -- every 2 s made a scan of every saved object each time (75 ms, 2026-11-24);
@@ -2514,7 +2552,7 @@ function M.reset()
     cableStates, lastPoll, baselineAt, settling = nil, 0, nil, {}
     mooringCopies, mooringPlugged, emptiedAt, returned, lastMooringCheck = {}, {}, {}, {}, 0
     follow, givenAway, lastCharge, chargeSent, typesOf, agreed = {}, {}, -100, {}, {}, {}
-    FZ.list = {}
+    FZ.list, M.copyLen = {}, {}
     goneEarly, consumedOf, looseInfo, retries, dirStates, chargeMiss = {}, {}, {}, {}, {}, {}
     spawnLog, skippedMooring, blockedEnds, deferred, limited, missingSince = {}, {}, {}, {}, {}, {}
     lastShapeRound, shapeQueue, shapeSent, shapeWanted, shapeLast, shapeLogged, shapeBuilt, shapeSkip = -100, {}, {}, {}, {}, {}, {}, {}

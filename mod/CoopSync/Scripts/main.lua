@@ -1252,6 +1252,7 @@ ladders.init(net, log)
 questworld.init(net, log)
 quests.init(net, log, localPC)
 props.init(net, log, localPC, realTime)
+props.ioName = ioName
 drops.init(net, log, localPC, realTime, props)
 local npcFrameAdded = false
 local function setRole(r)

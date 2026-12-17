@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.65 — 2026-12-17
+
+Things one player changes now reach the other even where the other's game had nothing loaded, sea mines explode for both, and the Multiplayer button no longer opens "Developer maps". Still a beta for 2 players; feedback is very welcome.
+
+- Scrapped, dismantled or picked-up things stay gone for the other player, also where they were far away or on another level: what is not found waits until that place loads, and the host keeps it with the world
+- Loose items without a save id (barrels, bollards, scrap) are matched within 15 m, as they settle differently in the two games
+- Items carried far away and machines switched far away are set the same when the other player arrives
+- A sea mine shot by one player explodes for the other too, also when shot from far off
+- Dropped anchors sink for the player who is not driving (they hung under the spools)
+- A mooring line laid right after the lines were taken out is seen by the other player
+- A gyrocopter or other vehicle parked on the boat rides along when the other player drives, and is no longer lost for both
+- A cable into an extender the other player takes apart no longer grows longer
+- Multiplayer on the title screen opens the Multiplayer window instead of the game's hidden "Developer maps"
+
 ## 0.2.64 — 2026-12-16
 
 Fixes game crashes when laying cables, and the Linux AppImage now starts on minimal systems. Still a beta for 2 players; feedback is very welcome.

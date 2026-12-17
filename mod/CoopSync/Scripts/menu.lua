@@ -666,6 +666,10 @@ local function renderMain(menu)
     local btn = StaticFindObject(WBL):Create(menu, StaticFindObject(BTN_CLASS), nil)
     if btn and btn:IsValid() then
         copyLook(menu.NewBtn, btn)
+        -- Bound to the title menu, its activation also ran the menu's own handler, which
+        -- opened the hidden cheat menu's Developer Maps (bench 2026-12-17). Our hooks on the
+        -- button's Click take the press; focus and stepping still go by the menu (outer).
+        pcall(function() btn.bAutoBindToOwningMenuWidget = false end)
         applySlot(root:AddChild(btn), slotOf(menu.NewBtn))
         btn:SetText(FText(T("multiplayer")), 0)
         btn:SetVisibility(VISIBLE)

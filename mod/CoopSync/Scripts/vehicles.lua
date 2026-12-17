@@ -85,6 +85,61 @@ end
 
 local function f1(v) return string.format("%.1f", v or 0) end
 
+-- A vehicle parked on a boat this game only follows: the hull is placed every frame
+-- with physics off and carries nothing, so the gyro stayed where it stood, fell off
+-- when the other player drove away and was destroyed by the game (bench 2026-12-17).
+-- Fastened to the boat while it follows, let go when this game moves the boat again.
+local riding = {}           -- key -> boat key
+local rideErr = false
+local function boatKeyOf(b)
+    local pc = b:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+    local id = pc and pc:IsValid() and pc.PersistentUniqueId
+    return id and ("id" .. tostring(id))
+end
+
+local function ride(key, a)
+    local root = a.RootComponent
+    if not (root and root:IsValid()) then return end
+    local rk = riding[key]
+    if key == driving or owner[key] == "peer" then
+        if rk then
+            pcall(function() a:K2_DetachFromActor(1, 1, 1) end)
+            riding[key] = nil
+            log("fordon %s: lossad från båten (körs)", key)
+        end
+        return
+    end
+    local b = rk and boat.find(rk)
+    if not b then
+        b = require("props").boatAt(a:K2_GetActorLocation())
+        if not b then return end
+    end
+    local bk = rk or boatKeyOf(b)
+    if not bk then return end
+    local follows = boat.peerControls(bk)
+    if follows and not rk then
+        pcall(function() root:SetSimulatePhysics(false) end)
+        a:K2_AttachToActor(b, FName("None"), 1, 1, 1, false)
+        riding[key] = bk
+        log("fordon %s: står på båten %s som följer, fäst vid den", key, bk)
+    elseif not follows and rk then
+        pcall(function() a:K2_DetachFromActor(1, 1, 1) end)
+        if not physicsOff[key] then
+            pcall(function() root:SetSimulatePhysics(true) end)
+            pcall(function() root:WakeAllRigidBodies() end)
+        end
+        riding[key] = nil
+        log("fordon %s: båten styrs här igen, lossad", key)
+    end
+end
+
+-- props.lua: only the game that drove a vehicle sends its removal. One left behind by
+-- a following boat was destroyed by the game and taken from the other player too.
+function M.ownsActor(a)
+    local key = keyOf(a)
+    return key ~= nil and owner[key] == "me"
+end
+
 local function send(key, a)
     local l, r = a:K2_GetActorLocation(), a:K2_GetActorRotation()
     local t = now()
@@ -183,6 +238,7 @@ function M.init(netModule, logFn, localPCFn, nowFn, boatModule)
 end
 
 function M.reset()
+    riding = {}
     vehicles, owner, sent, remote, physicsOff, lastScan, driving, peerDrives = {}, {}, {}, {}, {}, -100, nil, {}
     durSeen, durSet, durAt = {}, {}, -100
 end
@@ -207,6 +263,13 @@ function M.tick()
         local a = actorOf(mine)
         if a then setPhysics(mine, a, true) end
         log("fordon %s: jag kör, jag äger", mine)
+    end
+    for key in pairs(vehicles) do
+        local a = actorOf(key)
+        if a then
+            local okR, errR = pcall(ride, key, a)
+            if not okR and not rideErr then rideErr = true log("fordon på båten: %s", tostring(errR)) end
+        end
     end
     local okD, errD = pcall(sendDurability)
     if not okD then log("fordon-skick: %s", tostring(errD)) end
