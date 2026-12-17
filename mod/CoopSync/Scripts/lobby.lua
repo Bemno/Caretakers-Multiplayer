@@ -45,6 +45,7 @@ local hostCopy
 local function namePart(n) return ((n or ""):gsub("[%c\\/:*?\"<>|%.%s]", "_")) end
 local function copyPrefix(n) local p = namePart(n) return (p ~= "" and p or "Host") .. "-" end
 local guestWaiting, sendState = false, nil   -- host: nil | "saving" | "sending"
+local sentSinceHello = false   -- host: the guest that said hello already has a world
 local saveRequestedAt = 0
 local joining, lastHello, joinPeer = false, 0, nil
 local hostWorld              -- the host's world name, sent before the world file
@@ -619,7 +620,7 @@ local function hostSend()
     if M.onSendWorld then pcall(M.onSendWorld) end
     net.send("worldname", home)
     net.send("sendfile", path, CLIENT .. ".sav")
-    sendState = "sending"
+    sendState, sentSinceHello = "sending", true
     log("skickar världen %s till gästen", path)
 end
 
@@ -660,7 +661,7 @@ local function leave()
     net.send("steam", "leave")
     role, world, home, hostWorld, joinPeer, M.peerName, M.hostMode, hostCopy = nil, nil, nil, nil, nil, nil, nil, nil
     firstSave, saveWatch, M.saveResult = false, nil, nil
-    guestWaiting, sendState, wasInMp, onTitleSince, sentName = false, nil, false, nil, nil
+    guestWaiting, sendState, wasInMp, onTitleSince, sentName, sentSinceHello = false, nil, false, nil, nil, false
     followHost = false
     if M.onLeave then M.onLeave() end
     if rejoinPeer then
@@ -698,8 +699,11 @@ function M.cancelJoin()
 end
 
 -- modsync: the guest answered, so the world may go out now.
+-- A world that already went out (coopnet listed the host's mods late, so the
+-- question came after it) is not sent again: the guest reloaded it mid-play
+-- and crashed (user report 2026-12-17).
 function M.guestReadyNow()
-    if role == "host" and not sendState then guestWaiting = true end
+    if role == "host" and not sendState and not sentSinceHello then guestWaiting = true end
 end
 
 function M.tick()
@@ -832,6 +836,7 @@ function M.handle(msg)
         return true
     elseif kind == "hello" then
         if role == "host" then
+            sentSinceHello = false
             compareMods(msg[4], msg[3])
             M.peerName = msg[5] ~= "" and msg[5] or nil
             net.send("welcome", M.VERSION, readModList(), M.playerName)

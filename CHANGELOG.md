@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.67 — 2026-12-17
+
+Fixes a guest crash about a minute after joining a host with mods the guest does not have. Still a beta for 2 players; feedback is very welcome.
+
+- The host no longer sends the world a second time when the mod question times out; the guest reloaded it mid-play and crashed
+
 ## 0.2.66 — 2026-12-17
 
 Made for the game's Update 8: modules that break now break for both players, loose things no longer vanish for the other player, and cables connect without crashes, with parts contributed by meigrafd. Still a beta for 2 players; feedback is very welcome.
