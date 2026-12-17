@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.66 — 2026-12-17
+
+Made for the game's Update 8: modules that break now break for both players, loose things no longer vanish for the other player, and cables connect without crashes, with parts contributed by meigrafd. Still a beta for 2 players; feedback is very welcome.
+
+- Update 8: cables are connected without the game function that Update 8 removed, and the crash when the other player's cable was plugged in is fixed (thanks to meigrafd)
+- Update 8 clears loose things without a save id near the player in bursts; these no longer remove the other player's scrap, crates and junk
+- A module that breaks for one player (e.g. the boat's diesel engine) now breaks for the other too; repairs already followed
+- Placed objects in Update 8 are synced with meigrafd's new code, with end-of-play hooks in the C++ part
+- Loose items without a save id can be carried and are seen by the other player, without doubles
+- Things set down very far from the other player wait frozen until that player comes near instead of falling through unloaded ground
+- Doors and switches changed far from the other player are set when the other player arrives
+- Cables that come loose when the boat unloads far from a player are no longer sent
+- The other player's weapon is held forward and aims where they look, instead of pointing down
+- Muzzle flash at the other player's weapon for every shot
+- The other player's figure is put back if something moves it while it stands still
+- Clicks in the Multiplayer window count when the cursor just left the button (two games on one computer)
+- Fixed an error in the log when the Multiplayer window opened
+
 ## 0.2.65 — 2026-12-17
 
 Things one player changes now reach the other even where the other's game had nothing loaded, sea mines explode for both, and the Multiplayer button no longer opens "Developer maps". Still a beta for 2 players; feedback is very welcome.

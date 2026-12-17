@@ -39,6 +39,12 @@ function M.attach(child, parent)
     return ok and done ~= false
 end
 
+-- Kept out of the save (a guest's copy: the host's world is the one saved).
+function M.keepOut(a)
+    local ps = sub()
+    return ps ~= nil and pcall(function() ps:SetActorNonPersistent(a) end)
+end
+
 function M.detach(child)
     local ps = sub()
     return ps ~= nil and pcall(function() ps:DetachActor(child, false) end)

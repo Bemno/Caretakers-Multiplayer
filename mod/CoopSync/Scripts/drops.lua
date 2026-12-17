@@ -312,7 +312,7 @@ local function putDownOrphans()
                 if not (pa and pa:IsValid()) then
                     local l = root:K2_GetComponentLocation()
                     if props.onBoat(l) then props.weldOnBoat(root, l)
-                    else root:SetSimulatePhysics(true) end
+                    else props.physicsOrWait(root, "släpp " .. w.path:match("[^.]+$")) end
                     log("släpp från andra: %s fick aldrig vila, läggs ner här", w.path:match("[^.]+$"))
                 end
             end

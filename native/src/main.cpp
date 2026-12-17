@@ -7,12 +7,17 @@
 //   CoopNativeHold / Alive / Object / Drop / First / Set / Find -> objects.hpp
 //   CoopNativeWatchNew / NewSince -> created.hpp
 //   CoopNativeTrack / Events      -> live.hpp
+//   CoopNativeHooks / WatchEnd & co. -> hooks.hpp: an actor's end as it happens
+//   CoopNativeSaveBytes / ApplyProps / Restore -> persist.hpp: a placed thing
+//                          as the game's save record (placed.lua)
 // Nothing here may throw: UE4SS turns an exception into a Lua error.
 #include <Windows.h>
 
 #include "created.hpp"
+#include "hooks.hpp"
 #include "live.hpp"
 #include "objects.hpp"
+#include "persist.hpp"
 #include "ue4ss_abi.hpp"
 
 using RC::Lua;
@@ -42,6 +47,7 @@ namespace
         ~CoopSyncNative() override
         {
             // The game would call a listener of an unloaded DLL.
+            coopsync::hooks::stop();
             coopsync::created::stop();
             coopsync::live::stop();
         }
@@ -58,6 +64,10 @@ namespace
             coopsync::objects::register_all(lua);
             coopsync::created::register_all(lua);
             coopsync::live::register_all(lua);
+            coopsync::hooks::reset();
+            coopsync::hooks::register_all(lua);
+            coopsync::persist::reset();
+            coopsync::persist::register_all(lua);
         }
     };
 } // namespace

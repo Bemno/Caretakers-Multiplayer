@@ -53,6 +53,11 @@ EXPORTS
     ?GetNamePrivate@UObjectBase@Unreal@RC@@QEAAAEAVFName@23@XZ
     ?GetObjectFlags@UObjectBase@Unreal@RC@@QEAAAEAW4EObjectFlags@23@XZ
     ?GetSuperStruct@UStruct@Unreal@RC@@QEAAAEAPEAV123@XZ
+    ?InitializeStruct@UStruct@Unreal@RC@@QEBAXPEAXH@Z
+    ?DestroyStruct@UStruct@Unreal@RC@@QEBAXPEAXH@Z
+    ?GetStructureSize@UStruct@Unreal@RC@@QEBAHXZ
+    ?Malloc@FMemory@Unreal@RC@@SAPEAX_KI@Z
+    ?Free@FMemory@Unreal@RC@@SAXPEAX@Z
     ?FindObjects@UObjectGlobals@Unreal@RC@@YAX_KPEB_W1AEAV?$vector@PEAVUObject@Unreal@RC@@V?$allocator@PEAVUObject@Unreal@RC@@@std@@@std@@HH_N@Z
     ??0FCallbackOptions@Hook@Unreal@RC@@QEAA@AEBU0123@@Z
     ??0FCallbackOptions@Hook@Unreal@RC@@QEAA@XZ
@@ -62,6 +67,11 @@ EXPORTS
     ?IsFUObjectHashTablesAvailable@UE4SSRuntime@RC@@SA_NXZ
     ?IsProcessEventAvailable@UE4SSRuntime@RC@@SA_NXZ
     ?Node@FFrame@Unreal@RC@@QEAAAEAPEAVUFunction@23@XZ
+    ?Code@FFrame@Unreal@RC@@QEAAAEAPEAEXZ
+    ?Locals@FFrame@Unreal@RC@@QEAAAEAPEAEXZ
+    ?Object@FFrame@Unreal@RC@@QEAAAEAPEAVUObject@23@XZ
+    ?RegisterPreHook@UFunction@Unreal@RC@@QEAAHAEBV?$function@$$A6AXAEAVUnrealScriptFunctionCallableContext@Unreal@RC@@PEAX@Z@std@@PEAX@Z
+    ?UnregisterHook@UFunction@Unreal@RC@@QEAA_NH@Z
     ?RegisterEndPlayPreCallback@Hook@Unreal@RC@@YA_KV?$function@$$A6AXAEAV?$TCallbackIterationData@X@Hook@Unreal@RC@@PEAVAActor@34@W4EEndPlayReason@34@@Z@std@@UFCallbackOptions@123@@Z
     ?RegisterProcessEventPostCallback@Hook@Unreal@RC@@YA_KV?$function@$$A6AXAEAV?$TCallbackIterationData@X@Hook@Unreal@RC@@PEAVUObject@34@PEAVUFunction@34@PEAX@Z@std@@UFCallbackOptions@123@@Z
     ?RegisterProcessEventPreCallback@Hook@Unreal@RC@@YA_KV?$function@$$A6AXAEAV?$TCallbackIterationData@X@Hook@Unreal@RC@@PEAVUObject@34@PEAVUFunction@34@PEAX@Z@std@@UFCallbackOptions@123@@Z

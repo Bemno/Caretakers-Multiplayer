@@ -2,7 +2,9 @@
 -- stayed broken in the other (2026-11-16). Modules near the own player are
 -- watched; when one's durability rises the new value is sent (rep) and the
 -- other game repairs its module up to it with the game's own Repair.
--- Durability lost over time is left to each game.
+-- Durability lost over time is left to each game; a sudden fall (a module that
+-- breaks) is sent the same way and the other game breaks its module down to it:
+-- the boat's diesel engine was broken in one game only (user 2026-12-17).
 local M = {}
 
 local native = require("native")
@@ -12,6 +14,7 @@ local NEAR = 2000           -- cm: repairing is done standing next to a module
 local SCAN_EVERY = 5
 local POLL_EVERY = 0.5
 local RISE = 0.5            -- durability units counted as a repair
+local FALL = 0.2            -- share of the maximum lost within one poll counted as breaking
 
 local net, log, localPC, now, props, boxes
 local near = {}             -- module component path -> last durability seen
@@ -54,12 +57,14 @@ local function poll()
         if c and c:IsValid() then
             local ok, d = pcall(function() return c:GetDurability() end)
             if ok and d then
-                if d > last + RISE and not (echo[path] and math.abs(echo[path] - d) < RISE) then
+                local okM, max = pcall(function() return c:GetMaxDurability() end)
+                local fell = okM and max and max > 0 and d < last - FALL * max
+                if (d > last + RISE or fell) and not (echo[path] and math.abs(echo[path] - d) < RISE) then
                     local id = boxes.idOfActor(c:GetOwner())
                     if id then
                         net.send("rep", props.wire(id), string.format("%.2f", d))
-                        log("lagning: %s %.1f -> %.1f av %.1f, skickad", c:GetOwner():GetFName():ToString(), last, d,
-                            c:GetMaxDurability())
+                        log("%s: %s %.1f -> %.1f av %.1f, skickad", fell and "trasig" or "lagning",
+                            c:GetOwner():GetFName():ToString(), last, d, c:GetMaxDurability())
                     end
                 end
                 near[path] = d
@@ -77,8 +82,17 @@ local function apply(id, target)
     local c = owner:GetComponentByClass(StaticFindObject(MODULE_CLASS))
     if not (c and c:IsValid()) then log("lagning: %s har ingen modulkomponent", tostring(id)) return end
     local before = c:GetDurability()
-    if before >= target - 0.1 then return end
     local path = pathOf(c)
+    if before > target + RISE then
+        echo[path] = target
+        local ok, err = pcall(function() c:Break(before - target) end)
+        local after = c:GetDurability()
+        if near[path] then near[path] = after end
+        log("trasig: %s %.1f -> %.1f (mål %.1f, trasig %s): %s", owner:GetFName():ToString(), before, after, target,
+            tostring(c:IsBroken()), ok and "ok" or tostring(err))
+        return
+    end
+    if before >= target - 0.1 then return end
     echo[path] = target
     local ok, err = pcall(function() c:Repair(target - before) end)
     local after = c:GetDurability()

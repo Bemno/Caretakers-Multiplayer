@@ -159,12 +159,37 @@ namespace RC::Unreal
       public:
         RC_API auto GetChildProperties() -> FField*&;
         RC_API auto GetSuperStruct() -> UStruct*&;
+        // The struct's own construction and destruction of a value (persist.hpp).
+        RC_API auto InitializeStruct(void* dest, int32_t array_dim) const -> void;
+        RC_API auto DestroyStruct(void* dest, int32_t array_dim) const -> void;
+        RC_API auto GetStructureSize() const -> int32_t;
     };
+
+    // The game's allocator: what the game frees, or has filled, goes through it.
+    struct FMemory
+    {
+        RC_API static auto Malloc(size_t count, uint32_t alignment) -> void*;
+        RC_API static auto Free(void* original) -> void;
+    };
+
+    struct FFrame;
+
+    // What a hook on one native function is given (UnrealScriptFunctionCallableContext).
+    class UnrealScriptFunctionCallableContext
+    {
+      public:
+        UObject* Context;
+        FFrame& TheStack;
+        void* RESULT_DECL;
+    };
+    using UnrealScriptFunctionCallable = std::function<void(UnrealScriptFunctionCallableContext&, void*)>;
 
     class UFunction : public UStruct
     {
       public:
         RC_API auto GetParmsSize() -> uint16_t&;
+        RC_API auto RegisterPreHook(const UnrealScriptFunctionCallable& callback, void* data) -> int32_t;
+        RC_API auto UnregisterHook(int32_t id) -> bool;
     };
 
     struct FWeakObjectPtr
@@ -233,10 +258,14 @@ namespace RC::Unreal
     {
     };
 
-    // A script function's frame; only its function is read.
+    // A script function's frame: its function, the next byte of its script
+    // and its variables.
     struct FFrame
     {
         RC_API auto Node() -> UFunction*&;
+        RC_API auto Code() -> uint8_t*&;
+        RC_API auto Locals() -> uint8_t*&;
+        RC_API auto Object() -> UObject*&;
     };
 
     // UE4SS' hooks on the game's own functions (Unreal/Hooks.hpp). The

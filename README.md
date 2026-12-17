@@ -85,7 +85,7 @@ Bug reports, ideas and finding someone to play with: [Discord](https://discord.g
 ## Contributors
 
 - [WeslieDE](https://github.com/WeslieDE): the Linux launcher (AppImage)
-- [meigrafd](https://github.com/meigrafd): the C++ part (fast object lookups), mooring with the game's own lines, ConnectCable for cables, persistent removals, faster Steam transfers and the null-object guard, from the fork [meigrafd/Caretakers-Multiplayer](https://github.com/meigrafd/Caretakers-Multiplayer) (0.2.62)
+- [meigrafd](https://github.com/meigrafd): the C++ part (fast object lookups), mooring with the game's own lines, ConnectCable for cables, persistent removals, faster Steam transfers and the null-object guard, from the fork [meigrafd/Caretakers-Multiplayer](https://github.com/meigrafd/Caretakers-Multiplayer) (0.2.62), and the sync of placed objects, end-of-play hooks and the ConnectCable crash fix (0.2.66)
 - [Vxlancity](https://github.com/Vxlancity): performance and robustness pass over the mod and coopnet (0.2.43); mod sync from host to guest, full cable refunds and steady cables on a jumping boat (0.2.45); fabricator materials kept on the mirror side and silent log errors fixed (0.2.46); boat copy stepped in pieces instead of one jump (0.2.48)
 
 Thanks! Pull requests are welcome.

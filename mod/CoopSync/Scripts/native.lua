@@ -136,6 +136,104 @@ function M.all(className, banned)
     return out, s.version
 end
 
+-- Only the new objects of a class, as the game makes them (meigrafd's fork).
+--   M.follow(className) -> a follower that starts now, or nil
+--   M.made(follower)    -> the objects made since the last call that still live
+function M.follow(className)
+    if not M.liveOn then return nil end
+    local idx, a = nameIndex(className), anchor()
+    if not (idx and a) then return nil end
+    local slot, mark = CoopNativeTrack(className, idx, a)
+    return slot and { class = className, slot = slot, mark = mark } or nil
+end
+
+function M.made(f)
+    local out = {}
+    while true do
+        local t = table.pack(CoopNativeEvents(f.slot, f.mark))
+        if t[1] == nil then break end
+        for i = 3, t.n, 2 do
+            if t[i] == 1 then out[#out + 1] = t[i + 1] end
+        end
+        if t[1] == f.mark then break end
+        f.mark = t[1]
+        if t[2] then break end
+    end
+    return out
+end
+
+-- An actor's end as it happens (native/src/hooks.hpp, meigrafd's fork). The
+-- DLL goes into UE4SS' ProcessEvent hooks only at the first watchEnd.
+--   M.watchEnd(actor, fn) -> tag, or nil; fn(reason) at the next pump
+--       reason: 0 destroyed, 1 level change, 3 removed from the world, 4 quit
+--   M.unwatchEnd(tag)
+M.hooksOn = false
+local hooksAsked = false
+local endTags, nextTag = {}, 0
+
+function M.hooks()
+    if hooksAsked then return M.hooksOn end
+    hooksAsked = true
+    if type(CoopNativeHooks) ~= "function" then return false end
+    local ok, on = pcall(CoopNativeHooks)
+    M.hooksOn = ok and on == true
+    if M.hooksOn then CoopNativeTrace(0) end
+    log("native: aktörers slut %s via DLL:en", M.hooksOn and "hörs" or "hörs inte")
+    return M.hooksOn
+end
+
+function M.watchEnd(actor, fn)
+    if not M.hooks() or not (actor and actor:IsValid()) then return nil end
+    nextTag = nextTag + 1
+    local addr = actor:GetAddress()
+    if not CoopNativeWatchEnd(addr, nextTag) then return nil end
+    endTags[nextTag] = { fn = fn, addr = addr }
+    return nextTag
+end
+
+function M.unwatchEnd(tag)
+    local e = tag and endTags[tag]
+    if not e then return end
+    endTags[tag] = nil
+    CoopNativeUnwatchEnd(e.addr, tag)
+end
+
+function M.pump()
+    if not M.hooksOn then return end
+    while true do
+        local t = table.pack(CoopNativeEnded())
+        if t.n == 0 then break end
+        for i = 1, t.n, 3 do
+            local e = endTags[t[i]]
+            endTags[t[i]] = nil
+            if e then
+                local ok, err = pcall(e.fn, t[i + 1], t[i + 2])
+                if not ok then log("native: ett slut gick fel: %s", tostring(err)) end
+            end
+        end
+    end
+end
+
+-- A placed thing as the game's own save record (native/src/persist.hpp,
+-- placed.lua). Bytes go into the DLL as hex: UE4SS hands a Lua string over
+-- only up to its first zero byte.
+M.persistOn = type(CoopNativeSaveBytes) == "function" and type(CoopNativeApplyProps) == "function"
+    and type(CoopNativeRestore) == "function"
+function M.saveBytes(sub, comp)
+    if not M.persistOn then return nil, "no DLL" end
+    return CoopNativeSaveBytes(sub:GetAddress(), comp:GetAddress())
+end
+local TO_HEX = {}
+for i = 0, 255 do TO_HEX[string.char(i)] = string.format("%02x", i) end
+function M.applyProps(sub, actor, bytes)
+    if not M.persistOn then return nil, "no DLL" end
+    return CoopNativeApplyProps(sub:GetAddress(), actor:GetAddress(), (bytes:gsub(".", TO_HEX)))
+end
+function M.restore(sub, actor, id)
+    if not M.persistOn then return nil, "no DLL" end
+    return CoopNativeRestore(sub:GetAddress(), actor:GetAddress(), id)
+end
+
 -- Lookups by path (StaticFindObject with one string), 250 places in the
 -- mod. The game parses the path and looks up each part on every call; the
 -- held weapon's effects cost about 5 ms a frame each that way (169 ms with
@@ -297,6 +395,7 @@ end
 
 -- A new world: handles of the left one's objects are let go.
 function M.reset()
+    for tag in pairs(endTags) do M.unwatchEnd(tag) end
     for _, e in pairs(finds) do CoopNativeDrop(e[1]) end
     finds, found = {}, 0
 end

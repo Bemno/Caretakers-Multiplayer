@@ -71,17 +71,18 @@ end
 
 -- Muzzle flashes of the projectile weapons. Each shot adds a sound component
 -- to the held weapon (bolt sniper, 2026-11-18); the flash itself is a Niagara
--- system spawned loose in the world, so at a shot the effect next to the
--- weapon is looked up once per weapon class (a walk over all objects) and
--- remembered with its place relative to the weapon.
+-- system spawned loose in the world. A new sound only opens a short window in
+-- which a muzzle system that has just started near the weapon is the shot:
+-- the bolt's second sound after a shot was taken for a shot of its own, and
+-- the other player saw two flashes (user 2026-12-17). The flash goes relative
+-- to the hand socket and is played attached to the puppet's hand; at a world
+-- place it hung behind the moving puppet.
 local AUDIO_CLASS = "/Script/Engine.AudioComponent"
-local FX_RELEARN = 20
+local SHOT_WINDOW = 0.2
+local MUZZLE_REACH = 300
 local held, heldSounds = nil, -1
-local flashOf = {}         -- weapon class -> { path, loc, rot (relative to the weapon), t }
--- A tool without a muzzle (the dismantle tool) adds sounds all the time it grinds,
--- each taken for a shot, and the search through every Niagara component in the
--- world ran almost every frame: 60 ms per frame at the host (2026-11-20).
-local noFlashUntil = {}    -- weapon class -> time before which no new search
+local shotUntil = 0
+local muzzleSeen = {}      -- address -> path: a muzzle system flashed and still active
 
 local function heldWeapon()
     local okG, gear = pcall(require, "gear")
@@ -92,55 +93,54 @@ local function heldWeapon()
     end
 end
 
-local function learnFlash(a, cls)
-    local kml = UEHelpers.GetKismetMathLibrary()
-    local wt = a:GetTransform()
+-- The muzzle system that started since the last flash, near the weapon, or nil.
+local function newMuzzle(a)
     local wl = a:K2_GetActorLocation()
-    local best, bestD
-    for _, c in ipairs(FindObjects(0, "NiagaraComponent", "", 0, 0x10, false) or {}) do
-        pcall(function()
-            if not c:IsValid() then return end
+    local ok, list = pcall(require("native").all, "NiagaraComponent", 0x10)
+    for _, c in ipairs((ok and list) or {}) do
+        local okC, hit = pcall(function()
+            if not c:IsValid() or muzzleSeen[c:GetAddress()] or not c:IsActive() then return false end
             local sys = c:GetAsset()
             local name = sys and sys:IsValid() and sys:GetFName():ToString() or ""
-            if not (name:find("Muzzle", 1, true)) then return end
+            if not name:find("Muzzle", 1, true) then return false end
             local l = c:K2_GetComponentLocation()
-            local d = math.sqrt((l.X - wl.X) ^ 2 + (l.Y - wl.Y) ^ 2 + (l.Z - wl.Z) ^ 2)
-            if d < 300 and (not bestD or d < bestD) then
-                best = { path = pathOf(sys), loc = kml:InverseTransformLocation(wt, l),
-                    rot = kml:InverseTransformRotation(wt, c:K2_GetComponentRotation()), t = now() }
-                bestD = d
-            end
+            return (l.X - wl.X) ^ 2 + (l.Y - wl.Y) ^ 2 + (l.Z - wl.Z) ^ 2 < MUZZLE_REACH ^ 2
         end)
+        if okC and hit then return c end
     end
-    if best then
-        flashOf[cls] = best
-        log("blixt: %s mynning %s", cls, best.path:match("[^.]+$"))
+end
+
+-- A flashed system counts again once it has gone out (the game may reuse it).
+local function rearmMuzzles()
+    for addr, path in pairs(muzzleSeen) do
+        local c = StaticFindObject(path)
+        if not (c and c:IsValid()) or not c:IsActive() then muzzleSeen[addr] = nil end
     end
 end
 
 local function pollShots()
+    rearmMuzzles()
     local a = heldWeapon()
-    if not a then held, heldSounds = nil, -1 return end
+    if not a then held, heldSounds, shotUntil = nil, -1, 0 return end
     local n = #(a:K2_GetComponentsByClass(StaticFindObject(AUDIO_CLASS)) or {})
     local addr = a:GetAddress()
-    if held ~= addr then held, heldSounds = addr, n return end
-    if n <= heldSounds then heldSounds = n return end
+    if held ~= addr then held, heldSounds, shotUntil = addr, n, 0 return end
+    if n > heldSounds and not a:GetClass():GetFName():ToString():find("Electric", 1, true) then shotUntil = now() + SHOT_WINDOW end
     heldSounds = n
-    local cls = a:GetClass():GetFName():ToString()
-    if cls:find("Electric", 1, true) then return end
-    local f = flashOf[cls]
-    if (not f or now() - f.t > FX_RELEARN) and now() >= (noFlashUntil[cls] or 0) then
-        learnFlash(a, cls)
-        if not flashOf[cls] then noFlashUntil[cls] = now() + FX_RELEARN end
-        f = flashOf[cls]
-    end
-    if not f then return end
+    if now() > shotUntil then return end
+    local c = newMuzzle(a)
+    if not c then return end
+    shotUntil = 0
+    muzzleSeen[c:GetAddress()] = pathOf(c)
+    local root = a.RootComponent
+    local socket = root:GetAttachSocketName():ToString()
+    local body = root:GetAttachParent()
     local kml = UEHelpers.GetKismetMathLibrary()
-    local wt = a:GetTransform()
-    local l = kml:TransformLocation(wt, f.loc)
-    local r = kml:TransformRotation(wt, f.rot)
-    -- UE4SS 4.0 returns a rotator's pitch as "pitch" (Yaw and Roll as named).
-    net.send("fx", f.path, v3(l), string.format("%.1f,%.1f,%.1f", r.pitch or RotP(r) or 0, r.Yaw or 0, r.Roll or 0))
+    local st = body:GetSocketTransform(FName(socket), 0)
+    local l = kml:InverseTransformLocation(st, c:K2_GetComponentLocation())
+    local r = kml:InverseTransformRotation(st, c:K2_GetComponentRotation())
+    net.send("fxh", pathOf(c:GetAsset()), socket, v3(l), string.format("%.1f,%.1f,%.1f", r.pitch or RotP(r) or 0, r.Yaw or 0, r.Roll or 0))
+    log("mynning: skott med %s, %s", a:GetClass():GetFName():ToString(), c:GetAsset():GetFName():ToString())
 end
 
 -- Effects on the held weapon (the flamethrower's flame, smoke and heat haze
@@ -257,6 +257,19 @@ local function playFx(msg)
         { X = l[1], Y = l[2], Z = l[3] }, { pitch = r[1], Pitch = r[1], Yaw = r[2], Roll = r[3] }, { X = 1, Y = 1, Z = 1 }, true, true, 0, false)
 end
 
+-- A shot's flash at the puppet's hand, gone by itself.
+local function playHandFx(msg, puppet)
+    if not (puppet and puppet:IsValid()) then return end
+    local sys = load(msg[3])
+    if not sys then return end
+    log("mynning: den andras skott, %s vid handen", msg[3]:match("[^.]+$"))
+    local l, r = nums(msg[5] or ""), nums(msg[6] or "")
+    if #l < 3 or #r < 3 then return end
+    StaticFindObject("/Script/Niagara.Default__NiagaraFunctionLibrary"):SpawnSystemAttached(sys,
+        anim.mesh(puppet), FName(msg[4]), { X = l[1], Y = l[2], Z = l[3] }, { pitch = r[1], Pitch = r[1], Yaw = r[2], Roll = r[3] },
+        0, true, true, 0, true)
+end
+
 local puppetFx, puppetFxFor = {}, nil   -- key -> component path on the puppet
 
 local function handleWeaponFx(msg, puppet)
@@ -282,6 +295,11 @@ function M.handle(msg, puppet)
     if msg[1] == "wfx" then
         local ok, err = pcall(handleWeaponFx, msg, puppet)
         if not ok then log("vapeneffekt-fel: %s", tostring(err)) end
+        return true
+    end
+    if msg[1] == "fxh" then
+        local ok, err = pcall(playHandFx, msg, puppet)
+        if not ok then log("mynning-fel: %s", tostring(err)) end
         return true
     end
     if msg[1] == "fx" then
@@ -337,7 +355,7 @@ end
 
 function M.reset()
     rays, lastRefresh, wasVisible, drawn, drawnFor, hideAt = {}, -100, false, {}, nil, 0
-    held, heldSounds = nil, -1
+    held, heldSounds, shotUntil, muzzleSeen = nil, -1, 0, {}
     fxHeld, fxComps, fxOn, fxScanAt, puppetFx, puppetFxFor = nil, {}, {}, -100, {}, nil
 end
 

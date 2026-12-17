@@ -61,6 +61,7 @@ local quests = require("quests")
 local props = require("props")
 local drops = require("drops")
 local power = require("power")
+local placed = require("placed")
 local lobby = require("lobby")
 local friends = require("friends")
 local hostlost = require("hostlost")
@@ -619,8 +620,19 @@ local function placePuppet()
     -- A player standing on a bobbing boat sends positions that wobble by
     -- hundredths of a centimetre; placing (about 85 µs) is skipped for those.
     local q = puppetPlaced
+    -- Something else lifted a standing puppet about 4 m/s (bench 2026-12-17, cause not
+    -- found: not its attached actors, mantle, buoyancy, AI or physical animation):
+    -- skipped only while it is still where it was put.
     if q and math.abs(q.x - s.x) < 0.3 and math.abs(q.y - s.y) < 0.3 and math.abs(q.z - s.z) < 0.3
-        and math.abs(wrapYaw(q.yaw - s.yaw)) < 0.3 then return end
+        and math.abs(wrapYaw(q.yaw - s.yaw)) < 0.3 then
+        local r, w = puppet.RootComponent.RelativeLocation, PP.rel
+        local drift = w and math.max(math.abs(r.X - w.X), math.abs(r.Y - w.Y), math.abs(r.Z - w.Z)) or 0
+        if drift < 5 then return end
+        if realTime() - (PP.driftLogAt or -100) > 30 then
+            PP.driftLogAt = realTime()
+            log("docka: flyttad %.0f cm av något annat medan den stod still, läggs tillbaka", drift)
+        end
+    end
     puppetPlaced = s
     -- The character stands where the other player's character stood (the capsule centre).
     local rot = Rot(0, s.yaw, 0)
@@ -635,6 +647,8 @@ local function placePuppet()
         rot = kml:ComposeRotators(rot, b:K2_GetActorRotation())
     end
     boat.moveActor(puppet, loc, rot)
+    local r = puppet.RootComponent.RelativeLocation
+    PP.rel = { X = r.X, Y = r.Y, Z = r.Z }
 end
 
 local lastAnimAt = -100
@@ -891,19 +905,19 @@ local function sendOwnPosition()
     -- was logged every frame (2026-11-18).
     local isChar = pawnIsChar or not bodyIsPawn or driver
     -- The gait goes with the position (fields 13-17), stamped like it.
-    local okF, a1, a2, a3, a4, a5 = false
-    if isChar then okF, a1, a2, a3, a4, a5 = pcall(anim.fields, pawn) end
+    local okF, a1, a2, a3, a4, a5, a6, a7 = false
+    if isChar then okF, a1, a2, a3, a4, a5, a6, a7 = pcall(anim.fields, pawn) end
     if not (okF and a1) then okF = false end
     if okD and d then
         if okF then
-            net.send("pos", st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), d.key, f1(d.x), f1(d.y), f1(d.z), f1(d.yaw), a1, a2, a3, a4, a5)
+            net.send("pos", st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), d.key, f1(d.x), f1(d.y), f1(d.z), f1(d.yaw), a1, a2, a3, a4, a5, a6, a7)
         else
             net.send("pos", st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), d.key, f1(d.x), f1(d.y), f1(d.z), f1(d.yaw))
         end
     else
         if not okD then log("däck-fel: %s", tostring(d)) end
         if okF then
-            net.send("pos", st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), "", "", "", "", "", a1, a2, a3, a4, a5)
+            net.send("pos", st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), "", "", "", "", "", a1, a2, a3, a4, a5, a6, a7)
         else
             net.send("pos", st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw))
         end
@@ -996,7 +1010,8 @@ local function handle(msg)
                 t.st = st
                 if msg[16] and msg[16] ~= "" then
                     t.a = { fwd = tonumber(msg[13]) or 0, right = tonumber(msg[14]) or 0, up = tonumber(msg[15]) or 0,
-                        flags = msg[16], ladder = tonumber(msg[17]) or 0 }
+                        flags = msg[16], ladder = tonumber(msg[17]) or 0, pitch = tonumber(msg[18]),
+                        pose = msg[19] ~= "-" and msg[19] or nil }
                 end
                 target = t
                 addPosSample(t)
@@ -1022,7 +1037,7 @@ local function handle(msg)
         end
         return
     end
-    if doors.handle(msg) or ladders.handle(msg) or questworld.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg, puppet) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or voice.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) then return end
+    if doors.handle(msg) or ladders.handle(msg) or questworld.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg, puppet) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or voice.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) or placed.handle(msg) then return end
 end
 
 local sectionCost, sectionAt = {}, os.time()
@@ -1135,6 +1150,7 @@ local worldModules = {
     { "terminals", function() return terminals.tick() end, "terminal-fel" },
     { "peerinv", function() return peerinv.tick() end, "ryggsäck-fel" },
     { "peerpower", function() return peerpower.tick() end, "ström-fel" },
+    { "placed", function() require("native").pump() return placed.tick() end, "placerat-fel" },
 }
 local WORLD_BUDGET = 4
 local worldTurn, worldNext = 0, 0
@@ -1170,7 +1186,7 @@ local function tick()
     -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
     -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
     if level == "Empty" then lastPosSent, posOffset, jitterPeak, posRelaxedAt = -100, nil, 0, nil posGap.lastRecv, posGap.lastSt = nil, nil end
-    if level == "Empty" then worldSince = nil posReady, posBuf = false, {} death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() voice.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() require("alone").reset() return end
+    if level == "Empty" then worldSince = nil posReady, posBuf = false, {} death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() voice.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() placed.reset() hostlost.reset() require("alone").reset() return end
     worldSince = worldSince or realTime()
     updateSettle()
     timed("rapportnot", reportstate.tick)
@@ -1263,6 +1279,7 @@ local function setRole(r)
     mods.setRole(r)
     require("modsync").setRole(r)
     power.init(net, log, localPC, realTime, props, console, r == "host", function() return puppet end)
+    placed.init(net, log, localPC)
     boat.init(net, log, localPC, realTime, r == "host")
     vehicles.init(net, log, localPC, realTime, boat)
     if not npcFrameAdded then npcFrameAdded = true boat.addFrame(function() timed("nät", pumpNet, true) end) boat.addFrame(function()

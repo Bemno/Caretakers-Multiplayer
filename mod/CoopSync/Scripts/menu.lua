@@ -42,6 +42,15 @@ local clicked = {}
 local hooked = false
 local mouseWas = false
 local hoverWas = nil
+-- With two games on one computer (Spelstartare, ProtoInput) the button under the cursor stops
+-- being hovered in the frame the button goes down, so the press found no button and most clicks
+-- were lost (user 2026-12-17, Update 8). A press counts on the button hovered just before.
+local HOVER_GRACE = 0.4
+local hoverLast, hoverLastAt = nil, -100
+local function recentHover()
+    if hoverWas then return hoverWas end
+    if hoverLast and os.clock() - hoverLastAt < HOVER_GRACE then return hoverLast end
+end
 local pressedWas = {}    -- address -> SubBtn was pressed last tick
 local lastClickAt = {}   -- address -> os.clock() of its last click, so two click paths don't fire twice
 -- Slate marks a widget hovered only when the mouse moves, so a button drawn under a still cursor
@@ -877,7 +886,7 @@ end
 local function onActivated(widget)
     local ok, a = pcall(function()
         local w = widget:get()
-        return w and w:IsValid() and w:GetAddress()
+        return type(w) == "userdata" and w:IsValid() and w:GetAddress()
     end)
     if ok and a and ours[a] ~= nil then addClick(a, "händelse") end
 end
@@ -938,12 +947,16 @@ local function pollMouse(menu)
         log("meny: hover %s, mus %s", tostring(hovered), tostring(down))
         hoverWas = hovered
     end
+    if hovered then hoverLast, hoverLastAt = hovered, os.clock() end
     if down ~= mouseWas then log("meny: musknapp %s", tostring(down)) end
     if down and not mouseWas then
+        local any = false
         for _, w in ipairs(ourChildren(menu)) do
             local a = w:GetAddress()
-            if ours[a] and w:IsHovered() then addClick(a, "mus") end
+            if ours[a] and w:IsHovered() then addClick(a, "mus") any = true end
         end
+        local r = not any and recentHover()
+        if r and ours[r] then addClick(r, "mus, nyss under") end
     end
     mouseWas = down
 end
@@ -964,8 +977,9 @@ function M.handle(msg)
     end
     if msg[1] ~= "mouse" then return false end
     -- Clicks only: every press and release over a hovered button filled reports mid-game.
-    if msg[3] == "1" and (hoverWas or mainRendered) then log("meny: mus %s, hover %s", tostring(msg[3]), tostring(hoverWas)) end
-    if msg[3] == "1" and hoverWas and ours[hoverWas] then addClick(hoverWas, "coopnet") end
+    local h = msg[3] == "1" and recentHover()
+    if msg[3] == "1" and (h or mainRendered) then log("meny: mus %s, hover %s", tostring(msg[3]), tostring(h)) end
+    if h and ours[h] then addClick(h, "coopnet") end
     return true
 end
 

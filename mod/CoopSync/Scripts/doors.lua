@@ -20,6 +20,7 @@ local net, log
 local doors, order, scanAt, cursor = {}, {}, -100, 1
 local missing = {}
 local pendingLock = {}      -- path -> locked, for doors not loaded here yet
+local pendingOpen = {}      -- path -> open, for doors not loaded here yet (user 2026-12-17)
 
 local function applyLock(d, locked)
     if (d.a.Locked == true) == locked then return end
@@ -57,6 +58,12 @@ local function rescan()
             if pendingLock[path] ~= nil then
                 applyLock(doors[path], pendingLock[path])
                 pendingLock[path] = nil
+            end
+            if pendingOpen[path] ~= nil then
+                local open = pendingOpen[path]
+                pendingOpen[path] = nil
+                M.handle({ "doorstate", "", path, open and "2" or "0" })
+                log("dörr %s: väntande läge satt (%s)", path, open and "öppen" or "stängd")
             end
         end)
     end
@@ -253,7 +260,12 @@ function M.handle(msg)
     end
     if kind ~= "doorstate" and kind ~= "doorpos" then return false end
     local d = findDoor(msg[3])
-    if not d then return true end
+    if not d then
+        local v = tonumber(msg[4])
+        if kind == "doorstate" and v then pendingOpen[msg[3]] = v == 1 or v == 2 end
+        if kind == "doorpos" and v then pendingOpen[msg[3]] = v > 0.5 end
+        return true
+    end
     local v = tonumber(msg[4])
     if not v then return true end
     local ok, err = pcall(function()
@@ -280,7 +292,7 @@ end
 -- A new world in the same game run.
 function M.reset()
     doors, order, scanAt, cursor, missing = {}, {}, -100, 1, {}
-    pendingLock = {}
+    pendingLock, pendingOpen = {}, {}
     lifts, liftScan, liftAt = {}, -100, 0
 end
 

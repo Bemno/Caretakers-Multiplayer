@@ -128,6 +128,7 @@ local function resolveSwitch(key)
 end
 
 local switchQueue = {}
+M.pendingSw, M.pendingSwAt = {}, -100     -- switch key -> { on, tries }: not loaded here yet
 
 -- Buttons of one module whose names differ only in a trailing number.
 local function groupOf(key)
@@ -195,7 +196,13 @@ end
 local function handleSwitch(msg)
     local key, on = msg[3], msg[4] == "1"
     local sw = resolveSwitch(key)
-    if not sw then log("brytare %s finns inte här", key) return end
+    if not sw then
+        -- Flipped where this game had it unloaded: set once it loads (user 2026-12-17).
+        if M.pendingSw[key] == nil then log("brytare %s finns inte här, läget väntar", key) end
+        M.pendingSw[key] = { on = on, tries = (M.pendingSw[key] or { tries = 0 }).tries }
+        return
+    end
+    M.pendingSw[key] = nil
     -- A push button (elevator Up/Stop) sends on and off within a second; the off
     -- found IsOn still lagging and was dropped, so Stop stayed on here (bench
     -- 2026-12-05). The latest wish is checked again below.
@@ -510,13 +517,14 @@ end
 -- host's deck, 2026-11-16); those are not sent.
 local PLUG_REACH = 600
 
-local function endNearPlayer(c)
+local function endNearPlayer(c, reach)
+    reach = reach or PLUG_REACH
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then return false end
     local p = pawn:K2_GetActorLocation()
     for _, sphere in ipairs({ c.SphereA, c.SphereB }) do
         local l = sphere:K2_GetComponentLocation()
-        if (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2 < PLUG_REACH ^ 2 then return true end
+        if (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2 < reach ^ 2 then return true end
     end
     return false
 end
@@ -790,6 +798,19 @@ local function pollCables()
                     local okE, near = pcall(endNearPlayer, c)
                     if okE and not near then
                         log("kabel %s: kopplades in långt från spelaren (%s -> %s), skickas inte", key, prev, st)
+                        prev = st
+                        plugsChanged = false
+                    end
+                end
+                -- An end that comes out with no player within 50 m is the world loading
+                -- or unloading around it: a guest back from 1.4 km away sent two cables
+                -- on the boat as unplugged and the host remade them (bench 2026-12-17;
+                -- meigrafd's fork 0.3.34 found the same).
+                if not first and prev and plugsChanged and not isCopy and plugCount(st) < plugCount(prev)
+                    and (applyingCable[key] or 0) <= now() then
+                    local okE, near = pcall(endNearPlayer, c, M.UNPLUG_REACH)
+                    if okE and not near then
+                        log("kabel %s: lossnade långt från spelaren (%s -> %s), världen laddas, skickas inte", key, prev, st)
                         prev = st
                         plugsChanged = false
                     end
@@ -1287,20 +1308,93 @@ local looseInfo = {}         -- key -> { held, pos } for the sender's loose end
 local retries = {}           -- key -> { n, at, path, args }: copies not yet plugged in as sent
 local RETRY_COUNT, RETRY_SECONDS = 3, 1.5
 
+-- From meigrafd's fork (0.3.34): the game's ConnectCable writes past its own
+-- memory for a cable that has more segments than the way between the two
+-- sockets (read in the game's code and two crash dumps, 2026-12-16): one
+-- segment per 20 cm of that way, room for twice the count, old points moved up
+-- by the count. That was the crash of 0.2.62/0.2.63: copies got their full
+-- length first. So: plugged in first, length after, and only a cable whose
+-- points fit. A fresh copy has 9 (fits from 1.6 m on).
+-- ConnectCable and Update 8 helpers (meigrafd's fork), in M: power.lua has no local left.
+M.UNPLUG_REACH = 5000
+M.np = {}
+M.np.PLUG_SEGMENTS_PER_CM = 0.05
+M.np.CABLE_LIB = "/Script/Voyage.Default__VoyageMiscBlueprintFunctionLibrary"
+M.np.AWAY_COUNT = 20
+M.np.MAX_CABLE_CM = 100000
+
+function M.np.plugFits(cable, dist)
+    local need = math.floor(dist * M.np.PLUG_SEGMENTS_PER_CM)
+    if need <= 1 then return true, 0, need end
+    local ok, n = pcall(function() return math.max(#cable.Cable.Particles, (cable.Cable.NumSegments or 0) + 1) end)
+    if not ok then return false, -1, need end
+    return n <= need + 1, n, need
+end
+
+function M.np.span(sockA, sockB)
+    local sa, sb = findSocket(sockA), findSocket(sockB)
+    if not (sa and sb) then return nil end
+    local ok, d = pcall(function()
+        local a, b = sa:K2_GetComponentLocation(), sb:K2_GetComponentLocation()
+        return math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2)
+    end)
+    return ok and d or nil
+end
+
+-- A socket not at its place yet while its zone loads: one end of a 12 m cable
+-- was 13.9 km from the other in meigrafd's logs, and the copy got that long.
+function M.np.apart(dist, len)
+    if not dist then return false end
+    if len and len > 0 then return dist > 2 * len + 1000 end
+    return dist > M.np.MAX_CABLE_CM
+end
+
+function M.np.plugBoth(cable, sockA, sockB)
+    if sockA == "-" or sockB == "-" then return false end
+    local sa, sb = findSocket(sockA), findSocket(sockB)
+    if not (sa and sb) then return false end
+    local lib = StaticFindObject(M.np.CABLE_LIB)
+    if not (lib and lib:IsValid()) then return false end
+    local dist = M.np.span(sockA, sockB)
+    if not dist then return false end
+    local fits, n, need = M.np.plugFits(cable, dist)
+    if not fits then
+        log("kabel: %d punkter får inte plats på %d segment (%.0f cm), inte via ConnectCable", n, need, dist)
+        return false
+    end
+    if not pcall(function() lib:ConnectCable(cable, sa, sb) end) then return false end
+    local a, b = plugsOf(cable)
+    return a == sockA and b == sockB
+end
+
+-- Update 8 removed ModulesConnectCable:TryEstablishConnection (meigrafd,
+-- 2026-12-16): asked of the game once by the function's own object.
+function M.np.hasTry()
+    if M.np.tryKnown == nil then
+        local ok, f = pcall(StaticFindObject, "/Script/Voyage.ModulesConnectCable:TryEstablishConnection")
+        M.np.tryKnown = (ok and f and f:IsValid()) and true or false
+        log("kabel: spelet %s TryEstablishConnection", M.np.tryKnown and "har" or "saknar")
+    end
+    return M.np.tryKnown
+end
+
 local function applyCable(cable, key, sockA, sockB, class, maxLen, len)
     applyingCable[key] = now() + 3
     local pc = cable:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
     local localId = pc and pc:IsValid() and pc.PersistentUniqueId
     -- Only copies take the sender's length; an original keeps its own, which
     -- decides how much cable is refunded when it is removed.
-    if copies[tostring(localId)] then
-        setLength(cable, maxLen, len)
+    local hereA, hereB = plugsOf(cable)
+    local isCopy = copies[tostring(localId)] ~= nil
+    local bothWanted = sockA ~= "-" and sockB ~= "-" and not (hereA == sockA and hereB == sockB)
+    local lengthLater = isCopy and bothWanted
+    if isCopy then
+        if not lengthLater then setLength(cable, maxLen, len) end
         -- The game saves ItemsConsumed and rebuilds the length from it on
         -- load: copies saved with 0 came back 96 cm long (2026-11-17).
         local consumed = consumedOf[key]
         if consumed then pcall(function() cable.ItemsConsumed = consumed end) end
     end
-    local hereA, hereB = plugsOf(cable)
     if hereA == sockA and hereB == sockB then
         -- Same plugs, the loose end let go or picked up: it stopped or starts
         -- following the puppet's hand.
@@ -1372,6 +1466,22 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len)
         spawnCopy(key, cls, sockA, sockB, maxLen, len)
         return
     end
+    if bothWanted then
+        local dist = M.np.span(sockA, sockB)
+        if M.np.apart(dist, isCopy and len or nil) then
+            local r = retries[key]
+            local away = (r and r.away or 0) + 1
+            if away == 1 then log("kabel %s: uttagen %.0f m isär här, kabeln %.0f m: väntar på att de kommer på plats", key, dist / 100, (len or 0) / 100) end
+            if away <= M.np.AWAY_COUNT then
+                retries[key] = { n = r and r.n or 0, away = away, at = now() + RETRY_SECONDS, path = pathOf(cable),
+                    args = { sockA, sockB, class, maxLen, len } }
+                return
+            end
+            retries[key] = nil
+            log("kabel %s: uttagen förblev %.0f m isär, kopplas inte in", key, dist / 100)
+            return
+        end
+    end
     -- A loose end in the other player's hand is put at their puppet (left near
     -- our own pawn it gets plugged into our character); one lying loose is put
     -- where it lies there.
@@ -1402,10 +1512,17 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len)
         end
     end
     pcall(giveCableItem, cable)
-    -- Not the game's ConnectCable: it plugged both ends in, but the game died
-    -- 0-2 s later, on the bench (2026-12-06) and in play in both games
-    -- (0.2.62/0.2.63, reports 20261216-161145 host and 20261216-192659 guest).
-    local okT, res = pcall(function() return cable:TryEstablishConnection(40) end)
+    -- Both ends wanted: the game's ConnectCable, as a player's plug-in is
+    -- (plugBoth only calls it when the points fit, see above).
+    -- TryEstablishConnection only finds sockets near the ends and is the fallback.
+    local okT, res
+    if M.np.plugBoth(cable, sockA, sockB) then
+        okT, res = true, "ConnectCable"
+    elseif M.np.hasTry() then
+        okT, res = pcall(function() return cable:TryEstablishConnection(40) end)
+    else
+        okT, res = false, "finns inte i spelets version"
+    end
     if not cable:IsValid() then
         retries[key], follow[key] = nil, nil
         log("kabel %s: borta under inkopplingen", key)
@@ -1432,8 +1549,18 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len)
     -- TryEstablishConnection often misses on the first try; a few more tries.
     local nowA, nowB = plugsOf(cable)
     local r = retries[key]
-    if nowA == sockA and nowB == sockB then
+    local done = nowA == sockA and nowB == sockB
+    if lengthLater and (done or (r and r.n >= RETRY_COUNT and (nowA ~= "-" or nowB ~= "-"))) then
+        setLength(cable, maxLen, len)
+    end
+    -- Without TryEstablishConnection (Update 8) nothing plugs a single end: the
+    -- copy is kept with its end at the socket, not removed after the tries.
+    local oneEnd = (sockA == "-") ~= (sockB == "-")
+    if done then
         retries[key] = nil
+    elseif oneEnd and not M.np.hasTry() and isCopy then
+        retries[key] = nil
+        log("kabel %s: en ände önskad, spelet kan inte koppla en ensam ände, ligger vid uttaget", key)
     elseif not r or r.n < RETRY_COUNT then
         retries[key] = { n = (r and r.n or 0) + 1, at = now() + RETRY_SECONDS, path = pathOf(cable),
             args = { sockA, sockB, class, maxLen, len } }
@@ -2423,6 +2550,19 @@ function M.tick()
         local okSn, errSn = pcall(sendSnapshot)
         if not okSn then log("läges-fel: %s", tostring(errSn)) end
     end
+    if now() - M.pendingSwAt >= 10 then
+        M.pendingSwAt = now()
+        for key, p in pairs(M.pendingSw) do
+            p.tries = p.tries + 1
+            pcall(handleSwitch, { "switch", "", key, p.on and "1" or "0" })
+            if not M.pendingSw[key] then
+                log("brytare %s: väntande läge satt", key)
+            elseif p.tries >= 60 then
+                M.pendingSw[key] = nil
+                log("brytare %s: väntande läge ges upp efter 10 min", key)
+            end
+        end
+    end
     local q = switchQueue
     switchQueue = {}
     for _, sw in ipairs(q) do
@@ -2475,6 +2615,13 @@ function M.tick()
 end
 
 M.findSocket, M.stateOf, M.keyOf, M.resolve = findSocket, stateOf, keyOf, resolve
+M.resolveKey = resolve
+-- "<key>#<socket name>", as cables name sockets (placed.lua).
+function M.socketKeyOf(sock)
+    local owner = sock:GetOwner()
+    if not (owner and owner:IsValid()) then return nil end
+    return keyOf(owner) .. "#" .. sock:GetFName():ToString()
+end
 
 -- For the boat's jolt log: cables with an end within radius cm of loc, how many are
 -- copies, loose, unplugged or made again without a shape in the last minute.
@@ -2549,6 +2696,7 @@ end
 -- baseline, or every cable of the new world looked changed and was sent.
 function M.reset()
     quietSwitch, switchQueue, copies, applyingCable, pendingCables = {}, {}, {}, {}, {}
+    M.pendingSw = {}
     cableStates, lastPoll, baselineAt, settling = nil, 0, nil, {}
     mooringCopies, mooringPlugged, emptiedAt, returned, lastMooringCheck = {}, {}, {}, {}, 0
     follow, givenAway, lastCharge, chargeSent, typesOf, agreed = {}, {}, -100, {}, {}, {}
