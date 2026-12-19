@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.68 — 2026-12-19
+
+Switching between host and guest without restarting the game now asks for a restart instead of crashing, and the Multiplayer window gets a bug report button on Host and Join. Still a beta for 2 players; feedback is very welcome.
+
+- Host and guest roles can no longer be swapped in the same game run: the game asks for a restart instead of crashing a second after joining
+- Multiplayer window: bug report button on Host and Join, and each button explained in a column on its left
+- No more "mods differ" warning for UE4SS's own mods or mods.txt lines without a mod folder
+- Linux: the update button no longer offers the version that is already installed after updating with the launcher over a manual zip
+
 ## 0.2.67 — 2026-12-17
 
 Fixes a guest crash about a minute after joining a host with mods the guest does not have. Still a beta for 2 players; feedback is very welcome.

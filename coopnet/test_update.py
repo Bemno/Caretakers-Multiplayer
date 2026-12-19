@@ -145,3 +145,13 @@ def test_wine_without_ini_reads_release_lua(tmp_path):
     (d / "Scripts" / "release.lua").write_text('return "0.2.30"\n')
     assert update.Updater(d, fake(release("v0.3.0")), wine=True).version == (0, 2, 30)
     assert not update.Updater(d, fake(release("v0.3.0")), wine=False).enabled
+
+
+def test_old_ini_loses_to_newer_release_lua(tmp_path):
+    d = mod(tmp_path)
+    (d / "Scripts").mkdir()
+    (d / "Scripts" / "release.lua").write_text('return "0.2.67"\n')
+    u = update.Updater(d, fake(release("v0.2.67")), wine=True)
+    assert u.version == (0, 2, 67)
+    u.check()
+    assert events(u) == []

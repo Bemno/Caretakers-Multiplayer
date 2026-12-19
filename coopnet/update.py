@@ -92,6 +92,12 @@ class Updater:
             ini = release_version(mod_dir)
         self.enabled = bool(ini) and ini.get("enabled", "1") != "0"
         self.version = parse_version(ini.get("version", "")) if ini else None
+        # Updated by the Linux launcher over a manual zip, update.ini kept saying 0.2.57
+        # on 0.2.67 (report 2026-12-18); release.lua comes with the files themselves.
+        shipped = release_version(mod_dir) if mod_dir else None
+        shipped = parse_version(shipped["version"]) if shipped else None
+        if shipped and (not self.version or shipped > self.version):
+            self.version = shipped
         self.fetch = fetch or self._fetch
         self.events = []
         self.lock = threading.Lock()

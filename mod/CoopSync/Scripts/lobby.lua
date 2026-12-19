@@ -48,6 +48,7 @@ local guestWaiting, sendState = false, nil   -- host: nil | "saving" | "sending"
 local sentSinceHello = false   -- host: the guest that said hello already has a world
 local saveRequestedAt = 0
 local joining, lastHello, joinPeer = false, 0, nil
+local rejoinPeer
 local hostWorld              -- the host's world name, sent before the world file
 local pendingLoad                -- slot name to load once on the title screen
 local pendingNew                 -- world name to create once on the title screen
@@ -99,7 +100,7 @@ M.status, M.me, M.code, M.modWarning = "", nil, nil, nil
 -- One-off messages ("Deleted x", "Invite copied") fade after a few seconds;
 -- progress messages stay until something replaces them.
 local STATUS_SECONDS = 6
-local STICKY = { disk_full = true, joining = true, reconnecting = true, waiting = true, receiving = true, loading = true, loading_host = true, creating = true }
+local STICKY = { disk_full = true, joining = true, reconnecting = true, waiting = true, receiving = true, loading = true, loading_host = true, creating = true, restart_to_switch = true }
 local statusAt, statusSticky = 0, false
 
 local function status(key, ...)
@@ -182,6 +183,20 @@ local function setWorld(name)
     if role == "host" and was and home ~= was then pcall(net.send, "worldname", home) end
 end
 
+-- UE4SS's own mods: a guest with them on was told its mods differed while the
+-- modpack check, which compares what is loaded, said the same (report 2026-12-18).
+local UE4SS_OWN = { ActorDumperMod = true, BPML_GenericFunctions = true, BPModLoaderMod = true,
+    CheatManagerEnablerMod = true, ConsoleCommandsMod = true, ConsoleEnablerMod = true, Keybinds = true,
+    LineTraceMod = true, SplitScreenMod = true, jsbLuaProfilerMod = true, shared = true }
+
+local function loads(name)
+    for _, p in ipairs({ "/Scripts/main.lua", "/dlls/main.dll" }) do
+        local f = io.open("ue4ss/Mods/" .. name .. p, "r")
+        if f then f:close() return true end
+    end
+    return false
+end
+
 local function readModList()
     local f = io.open("ue4ss/Mods/mods.txt", "r")
     if not f then return "" end
@@ -189,7 +204,9 @@ local function readModList()
     for line in f:lines() do
         local name, on = line:match("^%s*([^;:%s][^:]-)%s*:%s*(%d)")
         -- Vortex lists CoopSync in mods.txt, the installers use enabled.txt (GitHub #17); its version is compared on its own.
-        if name and name ~= "CoopSync" then mods[#mods + 1] = name .. ":" .. on end
+        if name and name ~= "CoopSync" and on == "1" and not UE4SS_OWN[name] and loads(name) then
+            mods[#mods + 1] = name .. ":" .. on
+        end
     end
     f:close()
     table.sort(mods)
@@ -255,7 +272,24 @@ local function askGuard()
     net.send("save", "guard", "on")
 end
 
+-- The other role in the same game run crashed the game as soon as the new guest's
+-- world settled, on both sides (report 2026-12-18, bench rollbyte.lua 2026-12-19):
+-- something from the first session stays behind. A restart is asked for instead;
+-- a join that never reached the world does not count.
+local ranAs
+local function switchBlocked(r)
+    if ranAs and ranAs ~= r then
+        log("%s nekad: spelet har redan kört som %s, starta om", r, ranAs)
+        status("restart_to_switch")
+        return true
+    end
+    return false
+end
+
 local function becomeRole(r, w)
+    -- A guest that followed the host to the title and then hosted itself still had its
+    -- rejoin open; closing the window cancelled it and ended the new session (bench 2026-12-19).
+    if r == "host" then joining, rejoinPeer, joinPeer = false, nil, nil end
     role = r
     setWorld(w)
     firstSave, saveWatch = false, nil
@@ -414,6 +448,7 @@ local function startHosting(name, mode)
 end
 
 function M.host(name, mode)
+    if switchBlocked("host") then return end
     becomeRole("host", name)
     startHosting(name, mode)
     status("loading", name)
@@ -453,6 +488,7 @@ function M.newWorld(name, mode)
     name = cleanName(name)
     if not name then return false end
     if worldExists(name) then status("name_taken", name) return false end
+    if switchBlocked("host") then return false end
     becomeRole("host", name)
     startHosting(name, mode)
     status("creating", name)
@@ -541,7 +577,6 @@ function M.copyInvite() net.send("steam", "clip") end
 
 -- The guest waits for a host that went away: once back on the title screen
 -- (leave), the same join again; it repeats its hello until the host answers.
-local rejoinPeer
 function M.rejoinFromTitle()
     rejoinPeer = joinPeer
 end
@@ -602,6 +637,7 @@ function M.join(peer)
         status("join_in_world")
         return
     end
+    if switchBlocked("guest") then return end
     -- On the test bench a friend's id is udp:<port>; the link is fixed there.
     if tostring(peer):match("^udp") then peer = "udp" end
     role = "guest"
@@ -718,7 +754,7 @@ function M.tick()
         -- Arrived: the "Loading <world>" line is not left in the menu for later.
         if level == MAP and statusSticky then M.status, statusSticky = "", false end
     end
-    if role and level == MAP then wasInMp = true end
+    if role and level == MAP then wasInMp, ranAs = true, ranAs or role end
     if level == MAP then travelingSince, travelSlot = nil, nil end
     if travelSlot and travelingSince and level == "Empty" and not pendingLoad
         and travelRetries < TRAVEL_RETRIES and os.time() - travelingSince >= TRAVEL_RETRY_AFTER then

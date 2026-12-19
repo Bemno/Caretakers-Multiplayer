@@ -1324,6 +1324,7 @@ inv.init(log, localPC, lobby, ioName, props)
 build.init(net, log, realTime, props, console, localPC)
 build.peerLocation = function() return puppet and puppet:IsValid() and puppet:K2_GetActorLocation() or nil end
 npc.peer = function() return puppet end
+npc.friendlyFire = function() return require("options").get("friendlyfire", role == "guest") == 1 end
 require("alone").init(log, localPC, function() return role end, function() return puppet end)
 npc.boats = boat.list
 loading.init(log, localPC, console)

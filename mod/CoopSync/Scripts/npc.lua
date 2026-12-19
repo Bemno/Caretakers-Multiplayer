@@ -165,6 +165,7 @@ local lastBite, lastHunt = {}, -100
 local PROVOKED_SECONDS = 30
 local provokedAt = {}        -- key -> time of the guest's last hit
 M.peer = nil                 -- function returning the guest's puppet (set by main.lua)
+M.friendlyFire = nil         -- function: the host's friendly fire setting is on (set by main.lua)
 
 local function dist(a, b) return math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2) end
 
@@ -529,15 +530,40 @@ local function keyOfCopy(path)
     end
 end
 
+-- The other player's puppet hit by this player's own weapon, not by a creature of this game
+-- (those hurt the real player through npcbite). Read in the hook, sent at once.
+local function hitByMe(instigatedBy, causer)
+    local pc = localPC()
+    local pawn = pc and pc.Pawn
+    if not (pawn and pawn:IsValid()) then return false end
+    local okI, i = pcall(function() return instigatedBy:get() end)
+    if okI and i and i:IsValid() and (i:GetAddress() == pc:GetAddress() or i:GetAddress() == pawn:GetAddress()) then return true end
+    local okC, c = pcall(function() return causer:get() end)
+    if not (okC and c and c:IsValid()) then return false end
+    if c:GetAddress() == pawn:GetAddress() then return true end
+    local okO, o = pcall(function() return c:GetOwner() end)
+    return okO and o and o:IsValid() and o:GetAddress() == pawn:GetAddress() or false
+end
+
 local function hookDamage()
     if damageHooked then return end
     damageHooked = true
-    local ok, err = pcall(RegisterHook, DAMAGE_HOOK, function(_, damaged, damage)
+    local ok, err = pcall(RegisterHook, DAMAGE_HOOK, function(_, damaged, damage, _, instigatedBy, causer)
         if dealing then return end
         pcall(function()
             local a = damaged:get()
             local d = damage:get()
             if not (a and a:IsValid() and d and d > 0) then return end
+            local doll = M.peer and M.peer()
+            if doll and doll:IsValid() and a:GetAddress() == doll:GetAddress() then
+                if M.friendlyFire and M.friendlyFire() and hitByMe(instigatedBy, causer) then
+                    local l = localPC().Pawn:K2_GetActorLocation()
+                    net.send("pvp", f1(d), f1(l.X), f1(l.Y), f1(l.Z))
+                    log("npc: jag träffade kompisen (%.0f), skickat", d)
+                end
+                return
+            end
+            if isHost then return end
             local key = keyOfCopy(pathOf(a))
             if not key then return end
             net.send("npchit", key, f1(d))
@@ -726,6 +752,7 @@ function M.tick()
         if not ok then log("npc-jakt-fel: %s", tostring(err)) end
         local okO, errO = pcall(decideOwners)
         if not okO then log("npc-ägar-fel: %s", tostring(errO)) end
+        hookDamage()
         for key, a in pairs(npcs) do
             if owner[key] == "guest" and a:IsValid() then pcall(function() tame(a, key) end) end
         end
@@ -810,10 +837,16 @@ function M.handle(msg)
     elseif kind == "npchit" then
         if isHost then takeHit(msg[3], tonumber(msg[4]) or 0) end
         return true
-    elseif kind == "npcbite" then
-        if isHost then return true end
-        local dmg = tonumber(msg[4]) or 0
-        local from = { X = tonumber(msg[5]) or 0, Y = tonumber(msg[6]) or 0, Z = tonumber(msg[7]) or 0 }
+    elseif kind == "npcbite" or kind == "pvp" then
+        local pvp = kind == "pvp"
+        if pvp and not (M.friendlyFire and M.friendlyFire()) then
+            log("npc: kompisen träffade mig, eldgivning mot varandra av")
+            return true
+        end
+        if isHost and not pvp then return true end
+        local dmg = tonumber(msg[pvp and 3 or 4]) or 0
+        local from = pvp and { X = tonumber(msg[4]) or 0, Y = tonumber(msg[5]) or 0, Z = tonumber(msg[6]) or 0 }
+            or { X = tonumber(msg[5]) or 0, Y = tonumber(msg[6]) or 0, Z = tonumber(msg[7]) or 0 }
         local dead = false
         pcall(function()
             dead = localPC().Pawn:GetComponentByClass(StaticFindObject("/Script/Voyage.VoyageSurvivalComponent")):IsDead()
@@ -824,10 +857,12 @@ function M.handle(msg)
             local l = pawn:K2_GetActorLocation()
             local dx, dy, dz = l.X - from.X, l.Y - from.Y, l.Z - from.Z
             local len = math.max(math.sqrt(dx * dx + dy * dy + dz * dz), 1)
-            FindFirstOf("VoyageCombatSubsystem"):DoDamage(pawn, nil, localFor(msg[3]), nil, l,
+            local doll = pvp and M.peer and M.peer()
+            local by = pvp and (doll and doll:IsValid() and doll or nil) or localFor(msg[3])
+            FindFirstOf("VoyageCombatSubsystem"):DoDamage(pawn, nil, by, pvp and damageType() or nil, l,
                 { X = dx / len, Y = dy / len, Z = dz / len }, dmg)
         end)
-        log("npc: %s bet mig (%.0f): %s", msg[3], dmg, ok and "ok" or tostring(err))
+        log("npc: %s %s mig (%.0f): %s", pvp and "kompisen" or msg[3], pvp and "träffade" or "bet", dmg, ok and "ok" or tostring(err))
         return true
     elseif kind == "npcs" then
         if isHost then return true end

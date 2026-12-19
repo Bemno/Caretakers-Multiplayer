@@ -363,6 +363,13 @@ local function entries()
         return function() drafts.report, reportWhich, reportBack = "", which, back bugreport.reset() page = "report" end
     end
     if page == "main" then return e end
+    -- On Host and Join as well as Options (user 2026-12-17).
+    local function reportEntry(backTo)
+        if bugreport.disabled() then return end
+        local which = bugreport.which()
+        local label = which == "now" and "report_bug" or bugreport.pendingCrash and "report_crash" or "report_last"
+        add(T(label), openReport(which, backTo), "help_report")
+    end
     local function statusLine()
         local status = lobby.statusText()
         if friends.message then status = friends.message end
@@ -402,7 +409,9 @@ local function entries()
         add(T("host_start"), function()
             if exists then lobby.host(slotWorld(slot).name, mode) else lobby.newWorld(name, mode) end
         end, "help_host_start")
+        reportEntry("host")
         statusLine()
+        e.twoColumns = true
     elseif page == "saves" then
         -- Ten numbered slots like singleplayer (user 2026-11-20); a slot is the
         -- world named Slot<n>. Picking one returns to Host (user 2026-12-13).
@@ -445,15 +454,19 @@ local function entries()
         if shown == 0 then add(T("no_hosts"), false, "help_no_hosts") end
         box("manual", "join_hint", 80, "help_join_manual")
         add(T("connect"), function() lobby.joinText(typed("manual")) end, "help_connect")
+        reportEntry("join")
         statusLine()
+        e.twoColumns = true
     elseif page == "options" then
         add(T("manage_saves"), go("manage"), "help_manage_saves")
         -- The host's settings: used when this player hosts; a guest plays with the host's choices.
         for _, d in ipairs(options.DEFS) do
+            if d.hidden then goto nextDef end
             local key = d.key
             local opts = {}
             for _, v in ipairs(d.values) do opts[#opts + 1] = { v, options.valueText(key, v) } end
             choice(T(d.header), opts, options.get(key), function(v) options.set(key, v) end, d.help)
+            ::nextDef::
         end
         for _, r in ipairs(friends.requests()) do
             local id = r.id
@@ -470,11 +483,7 @@ local function entries()
         end
         add(T("add_friend"), function() drafts.friend = "" page = "addfriend" end, "help_add_friend")
         checkEntry(add)
-        if not bugreport.disabled() then
-            local which = bugreport.which()
-            local label = which == "now" and "report_bug" or bugreport.pendingCrash and "report_crash" or "report_last"
-            add(T(label), openReport(which, "options"), "help_report")
-        end
+        reportEntry("options")
         local v = add(T("version_line", RELEASE), false, "help_version")
         if CHANGELOG then v.helpText = T("help_version") .. "\n\n" .. CHANGELOG end
         statusLine()
@@ -804,6 +813,34 @@ local function renderWindow(d, list, tab)
         helpOf[w:GetAddress()] = info
         win.help = win.help or info
     end
+    -- Host and Join: what a button does on the left, the button on the right (user 2026-12-17).
+    local desc
+    pcall(function() desc = detailsWidget(d).DescriptionTB end)
+    local function explainedRow(x)
+        if not (list.twoColumns and x.help and x.fn and desc and desc:IsValid()) then return nil end
+        local row
+        pcall(function()
+            local hb = StaticConstructObject(StaticFindObject("/Script/UMG.HorizontalBox"), owner.WidgetTree, 0, 0, 0, nil, false, false, nil)
+            local tb = StaticConstructObject(StaticFindObject("/Script/UMG.TextBlock"), owner.WidgetTree, 0, 0, 0, nil, false, false, nil)
+            if not (hb and hb:IsValid() and tb and tb:IsValid()) then return end
+            applySlot(panel:AddChild(hb), tplList and slotOf(tplList))
+            tb:SetText(FText(x.helpText or T(x.help)))
+            tb:SetAutoWrapText(true)
+            pcall(function() tb:SetFont(desc.Font) end)
+            pcall(function() tb:SetColorAndOpacity(desc.ColorAndOpacity) end)
+            local ts = hb:AddChild(tb)
+            pcall(function()
+                ts:SetSize({ SizeRule = 1, Value = 1 })
+                ts:SetVerticalAlignment(2)
+                ts:SetPadding({ Left = 0, Top = 0, Right = 24, Bottom = 0 })
+            end)
+            row = hb
+        end)
+        if not row then return nil end
+        local a = row:GetAddress()
+        rows[a], ours[a] = true, false
+        return row
+    end
     local function textBox(x, parent, size)
         local b = make(BOX_CLASS, tplList, nil, parent, size)
         if not b then return nil end
@@ -869,7 +906,8 @@ local function renderWindow(d, list, tab)
                 help(w, x, x.text)
             end
         else
-            local w = make(BTN_CLASS, tplList)
+            local row = explainedRow(x)
+            local w = make(BTN_CLASS, tplList, nil, row, row and { SizeRule = 1, Value = 1 })
             if w then
                 w:SetText(FText(x.text), 0)
                 ours[w:GetAddress()] = x.fn or false
