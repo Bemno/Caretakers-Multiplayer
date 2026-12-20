@@ -138,11 +138,17 @@ end
 
 -- The hook only queues the path; all work happens on the mod tick. A UObject
 -- kept from a hook until a later tick crashed UE4SS when Lua collected it.
-local function onSwitch(ctx)
-    switchQueue[#switchQueue + 1] = pathOf(ctx:get())
+-- The new state is StateUpdated's bUpperThreshold, read in the hook: IsOn read on
+-- the tick found a push button already sprung back, so the guest's elevator Up
+-- went out as "off" twice and the host's elevator never moved (user 2026-12-17).
+local function onSwitch(ctx, _, upper)
+    local on
+    pcall(function() on = upper:get() end)
+    switchQueue[#switchQueue + 1] = { path = pathOf(ctx:get()), on = on }
 end
 
-local function processSwitch(path)
+local function processSwitch(entry)
+    local path = entry.path
     local sw = StaticFindObject(path)
     if not (sw and sw:IsValid()) then return end
     -- The boat's throttle and wheel are levers too; boat.lua syncs their value.
@@ -151,7 +157,9 @@ local function processSwitch(path)
     -- UE4SS, and GetParentActor was the call to avoid (2026-11-15).
     local name = sw:GetFName():ToString()
     if name:find("BP_Throttle_C", 1, true) or name:find("BP_Steering_C", 1, true) then return end
-    local on = sw:IsOn()
+    local isOn = sw:IsOn()
+    local on = entry.on
+    if type(on) ~= "boolean" then on = isOn end
     local key = switchKey(sw)
     -- IsOn lags the lever, so a quick on-off from the peer looked like local
     -- changes and the two games bounced the switch between them.
@@ -167,7 +175,7 @@ local function processSwitch(path)
         quietSwitch["sent " .. g] = { untilT = now() + 0.5, on = on }
     end
     net.send("switch", key, on and 1 or 0)
-    log("brytare %s -> %s", key, on and "på" or "av")
+    log("brytare %s -> %s (IsOn %s)", key, on and "på" or "av", tostring(isOn))
 end
 
 local function tryHookSwitch()
@@ -176,8 +184,8 @@ local function tryHookSwitch()
     if not (fn and fn:IsValid()) then return end
     -- Post hooks never fire for blueprint functions in UE4SS 3.0.1; the state
     -- is read on the next tick instead, after the switch has changed.
-    local ok, err = pcall(RegisterHook, SWITCH_FN, function(ctx)
-        pcall(onSwitch, ctx)
+    local ok, err = pcall(RegisterHook, SWITCH_FN, function(ctx, actor, upper)
+        pcall(onSwitch, ctx, actor, upper)
     end)
     switchHooked = true
     log("brytarsynk: %s", ok and "ok" or tostring(err))
@@ -1349,7 +1357,21 @@ function M.np.apart(dist, len)
     return dist > M.np.MAX_CABLE_CM
 end
 
-function M.np.plugBoth(cable, sockA, sockB)
+-- A copy too long for the span is shortened first (MinSegments 1, removing allowed,
+-- AddSegments with a negative count), as meigrafd's fork does; its length is set
+-- back after plugging in (lengthLater). Without it the copy of a short cable lay
+-- loose in a heap on Update 8 (player report 2026-12-20, 13 of them in one evening).
+function M.np.shrinkToFit(cable, n, need)
+    local ok, err = pcall(function()
+        cable.MinSegments = 1
+        cable.bAllowRemoveSegments = true
+        cable:AddSegments(1, (need + 1) - n)
+    end)
+    if not ok then log("kabel: kortning %s", tostring(err)) end
+    return ok
+end
+
+function M.np.plugBoth(cable, sockA, sockB, isCopy)
     if sockA == "-" or sockB == "-" then return false end
     local sa, sb = findSocket(sockA), findSocket(sockB)
     if not (sa and sb) then return false end
@@ -1358,6 +1380,11 @@ function M.np.plugBoth(cable, sockA, sockB)
     local dist = M.np.span(sockA, sockB)
     if not dist then return false end
     local fits, n, need = M.np.plugFits(cable, dist)
+    if not fits and isCopy and n > 0 and M.np.shrinkToFit(cable, n, need) then
+        local n0 = n
+        fits, n, need = M.np.plugFits(cable, dist)
+        log("kabel: kortad från %d till %d punkter för %d segment (%.0f cm)", n0, n, need, dist)
+    end
     if not fits then
         log("kabel: %d punkter får inte plats på %d segment (%.0f cm), inte via ConnectCable", n, need, dist)
         return false
@@ -1516,7 +1543,7 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len)
     -- (plugBoth only calls it when the points fit, see above).
     -- TryEstablishConnection only finds sockets near the ends and is the fallback.
     local okT, res
-    if M.np.plugBoth(cable, sockA, sockB) then
+    if M.np.plugBoth(cable, sockA, sockB, isCopy) then
         okT, res = true, "ConnectCable"
     elseif M.np.hasTry() then
         okT, res = pcall(function() return cable:TryEstablishConnection(40) end)

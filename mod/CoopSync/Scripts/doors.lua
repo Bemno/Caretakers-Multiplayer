@@ -122,6 +122,10 @@ local function poll(d, t)
         elseif t >= d.next then
             d.last, d.next = p, t + POS_EVERY
             net.send("doorpos", d.path, string.format("%.4f", p))
+            -- One line per drag: an unpowered door pulled by hand at a new game's start
+            -- did not open for the other (user 2026-12-17), and nothing showed it.
+            if t - (d.dragLog or -100) > 3 then log("dörr %s dras här: %.2f, ström %s", d.path, p, tostring(hasPower(d.a))) end
+            d.dragLog = t
         end
     end
 end
@@ -272,6 +276,8 @@ function M.handle(msg)
         local t = now()
         if kind == "doorpos" then
             if v < 0 or v > 1 then return end
+            if t - (d.dragGot or -100) > 3 then log("dörr %s dras av den andra: %.2f, här %.2f", d.path, v, d.a.DoorPosition) end
+            d.dragGot = t
             d.target, d.lastSet = v, nil
             d.quiet = t + QUIET
             return

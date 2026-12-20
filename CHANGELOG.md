@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.69 — 2026-12-20
+
+Short cables connected by the guest now plug in at both ends for the host, and elevators and light switches stay in sync. Still a beta for 2 players; feedback is very welcome.
+
+- Cables: a short cable player 2 connects at both ends (for example between two modules close together) is shortened to fit on player 1's side and plugged into both sockets, instead of lying in a heap
+- Elevators and light switches: pressing Up/Down or flipping a light switch as player 2 now reaches player 1 every time
+- Multiplayer window: buttons on the left, the right half explains the button under the mouse; paired buttons such as Confirm/Cancel share a row
+- Options: Check for updates shows the installed versions of Caretakers Multiplayer and UE4SS
+- Doors dragged open by hand are logged, to find a door that did not open for the other player
+
 ## 0.2.68 — 2026-12-19
 
 Switching between host and guest without restarting the game now asks for a restart instead of crashing, and the Multiplayer window gets a bug report button on Host and Join. Still a beta for 2 players; feedback is very welcome.

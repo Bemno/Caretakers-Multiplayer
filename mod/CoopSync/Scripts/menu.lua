@@ -16,7 +16,7 @@ local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
 local BOX_CLASS = "/Game/UI/Focusable/BP_FocusableTextBox.BP_FocusableTextBox_C"
 local WBL = "/Script/UMG.Default__WidgetBlueprintLibrary"
 local RF_CLASS_DEFAULT = 0x10
-local VISIBLE, COLLAPSED = 0, 1
+local VISIBLE, COLLAPSED, HIDDEN = 0, 1, 2
 local MAX_LIST = 6
 -- release.lua is written by package.py; a source install has none.
 local okRelease, RELEASE = pcall(require, "release")
@@ -82,6 +82,21 @@ local TAB_PAGES = { "BP_Options_Game", "BP_Options_Accessability", "BP_Options_A
 local win = { addr = nil, openedAt = nil, tab = nil, sig = nil }
 local values = {}        -- address of our list box/check box -> { get, value, fn }
 local helpOf = {}        -- address of our widget -> { title, text } for the help column
+-- The window's right half: one info column with the name and text of the row hovered or
+-- pressed last; all buttons stand in the left half (user 2026-12-20).
+local infoCol = {}          -- header, text: TextBlocks of the current page
+local function showInfo(inf)
+    if not (inf and infoCol.text) then return false end
+    local ok = pcall(function()
+        if not infoCol.text:IsValid() then return error("borta") end
+        if infoCol.header:GetText():ToString() ~= (inf.title or "") then infoCol.header:SetText(FText(inf.title or "")) end
+        if infoCol.text:GetText():ToString() ~= (inf.text or "") then infoCol.text:SetText(FText(inf.text or "")) end
+    end)
+    return ok
+end
+local function showDesc(a)
+    if a and helpOf[a] then showInfo(helpOf[a]) end
+end
 local mainRendered       -- address of the title menu our Multiplayer button was put in
 
 local function mousePos()
@@ -97,6 +112,7 @@ local function addClick(a, how)
     if lastClickAt[a] and t - lastClickAt[a] < 0.6 then log("menyklick via %s (redan taget)", how) return end
     lastClickAt[a] = t
     clicked[#clicked + 1] = a
+    showDesc(a)
     log("menyklick via %s", how)
 end
 local lastCheck = 0
@@ -195,13 +211,15 @@ end
 -- Our widgets, including those inside a side-by-side row.
 local function ourChildren(menu)
     local out = {}
-    for _, p in ipairs(ourPanels(menu)) do
-        for _, w in ipairs(children(p)) do
-            out[#out + 1] = w
-            if rows[w:GetAddress()] then
-                for _, c in ipairs(children(w)) do out[#out + 1] = c end
-            end
+    -- Rows nest: the page's split holds the left column, which holds paired rows.
+    local function walk(w)
+        out[#out + 1] = w
+        if rows[w:GetAddress()] then
+            for _, c in ipairs(children(w)) do walk(c) end
         end
+    end
+    for _, p in ipairs(ourPanels(menu)) do
+        for _, w in ipairs(children(p)) do walk(w) end
     end
     return out
 end
@@ -260,9 +278,33 @@ local function updateEntry(add)
     end
 end
 
+-- What is installed, under the update button's help (user 2026-12-20). UE4SS writes
+-- its version at the top of its log, which is where coopnet's report reads it too.
+local ue4ssVersion
+local function installedText()
+    if not ue4ssVersion then
+        ue4ssVersion = "?"
+        for _, path in ipairs({ "ue4ss/UE4SS.log", "UE4SS.log" }) do
+            local f = io.open(path, "r")
+            if f then
+                local head = f:read(4000) or ""
+                f:close()
+                local v = head:match("UE4SS %- (v[%w%.%-]+)")
+                if v then ue4ssVersion = v break end
+            end
+        end
+    end
+    return string.format("Caretakers Multiplayer %s\nUE4SS %s", tostring(RELEASE), ue4ssVersion)
+end
+
 -- The Options tab asks coopnet on demand. A source install has no updater and never
 -- answers, hence the time limit.
-local function checkEntry(add)
+local function checkEntry(rawAdd)
+    local function add(text, fn, help)
+        local row = rawAdd(text, fn, help)
+        row.helpText = T(help) .. "\n\n" .. installedText()
+        return row
+    end
     if upd.version then updateEntry(add) return end
     if upd.check == "checking" and os.time() - upd.checkAt > 20 then upd.check = "unavailable" end
     local label = upd.check == "checking" and T("checking")
@@ -329,7 +371,7 @@ local function entries()
     local function choice(text, opts, value, fn, help) e[#e + 1] = { kind = "list", text = text, opts = opts, value = value, fn = fn, help = help } end
     local function check(text, value, fn, help) e[#e + 1] = { kind = "check", text = text, value = value, fn = fn, help = help } end
     local function back(p) add(T("back"), go(p), "help_back") end
-    local function cancel(p) add(T("cancel"), go(p), "help_cancel") end
+    local function cancel(p) return add(T("cancel"), go(p), "help_cancel") end
     local function nameBox() box("name", "player_hint", 30, "help_player_name") end
     -- The mods of the host are a question, so it is answerable while the join
     -- still runs: that is exactly when the host asks.
@@ -341,7 +383,7 @@ local function entries()
                 modsync.decline()
                 if lobby.canCancel() then lobby.cancelJoin() end
                 page = "join"
-            end, "help_mods_decline")
+            end, "help_mods_decline").withPrev = true
         elseif modsync.toRestart() then
             add(T("mods_restart"), restartGame, "help_restart")
         end
@@ -411,7 +453,6 @@ local function entries()
         end, "help_host_start")
         reportEntry("host")
         statusLine()
-        e.twoColumns = true
     elseif page == "saves" then
         -- Ten numbered slots like singleplayer (user 2026-11-20); a slot is the
         -- world named Slot<n>. Picking one returns to Host (user 2026-12-13).
@@ -456,7 +497,6 @@ local function entries()
         add(T("connect"), function() lobby.joinText(typed("manual")) end, "help_connect")
         reportEntry("join")
         statusLine()
-        e.twoColumns = true
     elseif page == "options" then
         add(T("manage_saves"), go("manage"), "help_manage_saves")
         -- The host's settings: used when this player hosts; a guest plays with the host's choices.
@@ -471,7 +511,7 @@ local function entries()
         for _, r in ipairs(friends.requests()) do
             local id = r.id
             add(T("approve", r.name), function() friends.approve(id) end, "help_approve")
-            add(T("decline", r.name), function() friends.decline(id) end, "help_decline")
+            add(T("decline", r.name), function() friends.decline(id) end, "help_decline").withPrev = true
         end
         local list = friends.list()
         if #list == 0 then add(T("no_friends_yet"), false, "help_add_friend") end
@@ -554,21 +594,21 @@ local function entries()
         else
             add(T("remove_question", f.name), false)
             add(T("confirm_remove", f.name), function() friends.remove(id) selectedFriend = nil page = "options" end, "help_remove_friend")
-            cancel("options")
+            cancel("options").withPrev = true
         end
     elseif page == "confirmfriend" then
         local f = selectedFriend and friends.entries[selectedFriend]
         if not f then page = "options" return entries() end
         local id = f.id
         add(T("confirm_remove", f.name), function() friends.remove(id) selectedFriend = nil page = "options" end, "help_remove_friend")
-        cancel("friend")
+        cancel("friend").withPrev = true
     elseif page == "rename" then
         box("rename", "name_hint", 40, "help_rename", true)
         local old = selected
         add(T("save_name"), function()
             if lobby.renameWorld(old, typed("rename")) then page = "manage" end
         end, "help_rename")
-        cancel("world")
+        cancel("world").withPrev = true
     elseif page == "archive" then
         local shown = 0
         for _, w in ipairs(lobby.worlds) do
@@ -596,7 +636,7 @@ local function entries()
     elseif page == "confirm" then
         local name = selected
         add(T("confirm_delete", lobby.displayName(name)), function() lobby.deleteWorld(name) page = worldBack or "manage" end, "help_delete")
-        cancel("world")
+        cancel("world").withPrev = true
     elseif page == "import" then
         for _, s in ipairs(lobby.spSlots) do
             add(T("slot", s.index, stamp(s.time)), function() lobby.import(s.index) page = "manage" end, "help_import")
@@ -730,6 +770,7 @@ end
 -- again at every look and put back.
 local function showHelp(d, info)
     if not info then return end
+    if showInfo(info) then return end
     -- The game collapses the column when focus is on something it has no details for,
     -- such as a text box. Showing it again fought the game every tick and the window
     -- jumped between two widths (GitHub #15, 2026-12-14), so the game decides.
@@ -768,22 +809,23 @@ end
 
 local function renderWindow(d, list, tab)
     labelTabs(d)
+    local function forget(w)
+        local a = w:GetAddress()
+        if rows[a] then
+            for _, c in ipairs(children(w)) do forget(c) end
+            rows[a] = nil
+        end
+        ours[a], values[a], helpOf[a] = nil, nil, nil
+    end
     for _, p in ipairs({ listPanel(d, 1), listPanel(d, 2), listPanel(d, 3), listPanel(d, 4), listPanel(d, 5) }) do
         for _, w in ipairs(children(p)) do
-            local a = w:GetAddress()
-            if ours[a] ~= nil then
-                if rows[a] then
-                    for _, c in ipairs(children(w)) do
-                        local ca = c:GetAddress()
-                        ours[ca], values[ca], helpOf[ca] = nil, nil, nil
-                    end
-                    rows[a] = nil
-                end
+            if ours[w:GetAddress()] ~= nil then
+                forget(w)
                 w:RemoveFromParent()
-                ours[a], values[a], helpOf[a] = nil, nil, nil
             end
         end
     end
+    infoCol = {}
     hideGameParts(d)
     local panel = listPanel(d, tab)
     if not panel then log("meny: ingen sida för flik %s", tostring(tab)) return end
@@ -813,32 +855,59 @@ local function renderWindow(d, list, tab)
         helpOf[w:GetAddress()] = info
         win.help = win.help or info
     end
-    -- Host and Join: what a button does on the left, the button on the right (user 2026-12-17).
-    local desc
-    pcall(function() desc = detailsWidget(d).DescriptionTB end)
-    local function explainedRow(x)
-        if not (list.twoColumns and x.help and x.fn and desc and desc:IsValid()) then return nil end
+    -- The page as two halves (user 2026-12-20): every button in the left column, one info
+    -- column filling the right with the hovered or pressed row's name and text.
+    local function newWidget(cls)
+        return StaticConstructObject(StaticFindObject(cls), owner.WidgetTree, 0, 0, 0, nil, false, false, nil)
+    end
+    local function mine(w, isRow)
+        local a = w:GetAddress()
+        ours[a] = false
+        if isRow then rows[a] = true end
+    end
+    local outer = panel
+    local okSplit, errSplit = pcall(function()
+        local split, left, right = newWidget("/Script/UMG.HorizontalBox"), newWidget("/Script/UMG.VerticalBox"), newWidget("/Script/UMG.VerticalBox")
+        local header, text = newWidget("/Script/UMG.TextBlock"), newWidget("/Script/UMG.TextBlock")
+        applySlot(outer:AddChild(split), tplList and slotOf(tplList))
+        mine(split, true)
+        local ls = split:AddChild(left)
+        ls:SetSize({ SizeRule = 1, Value = 1 })
+        mine(left, true)
+        local rs = split:AddChild(right)
+        rs:SetSize({ SizeRule = 1, Value = 1 })
+        rs:SetPadding({ Left = 32, Top = 4, Right = 16, Bottom = 0 })
+        mine(right, true)
+        right:AddChild(header)
+        local ts = right:AddChild(text)
+        pcall(function() ts:SetPadding({ Left = 0, Top = 10, Right = 0, Bottom = 0 }) end)
+        mine(header) mine(text)
+        local dw = detailsWidget(d)
+        for _, pair in ipairs({ { header, "HeaderTB" }, { text, "DescriptionTB" } }) do
+            local tb, from = pair[1], pair[2]
+            tb:SetAutoWrapText(true)
+            pcall(function() tb:SetFont(dw[from].Font) end)
+            pcall(function() tb:SetColorAndOpacity(dw[from].ColorAndOpacity) end)
+        end
+        infoCol = { header = header, text = text }
+        panel = left
+    end)
+    if not okSplit then
+        log("meny: ingen tvådelning (%s), en kolumn", tostring(errSplit))
+        infoCol, panel = {}, outer
+    end
+    -- Two buttons that belong together (Approve/Decline, Delete/Cancel) share one row of
+    -- the left half (user 2026-12-20).
+    local function pairRow()
         local row
         pcall(function()
-            local hb = StaticConstructObject(StaticFindObject("/Script/UMG.HorizontalBox"), owner.WidgetTree, 0, 0, 0, nil, false, false, nil)
-            local tb = StaticConstructObject(StaticFindObject("/Script/UMG.TextBlock"), owner.WidgetTree, 0, 0, 0, nil, false, false, nil)
-            if not (hb and hb:IsValid() and tb and tb:IsValid()) then return end
-            applySlot(panel:AddChild(hb), tplList and slotOf(tplList))
-            tb:SetText(FText(x.helpText or T(x.help)))
-            tb:SetAutoWrapText(true)
-            pcall(function() tb:SetFont(desc.Font) end)
-            pcall(function() tb:SetColorAndOpacity(desc.ColorAndOpacity) end)
-            local ts = hb:AddChild(tb)
-            pcall(function()
-                ts:SetSize({ SizeRule = 1, Value = 1 })
-                ts:SetVerticalAlignment(2)
-                ts:SetPadding({ Left = 0, Top = 0, Right = 24, Bottom = 0 })
-            end)
-            row = hb
+            local hb = newWidget("/Script/UMG.HorizontalBox")
+            if hb and hb:IsValid() then
+                applySlot(panel:AddChild(hb), tplList and slotOf(tplList))
+                mine(hb, true)
+                row = hb
+            end
         end)
-        if not row then return nil end
-        local a = row:GetAddress()
-        rows[a], ours[a] = true, false
         return row
     end
     local function textBox(x, parent, size)
@@ -849,7 +918,9 @@ local function renderWindow(d, list, tab)
         ours[b:GetAddress()] = false
         return b
     end
-    for _, x in ipairs(list) do
+    local row
+    for i, x in ipairs(list) do
+        if not x.withPrev then row = nil end
         if x.box then
             local b = textBox(x)
             if b then
@@ -906,7 +977,8 @@ local function renderWindow(d, list, tab)
                 help(w, x, x.text)
             end
         else
-            local row = explainedRow(x)
+            local nxt = list[i + 1]
+            if not row and nxt and nxt.withPrev and not (nxt.box or nxt.kind) then row = pairRow() end
             local w = make(BTN_CLASS, tplList, nil, row, row and { SizeRule = 1, Value = 1 })
             if w then
                 w:SetText(FText(x.text), 0)
@@ -984,6 +1056,7 @@ local function pollMouse(menu)
     if hovered ~= hoverWas then
         log("meny: hover %s, mus %s", tostring(hovered), tostring(down))
         hoverWas = hovered
+        showDesc(hovered)
     end
     if hovered then hoverLast, hoverLastAt = hovered, os.clock() end
     if down ~= mouseWas then log("meny: musknapp %s", tostring(down)) end
