@@ -262,6 +262,14 @@ function M.markOwn(id) if id then ownNew[tostring(id)] = true end end
 -- Our copy of something the peer made.
 function M.isCopy(id) return toPeer[id] ~= nil end
 function M.suppressGone(localId) removedByPeer[localId] = true end
+-- Our copy without a save id, removed here because the peer's original went: its
+-- "gone 0" was matched at the peer to another cable 7 m off, which was removed
+-- (player log 2026-12-20).
+function M.suppressGoneOf(actor)
+    local pc = actor:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+    local id = pc and pc:IsValid() and idOf(pc)
+    if id then removedByPeer[id] = true else removedZero[actor:GetAddress()] = true end
+end
 -- Local clean-ups (the guest emptying its copy of the host's inventory) are
 -- not removals the peer should mirror.
 local muteUntil = 0
@@ -642,7 +650,13 @@ local function partOfBoat(c, b)
     local p = owner:GetAttachParentActor()
     if p and p:IsValid() and p:GetAddress() == ba then return true end
     -- A loose crate resting on deck in the game that runs the boat's physics.
-    return c:IsSimulatingPhysics(FName("None"))
+    if c:IsSimulatingPhysics(FName("None")) then return true end
+    -- Recycler output piles up, and in the game that does not run the boat's
+    -- physics the piece below is frozen and not yet fastened: each new piece
+    -- counted as the world and was left behind as the boat sailed (2026-12-20).
+    if not owner:GetFName():ToString():find("DynamicMeshActor", 1, true) then return false end
+    local under = boatAt(owner:K2_GetActorLocation())
+    return under ~= nil and under:GetAddress() == ba
 end
 
 local function deckBoat(l, ignore)
@@ -1673,6 +1687,12 @@ local function resolveIdent(id, pc, tag, x, y, z, quiet)
     if not (className and item and x and y and z) then return pc end
     local owner = alive.of(pc) and pc:GetOwner()
     if alive.of(owner) and itemName(owner) == item then return pc end
+    -- Cables are paired by power.lua through their ends; a guess by place took a
+    -- real cable 7 m from the peer's copy without an id (2026-12-20).
+    if isZero(id) and className:find("ModuleCable", 1, true) then
+        if not quiet then log("id 0: %s (%s) paras inte på plats", item, className) end
+        return nil
+    end
     local radius = isZero(id) and IDENT_RADIUS_ZERO or IDENT_RADIUS
     local best, bestD = nil, radius * radius
     local nearD = math.huge

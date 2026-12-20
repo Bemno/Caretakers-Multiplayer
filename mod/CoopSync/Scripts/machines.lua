@@ -40,6 +40,8 @@ local jobOwner = {}         -- machine actor path -> "me" | "peer"
 -- out (a built recycler without power keeps it until taken), and clearing the whole
 -- output on the takeover deleted the first player's 18 materials (bench 2026-12-12).
 local kept = {}
+local PEER_CLAIM_FRESH, CLAIM_RESEND = 10, 4
+local peerDist, claimSent = {}, {}   -- recycler path -> { at, d } / last recin sent
 
 local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
@@ -276,15 +278,25 @@ local function arm()
         local owner = ctx:get()
         local id = boxes.idOfActor(owner)
         if not (id and inv and inv:IsValid()) then return end
-        local near = false
+        local dist = math.huge
         pcall(function()
             local p, l = localPC().Pawn:K2_GetActorLocation(), owner:K2_GetActorLocation()
-            near = (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2 < NEAR_RECYCLER ^ 2
+            dist = math.sqrt((p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2)
         end)
-        if near then
-            if jobOwner[pathOf(owner)] ~= "me" then
-                net.send("recin", props.wire(id))
-                log("maskiner: kvarnen %s startad intill mig, körs här", id)
+        if dist < NEAR_RECYCLER then
+            local path = pathOf(owner)
+            -- Both players near: each game's copy runs the hook every round, and
+            -- the claim went back and forth twice a second, so the output came
+            -- from both (2026-12-20). The one standing closer keeps it.
+            local pd = peerDist[path]
+            if jobOwner[path] == "peer" and pd and now() - pd.at < PEER_CLAIM_FRESH
+                and (pd.d < dist or (pd.d == dist and not isHost)) then
+                return
+            end
+            if jobOwner[path] ~= "me" or now() - (claimSent[path] or -100) >= CLAIM_RESEND then
+                if jobOwner[path] ~= "me" then log("maskiner: kvarnen %s startad intill mig, körs här", id) end
+                net.send("recin", props.wire(id), string.format("%.0f", dist))
+                claimSent[path] = now()
             end
             setOwner(owner, "me")
         elseif not isHost then
@@ -388,10 +400,12 @@ local function emptyOutputs()
 end
 
 -- The other player started this recycler: its output comes from their game.
-local function recyclerTaken(id)
+local function recyclerTaken(id, dist)
     local pc = props.findById(id)
     local owner = pc and pc:IsValid() and pc:GetOwner()
     if not (owner and owner:IsValid()) then log("maskiner: kvarnen %s finns inte här", tostring(id)) return end
+    local d = tonumber(dist)
+    if d then peerDist[pathOf(owner)] = { at = now(), d = d } end
     setOwner(owner, "peer")
 end
 
@@ -399,7 +413,7 @@ function M.init(netModule, logFn, localPCFn, nowFn, propsModule, boxesModule, ho
     net, log, localPC, now, props, boxes, isHost = netModule, logFn, localPCFn, nowFn, propsModule, boxesModule, host
 end
 
-function M.reset() machinePaths, machines, lastScan, jobOwner, kept = {}, {}, -100, {}, {} end
+function M.reset() machinePaths, machines, lastScan, jobOwner, kept, peerDist, claimSent = {}, {}, -100, {}, {}, {}, {} end
 
 function M.tick()
     arm()
@@ -409,7 +423,7 @@ end
 function M.handle(msg)
     local kind = msg[1]
     if kind == "recin" then
-        recyclerTaken(msg[3])
+        recyclerTaken(msg[3], msg[4])
         return true
     end
     if kind == "fabq" then

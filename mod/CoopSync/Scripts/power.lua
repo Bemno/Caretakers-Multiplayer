@@ -2080,6 +2080,7 @@ function M.init(netModule, logFn, localPCFn, nowFn, propsModule, consoleFn, host
         M.unsaved["i" .. id] = nil
         if c and c:IsValid() then
             follow["i" .. id] = nil
+            pcall(props.suppressGoneOf, c)
             pcall(function() c:K2_DestroyActor() end)
             log("kabel i%s: borta hos den andra, kopian utan save-id borttagen", id)
             return

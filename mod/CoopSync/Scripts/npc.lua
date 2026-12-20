@@ -433,7 +433,11 @@ local function adoptSummon()
             pending = nil
             copies[p.key] = pathOf(a)
             tame(a, p.key)
-            log("npc: kopia av %s skapad: %s", p.key, pathOf(a))
+            -- The copies of the host's sharks and rollers were gone after exactly
+            -- 60 s and summoned again, every minute (player log 2026-12-20).
+            local life = "?"
+            pcall(function() life = string.format("%.0f", a:GetLifeSpan()) a:SetLifeSpan(0) end)
+            log("npc: kopia av %s skapad: %s (livslängd %s s, nollad)", p.key, pathOf(a), life)
             return
         end
     end

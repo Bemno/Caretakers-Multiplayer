@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.80 — 2026-12-20
+
+Recycler output stays on the boat while the other player drives, the recycler no longer flips between players, enemy copies stay for the guest, and the host's cables stay when the guest has the menu open. Still a beta for 2 players; feedback is very welcome.
+
+- Recycler output landing on other pieces is kept on the boat for the player who is not running the boat's physics; it was left behind as the boat sailed, or lay loose in front of it and stopped it
+- When both players stand at the recycler, the one closest runs it; before, it switched between the two games twice a second
+- The guest's copies of the host's sharks, angels and rolling enemies are no longer removed and made again every minute
+- A guest's copy of a cable without a save id (made while the Esc menu was open) no longer removes another cable at the host when it goes
+
 ## 0.2.79 — 2026-12-20
 
 Mounted cables a guest lays no longer disappear after the host's autosave, and bug reports can be sent again after updating from the menu. Still a beta for 2 players; feedback is very welcome.
