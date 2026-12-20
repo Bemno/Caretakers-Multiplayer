@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.72 — 2026-12-20
+
+The barge turns again when a jet ski or gyrocopter is tied to it with a mooring line. Still a beta for 2 players; feedback is very welcome.
+
+- A mooring line between the barge and another vehicle (jet ski, gyrocopter, another boat) no longer counts as mooring the barge at a quay. Before, the mod calmed the barge as if moored and it would not turn until the jet ski was removed (reported by Zanek)
+
 ## 0.2.71 — 2026-12-20
 
 The other player's name now shows above their head, also through walls, and can be turned off in Multiplayer options. Still a beta for 2 players; feedback is very welcome.

@@ -1027,16 +1027,36 @@ function ML.boatOf(owner)
     end
 end
 
+function ML.onVehicle(owner)
+    local vc = StaticFindObject("/Script/Voyage.VoyageVehiclePawn")
+    if not (vc and vc:IsValid()) then return false end
+    for _ = 1, 6 do
+        if not (owner and owner:IsValid()) then return false end
+        if owner:IsA(vc) then return true end
+        owner = owner:GetAttachParentActor()
+    end
+    return false
+end
+
+-- A line from the boat to a jet ski, gyro or another boat is a tow, not a mooring:
+-- counted as one, the barge got angular damping 20 and would not turn with the
+-- jet ski tied on (Zanek 2026-12-20).
 function ML.lineBoat(path)
     local c = StaticFindObject(path)
     if not (c and c:IsValid()) then return nil end
+    local found, moving = nil, 0
     for _, conn in ipairs({ c.ConnectorMeshA, c.ConnectorMeshB }) do
-        local ok, key = pcall(function()
+        local ok, key, veh = pcall(function()
             local s = c:GetSocket(conn)
-            return s and s:IsValid() and ML.boatOf(s:GetOwner())
+            if not (s and s:IsValid()) then return nil, false end
+            local o = s:GetOwner()
+            return ML.boatOf(o), ML.onVehicle(o)
         end)
-        if ok and key then return key end
+        if ok and (key or veh) then moving = moving + 1 end
+        if ok and key and not found then found = key end
     end
+    if moving >= 2 then return nil end
+    if found then return found end
     local best, bd
     for _, e in ipairs({ c.SphereA:K2_GetComponentLocation(), c.SphereB:K2_GetComponentLocation() }) do
         for key, b in pairs(boats) do
