@@ -36,7 +36,13 @@ local function keyOf(actor)
     local pc = actor:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
     if pc and pc:IsValid() then
         local id = pc.PersistentUniqueId
-        if id and id ~= 0 then return "i" .. props.wire(tostring(id)) end
+        if id and id ~= 0 then
+            -- Made by a level actor (BP_CableBuilder): each game makes its own with a
+            -- save id of its own, named by the builder (levelmade.lua).
+            local okL, ln = pcall(require("levelmade").nameOf, tostring(id), now())
+            if okL and ln then return ln end
+            return "i" .. props.wire(tostring(id))
+        end
     end
     return "p" .. stablePath(pathOf(actor))
 end
@@ -84,6 +90,14 @@ local function resolve(key)
         local a = findStable(rest)
         if a and a:IsValid() then return a end
         return nil
+    elseif kind == "L" then
+        local b = findStable(rest)
+        local comp = b and b:IsValid() and b:GetComponentByClass(StaticFindObject(require("levelmade").CLASS))
+        local id = comp and comp:IsValid() and comp.SpawnedId
+        if math.type(id) ~= "integer" or id == 0 then return nil end
+        local pc = props.findById(tostring(id))
+        local owner = pc and pc:GetOwner()
+        return (owner and owner:IsValid()) and owner or nil
     end
     local pc = props.findById(rest)
     local owner = pc and pc:GetOwner()
@@ -675,6 +689,14 @@ local function sliceCables(slice)
     return list
 end
 
+-- A cable the game brings back from a save has its points with it and a number
+-- for each socket it was in; one made in this session has neither until the
+-- world is saved (meigrafd's fork 0.3.35: 185 and 12 cables read).
+M.seenKeys = {}         -- cable key -> true: in a poll of this world before
+function M.ofSave(c)
+    return #c.CableParticles > 0 or (c.SocketIDA or 0) ~= 0 or (c.SocketIDB or 0) ~= 0
+end
+
 local function pollCables()
     if #pendingCables > 0 then return end
     if not pass then
@@ -717,7 +739,8 @@ local function pollCables()
             end
             -- Cables without a save id are the game's temporary previews while a
             -- cable is being placed.
-            if okK and okA and key:sub(1, 1) == "i" then
+            local kind = okK and key:sub(1, 1)
+            if okK and okA and (kind == "i" or kind == "L") then
                 -- The length (in 50 cm steps) is part of the state so that a copy
                 -- shortens while the owner reels the cable in.
                 local okL, len = pcall(function() return c.Cable.CableLength end)
@@ -738,7 +761,10 @@ local function pollCables()
                 if returned[key] then
                     if returned[key] > now() then prev = st else returned[key] = nil prev = prev or st end
                 end
-                if not first and not prev then
+                if not first and not prev and kind == "L" then
+                    settling[key] = { untilT = now() + SETTLE_SECONDS, from = st }
+                    log("kabel %s: gjord av nivån (%s), varje spels egen, skickas inte", key, st)
+                elseif not first and not prev then
                     local okN, near = pcall(nearPlayer, c)
                     -- A cable in our own body was just plugged in by us: the
                     -- host's charging cable laid in the first minute was taken
@@ -751,7 +777,24 @@ local function pollCables()
                     -- only finds it there.
                     local okE, nearEnd = pcall(endNearPlayer, c)
                     local laidByUs = plugCount(st) == 2 and okE and nearEnd
-                    if not inBody and not laidByUs and (now() - baselineAt < LOAD_GRACE or not (okN and near)) then
+                    -- Asked of the game instead of guessed by distance (meigrafd's fork
+                    -- 0.3.35): a player who laid a cable and walked on was too far off
+                    -- by the next poll, 8 of 11 cables laid one after the other reached
+                    -- nobody. Only the boat's mooring sockets make a line anew by
+                    -- themselves, so the distance stays for mooring lines.
+                    local ours = inBody or laidByUs
+                    local okM2, moor = pcall(function() return c.bMooringCable == true end)
+                    if not ours and okM2 and moor then
+                        ours = now() - baselineAt >= LOAD_GRACE and okN and near
+                    elseif not ours then
+                        local pcR = c:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+                        local raw = pcR and pcR:IsValid() and tostring(pcR.PersistentUniqueId)
+                        local okS, saved = pcall(M.ofSave, c)
+                        -- One seen before in this world was unloaded and came back
+                        -- (flying off), with its ends out until the game plugs them.
+                        ours = okS and not saved and not (raw and copies[raw]) and not M.seenKeys[key]
+                    end
+                    if not ours then
                         settling[key] = { untilT = now() + SETTLE_SECONDS, from = st }
                         log("kabel %s: inladdad (%s), skickas inte", key, st)
                     else
@@ -804,7 +847,11 @@ local function pollCables()
                 if not first and prev and plugsChanged and not isCopy and plugCount(st) > plugCount(prev)
                     and (applyingCable[key] or 0) <= now() then
                     local okE, near = pcall(endNearPlayer, c)
-                    if okE and not near then
+                    -- Only a cable of the save plugs itself in when its module streams
+                    -- in; one laid in this session was plugged by its player, who may
+                    -- have walked on (bench 2026-12-21, kabelfjarr.lua: 42 m cable).
+                    local okS, saved = pcall(M.ofSave, c)
+                    if okE and not near and not (okS and not saved) then
                         log("kabel %s: kopplades in långt från spelaren (%s -> %s), skickas inte", key, prev, st)
                         prev = st
                         plugsChanged = false
@@ -844,6 +891,7 @@ local function pollCables()
     pass.moored = moored
     if pass.slice < CABLE_SLICES then return end
     pass = nil
+    for key in pairs(states) do M.seenKeys[key] = true end
     if first then
         local n = 0
         for _ in pairs(states) do n = n + 1 end
@@ -929,6 +977,11 @@ local agreed = {}    -- guest: "key|type" -> level both games last had
 -- Custom2 ran to 0 in the guest's copy and stayed 30 at the host, and the two
 -- were set back and forth every 4 s for an hour (player report 29/11).
 local CUSTOM_TYPES = { [7] = true, [8] = true, [9] = true }
+-- EModuleResourceType::PhysicalEnergy: what a running engine makes, no store a
+-- player fills by hand. A guest's copy of an engine lags the host's, and its lower
+-- amount went back and cut the host's boat engine under way (meigrafd's fork 0.3.37,
+-- his report 20261220-220348: "279.5 -> 103.1"). It never goes back from the guest.
+M.ENGINE_ENERGY = 5
 
 local function resourceTypes(key, m)
     local t = typesOf[key]
@@ -1152,7 +1205,7 @@ local function receiveCharges(msg)
                     local k = key .. "|" .. t
                     local mine, was = m:GetTotalResourcesAmountForType(t), agreed[k]
                     local tol = math.max(1, host * 0.02)
-                    if (t ~= 0 or feedsMe(key)) and was and math.abs(mine - was) > math.abs(host - was) + tol then
+                    if (t ~= 0 or feedsMe(key)) and t ~= M.ENGINE_ENERGY and was and math.abs(mine - was) > math.abs(host - was) + tol then
                         agreed[k] = mine
                         back[#back + 1] = string.format("%s=%d:%.1f", key, t, mine)
                         log("nivå %s typ %d ändrad här: %.1f -> %.1f (värden %.1f), skickas", key, t, was, mine, host)
@@ -1177,9 +1230,11 @@ local function receiveChargeBack(msg)
             if not (m and m:IsValid()) then return end
             for ts, v in list:gmatch("(%d+):([%d%.%-]+)") do
                 local t, want = tonumber(ts), tonumber(v)
-                local cur = m:GetTotalResourcesAmountForType(t)
-                setLevel(m, t, want)
-                log("nivå %s typ %d från gästen: %.1f -> %.1f", key, t, cur, m:GetTotalResourcesAmountForType(t))
+                if t ~= M.ENGINE_ENERGY then
+                    local cur = m:GetTotalResourcesAmountForType(t)
+                    setLevel(m, t, want)
+                    log("nivå %s typ %d från gästen: %.1f -> %.1f", key, t, cur, m:GetTotalResourcesAmountForType(t))
+                end
             end
         end)
     end
@@ -2638,6 +2693,7 @@ function M.tick()
     if now() - worldSince < 0 then return end
     tryHookSwitch()
     sendReady()
+    pcall(require("levelmade").pump, now())
     HOLD.release()
     hookSocketAct()
     for key, w in pairs(dirWaiting) do
@@ -2788,7 +2844,7 @@ function M.handle(msg)
         return true
     end
     if msg[1] == "ready" then
-        if isHost then snapshotWanted = true log("gästen redo") end
+        if isHost then snapshotWanted = true log("gästen redo") pcall(function() require("fornet").ready() end) end
         return true
     end
     return false
@@ -2811,6 +2867,8 @@ function M.reset()
     HOLD.boat, HOLD.untilT = {}, 0
     resetModuleStates()
     FLOW.forced, FLOW.last, FLOW.miss = {}, -100, {}
+    require("levelmade").reset()
+    M.seenKeys = {}
 end
 
 return M

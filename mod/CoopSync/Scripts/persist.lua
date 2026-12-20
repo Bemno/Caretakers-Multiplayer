@@ -45,6 +45,23 @@ function M.keepOut(a)
     return ps ~= nil and pcall(function() ps:SetActorNonPersistent(a) end)
 end
 
+-- The dismantle tool, the Rhino grinder and the recycler all ask the game's
+-- BP_VoyageEffectSubsystem:CanRecycle first, which answers false for an actor
+-- tagged NoRecycle (meigrafd's fork 0.3.37). The guest's tool emptied the copy of
+-- the host's backpack on the host's puppet onto the ground (his report
+-- 20261220-211952).
+M.NO_RECYCLE = "NoRecycle"
+function M.keepWhole(a)
+    local ok, err = pcall(function()
+        local has = false
+        a.Tags:ForEach(function(_, e)
+            if e:get():ToString() == M.NO_RECYCLE then has = true end
+        end)
+        if not has then a.Tags[#a.Tags + 1] = FName(M.NO_RECYCLE) end
+    end)
+    return ok, err
+end
+
 function M.detach(child)
     local ps = sub()
     return ps ~= nil and pcall(function() ps:DetachActor(child, false) end)

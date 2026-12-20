@@ -427,6 +427,7 @@ local function bodyStep()
     -- (it needs the save id for that).
     if body.made and now() - body.made > 3 then
         body.made = nil
+        require("persist").keepWhole(bat)
         local pc = bat:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
         if pc and pc:IsValid() then pcall(function() pc:K2_DestroyComponent(bat) end) end
     end

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.81 — 2026-12-21
+
+Cables you lay now reach the other player even when you walk on at once, with fixes taken from meigrafd's fork (0.3.35 to 0.3.37). Still a beta for 2 players; feedback is very welcome.
+
+- Cables: a new cable is told from one of the save by what the game saved with it, not by how near the player stands, so a long cable or one laid while walking on reaches the other player plugged in at both ends (meigrafd)
+- Cables that were unloaded and come back (sailing off and back) are not sent again
+- Cables a level makes ready-wired in a room are each game's own and are no longer copied, so they no longer lie twice or loose on the floor (meigrafd)
+- The dismantle tool can no longer take apart the other player's puppet or the hidden backpack crate on it, which emptied their backpack onto the ground (meigrafd)
+- Boat engines no longer go out under way because of the guest's copy of the engine (meigrafd)
+- Exodus rocket: hatches, door, top and countdown are shared (meigrafd)
+
 ## 0.2.80 — 2026-12-20
 
 Recycler output stays on the boat while the other player drives, the recycler no longer flips between players, enemy copies stay for the guest, and the host's cables stay when the guest has the menu open. Still a beta for 2 players; feedback is very welcome.

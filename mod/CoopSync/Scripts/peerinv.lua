@@ -77,7 +77,9 @@ local function makeBox(puppet)
     local made
     for addr, o in pairs(boxesNow()) do if not before[addr] then made = o end end
     if not made then log("kompisens ryggsäck: lådan kunde inte skapas") return end
-    -- Never saved into the world, never pushed around.
+    -- Never saved into the world, never pushed around, never taken apart (persist.keepWhole).
+    local whole = require("persist").keepWhole(made)
+    log("kompisens ryggsäck: lådan kan inte tas isär: %s", tostring(whole))
     local pc = made:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
     if pc and pc:IsValid() then pcall(function() pc:K2_DestroyComponent(made) end) end
     pcall(function() made.RootComponent:SetSimulatePhysics(false) end)

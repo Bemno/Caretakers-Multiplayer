@@ -49,6 +49,7 @@ local KINDS = {
     mapmark = true, markask = true, marks = true,
     pta = true, ptask = true, ptas = true, ptd = true, pto = true, ptc = true, ptx = true,
     sigset = true, sensv = true,
+    rkhatch = true, rkst = true, rkact = true,
 }
 
 function M.handle(msg)
@@ -57,7 +58,14 @@ function M.handle(msg)
     for _, name in ipairs(MODS) do
         if require(name).handle(msg) then return true end
     end
+    require("rocket").handle(msg)
     return true
+end
+
+-- Host: the guest's world has settled (power.lua's "ready").
+function M.ready()
+    if lobby.role() ~= "host" then return end
+    require("rocket").handle(M.from({ "ready", "" }))
 end
 
 function M.tick()
@@ -67,12 +75,16 @@ function M.tick()
     local t = os.clock()
     for _, name in ipairs(MODS) do require(name).tick(t) end
     require("notice").tick(t, true)
+    local rocket = require("rocket")
+    rocket.setHost(role == "host")
+    rocket.tick()
 end
 
 function M.reset()
     stored = {}
     for _, name in ipairs(MODS) do require(name).reset() end
     require("notice").reset()
+    require("rocket").reset()
 end
 
 function M.init(netModule, lobbyModule, logFn, localPC)
@@ -82,6 +94,7 @@ function M.init(netModule, lobbyModule, logFn, localPC)
     require("mapmarks").init(M, lobbyModule, logFn)
     require("sigsync").init(M, logFn, localPC)
     require("notice").init(logFn, localPC)
+    require("rocket").init(M, logFn, os.clock, false)
     require("quests").peerName = function() return lobby.peerName or "?" end
 end
 

@@ -533,6 +533,7 @@ function PP.spawn()
     local l = me:K2_GetActorLocation()
     local a = me:GetWorld():SpawnActor(cls, { X = l.X, Y = l.Y, Z = l.Z + 400 }, { Pitch = 0, Yaw = 0, Roll = 0 })
     if not (a and a:IsValid()) then log("docka: spelarkaraktären gick inte att skapa") return end
+    require("persist").keepWhole(a)
     for _, path in ipairs(PP.strip) do
         pcall(function()
             local c = a:GetComponentByClass(StaticFindObject(path))
