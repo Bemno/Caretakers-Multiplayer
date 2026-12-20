@@ -107,8 +107,11 @@ local function mousePos()
     return ok and p or nil
 end
 
+local cheatUntil = 0
+
 local function addClick(a, how)
     local t = os.clock()
+    cheatUntil = t + 3
     if lastClickAt[a] and t - lastClickAt[a] < 0.6 then log("menyklick via %s (redan taget)", how) return end
     lastClickAt[a] = t
     clicked[#clicked + 1] = a
@@ -748,11 +751,10 @@ local function renderMain(menu)
     -- and the button binds to the menu, which is what gamepad navigation goes by (GitHub #18).
     local btn = StaticFindObject(WBL):Create(menu, StaticFindObject(BTN_CLASS), nil)
     if btn and btn:IsValid() then
+        -- Bound to the menu (copied from NewBtn) so a controller can step to it; unbound,
+        -- the controller skipped it (NosYaMx, 0.2.73). The menu's own handler then also opens
+        -- the hidden Developer maps dialog, which shutCheat closes again.
         copyLook(menu.NewBtn, btn)
-        -- Bound to the title menu, its activation also ran the menu's own handler, which
-        -- opened the hidden cheat menu's Developer Maps (bench 2026-12-17). Our hooks on the
-        -- button's Click take the press; focus and stepping still go by the menu (outer).
-        pcall(function() btn.bAutoBindToOwningMenuWidget = false end)
         applySlot(root:AddChild(btn), slotOf(menu.NewBtn))
         btn:SetText(FText(T("multiplayer")), 0)
         btn:SetVisibility(VISIBLE)
@@ -1184,6 +1186,20 @@ local function window(menu, wanted)
     return d
 end
 
+-- Only live, shown ones: FindAllOf also returns the WidgetTree templates (see isLive).
+local function shutCheat()
+    for _, w in ipairs(FindAllOf("BP_Dialog_Cheat_Maps_C") or {}) do
+        if w:IsValid() and isLive(w) then
+            local okV, inV = pcall(function() return w:IsInViewport() end)
+            if okV and inV then
+                local okC = pcall(function() w.CancelBtn:Click() end)
+                if not okC then pcall(function() w:RemoveFromParent() end) end
+                log("meny: Developer maps stängd (%s)", okC and "Cancel" or "ur viewport")
+            end
+        end
+    end
+end
+
 -- Runs on the title screen only.
 function M.tick()
     local menu = findMenu(win.addr ~= nil or win.openedAt ~= nil)
@@ -1204,6 +1220,7 @@ function M.tick()
             if not ok then log("menyfel: %s", tostring(err)) end
         end
     end
+    if os.clock() < cheatUntil then shutCheat() end
     pollValues(menu)
     pollMouse(menu)
     if hoverWas and helpOf[hoverWas] and helpOf[hoverWas] ~= win.help then

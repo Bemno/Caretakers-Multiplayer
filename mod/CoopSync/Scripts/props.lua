@@ -2200,4 +2200,9 @@ function M.reset()
     live, paused = false, false
 end
 
+
+-- sigsync.lua (meigrafd) tries modules it did not find again when this moves;
+-- his props.lua counts finished index passes, which this one has not: every 5 s.
+function M.passNo() return math.floor(os.clock() / 5) end
+
 return M

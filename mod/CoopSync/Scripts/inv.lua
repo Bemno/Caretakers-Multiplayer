@@ -130,6 +130,28 @@ local function fingerprint()
     return table.concat(parts, "|")
 end
 
+-- Guest: the file as it was when this world was entered, kept once per world
+-- before the first write, in .bak1 (the newest) to .bak5 (from meigrafd's
+-- fork: a write from the wrong world took all of a guest's things).
+local BACKUPS_KEPT = 5
+local backedUp = {}
+local function backupOnce(path)
+    if not path or backedUp[path] then return end
+    backedUp[path] = true
+    local src = io.open(path, "r")
+    if not src then return end
+    local data = src:read("a")
+    src:close()
+    if not data or data == "" then return end
+    os.remove(path .. ".bak" .. BACKUPS_KEPT)
+    for i = BACKUPS_KEPT - 1, 1, -1 do os.rename(path .. ".bak" .. i, path .. ".bak" .. (i + 1)) end
+    local dst = io.open(path .. ".bak1", "w")
+    if not dst then log("inventarie: ingen säkerhetskopia av %s", path) return end
+    dst:write(data)
+    dst:close()
+    log("inventarie: %s sparad som den var i .bak1", path)
+end
+
 local function save(path, extra)
     if not path then return end
     local okF, fp = pcall(fingerprint)
@@ -478,6 +500,7 @@ function M.tick(now)
     end
     if now - lastSave >= SAVE_SECONDS then
         lastSave = now
+        pcall(backupOnce, filePath())
         local ok, err = pcall(save, filePath())
         if not ok then log("inventarie-fel vid sparning: %s", tostring(err)) end
         local np = namePath()
@@ -494,6 +517,6 @@ function M.tick(now)
 end
 
 -- A new world load starts over.
-function M.reset() restored, hostSeen, pendingWorn, pendingEquip = false, nil, nil, nil end
+function M.reset() restored, hostSeen, pendingWorn, pendingEquip, backedUp = false, nil, nil, nil, {} end
 
 return M

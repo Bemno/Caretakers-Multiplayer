@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.74 — 2026-12-20
+
+Code locks, portals, map marks and signal module settings are now shared, with code from meigrafd's fork (0.3.35), and the Multiplayer button works with a controller again. Still a beta for 2 players; feedback is very welcome.
+
+- Controller: Multiplayer on the title screen can be selected and opened with A again (GitHub #18, thanks NosYaMx)
+- A door's code lock that a mission opens for one player is open for the other too, also for a player who joins later (meigrafd)
+- The map's yellow mark and the places one player has found show for both players (meigrafd)
+- Portals: addresses, favourites, names, the destination set at a console and a portal's activation are shared (meigrafd)
+- Signal modules of Update 8: a chip's program, logic gates, processors and other settings are the same in both games, and sensors show the host's reading (meigrafd)
+- Cables: short cables and cables with one end already in are plugged in the game's own way for the other player (meigrafd)
+- A mission step done by the other player that stays open in your list shows a short note on screen
+- The guest's inventory file is kept as a backup once per world (.bak1 to .bak5 in io/main) (meigrafd)
+- The C++ part is updated to meigrafd's 0.3.35
+
 ## 0.2.73 — 2026-12-20
 
 Opening Multiplayer now asks whether to install a new version, and the game starts again by itself after updating. Still a beta for 2 players; feedback is very welcome.

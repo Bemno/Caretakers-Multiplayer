@@ -5,9 +5,12 @@
 //   CoopNativeHold(address) -> handle, or nil. The address is obj:GetAddress()
 //                              of an object Lua has just found valid; the
 //                              handle is a weak pointer: it never reaches a
-//                              freed object.
+//                              freed object, nor what is left of one the game
+//                              unloaded (see Handle).
 //   CoopNativeAlive(handle) -> true while the object lives
-//   CoopNativeObject(handle) -> the object (UE4SS' own UObject), or nil
+//   CoopNativeObject(handle, samePath) -> the object (UE4SS' own UObject), or
+//                              nil; with samePath true nil as well once it, or
+//                              anything it is in, has another name
 //   CoopNativeDrop(handle)
 //   CoopNativeFirst(class)  -> FindFirstOf(class), kept as a weak pointer: the
 //                              object list is walked only when it is gone
@@ -43,6 +46,7 @@ namespace RC::Unreal::coopsync_access
     struct Fields
     {
         static FField* next(FField* f) { return f->GetNext(); }
+        static FFieldClass* cls(FField* f) { return f->GetClassPrivate(); }
     };
 } // namespace RC::Unreal::coopsync_access
 
@@ -68,6 +72,59 @@ namespace coopsync::objects
         }
     };
 
+    // A name the engine makes up for an object it puts aside: a GUID, 32 hex
+    // digits. So it renames an actor it unloads or destroys, to free the name
+    // for the next one; the object stays valid, with no flag on it, until the
+    // next collection (up to a minute), its owner gone and its tank at 0.
+    inline bool put_aside(const std::wstring& name)
+    {
+        if (name.size() != 32) return false;
+        for (const wchar_t c : name)
+            if (!((c >= L'0' && c <= L'9') || (c >= L'A' && c <= L'F'))) return false;
+        return true;
+    }
+
+    // A weak pointer and the names the object had when it was held: its own and
+    // those of what it is in (component, actor, level, world), because the game
+    // renames the actor and leaves the component's name. One whose name became
+    // a GUID since is gone: a battery the host had flown away from was still
+    // held, read 0 while the new one at the same path was full, and the guest's
+    // copy, told to be empty, destroyed itself for good (2026-12-19).
+    struct Handle
+    {
+        static constexpr int NAMES = 4;
+        Weak w;
+        std::array<uint32_t, NAMES> names{};
+        bool renamed = false, aside = false;
+
+        static uint32_t index(UObject* o) { return *reinterpret_cast<const uint32_t*>(&static_cast<UObjectBase*>(o)->GetNamePrivate()); }
+        void hold(UObject* o)
+        {
+            *this = Handle{};
+            w.hold(o);
+            if (w.get() != o) return;
+            for (int i = 0; o && i < NAMES; ++i, o = static_cast<UObjectBase*>(o)->GetOuterPrivate())
+                names[static_cast<size_t>(i)] = index(o);
+        }
+        UObject* get(bool samePath = false)
+        {
+            if (aside) return nullptr;
+            UObject* const held = w.get();
+            if (!held) return nullptr;
+            UObject* o = held;
+            for (int i = 0; o && i < NAMES; ++i, o = static_cast<UObjectBase*>(o)->GetOuterPrivate())
+            {
+                auto& was = names[static_cast<size_t>(i)];
+                const uint32_t is = index(o);
+                if (is == was) continue;
+                was = is;
+                renamed = true;
+                if (put_aside(static_cast<UObjectBase*>(o)->GetNamePrivate().ToString())) aside = true;
+            }
+            return aside || (samePath && renamed) ? nullptr : held;
+        }
+    };
+
     constexpr int SETTERS = 4;
     constexpr const wchar_t* SETTER_NAMES[SETTERS + 1] = {
         nullptr,
@@ -89,7 +146,7 @@ namespace coopsync::objects
 
     struct State
     {
-        std::vector<Weak> handles{Weak{}}; // 0 is no handle
+        std::vector<Handle> handles{Handle{}}; // 0 is no handle
         std::vector<int64_t> free;
         std::unordered_map<std::wstring, Weak> firsts;
         std::unordered_map<UClass*, std::array<Layout, SETTERS + 1>> layouts;
@@ -101,11 +158,11 @@ namespace coopsync::objects
         return s;
     }
 
-    inline UObject* resolve(int64_t h)
+    inline UObject* resolve(int64_t h, bool samePath = false)
     {
         auto& s = state();
         if (h <= 0 || h >= static_cast<int64_t>(s.handles.size())) return nullptr;
-        return s.handles[static_cast<size_t>(h)].get();
+        return s.handles[static_cast<size_t>(h)].get(samePath);
     }
 
     inline void read_layout(UFunction* fn, Layout& out)
@@ -170,11 +227,11 @@ namespace coopsync::objects
             h = static_cast<int64_t>(s.handles.size());
             s.handles.emplace_back();
         }
-        s.handles[static_cast<size_t>(h)].hold(reinterpret_cast<const UObject*>(address));
+        s.handles[static_cast<size_t>(h)].hold(reinterpret_cast<UObject*>(address));
         if (s.handles[static_cast<size_t>(h)].get() != reinterpret_cast<UObject*>(address))
         {
             // Not an object the game lists (anymore): no handle.
-            s.handles[static_cast<size_t>(h)] = Weak{};
+            s.handles[static_cast<size_t>(h)] = Handle{};
             s.free.push_back(h);
             lua.set_nil();
             return 1;
@@ -193,7 +250,8 @@ namespace coopsync::objects
     inline int object(const RC::Lua& lua)
     {
         const int64_t h = lua.is_integer() ? lua.get_integer() : 0;
-        UObject* o = resolve(h);
+        const bool samePath = lua.get_bool(); // lua_toboolean: none is false
+        UObject* o = resolve(h, samePath);
         if (o) RC::LuaType::auto_construct_object(lua, o);
         else lua.set_nil();
         return 1;
@@ -203,9 +261,9 @@ namespace coopsync::objects
     {
         auto& s = state();
         const int64_t h = lua.is_integer() ? lua.get_integer() : 0;
-        if (h > 0 && h < static_cast<int64_t>(s.handles.size()) && s.handles[static_cast<size_t>(h)].set)
+        if (h > 0 && h < static_cast<int64_t>(s.handles.size()) && s.handles[static_cast<size_t>(h)].w.set)
         {
-            s.handles[static_cast<size_t>(h)] = Weak{};
+            s.handles[static_cast<size_t>(h)] = Handle{};
             s.free.push_back(h);
         }
         return 0;
@@ -234,7 +292,8 @@ namespace coopsync::objects
         return 1;
     }
 
-    // CoopNativeFind(path) -> the object; nil when there is none; false when
+    // CoopNativeFind(path) -> the object; nil when there is none; nil, true
+    // while it is still being loaded; false when
     // the DLL cannot say (UE4SS' object tables not in use, a path that is not
     // plain ASCII): the caller asks the game as before.
     // Through the engine's own hash tables as UE4SS reads them, one lookup per
@@ -242,6 +301,30 @@ namespace coopsync::objects
     // one that is. StaticFindObject from Lua walked every object of the game
     // for a path that was not there, 12-16 ms each (2026-12-14, 1100 of them
     // in a quarter of an hour).
+    // An object still being loaded is "none", as the game's own lookup says:
+    // the tables have it from the moment it is made, its values come later
+    // (an actor of a map cell streaming in, a blueprint class loading).
+    // RF_NeedInitialization, RF_NeedLoad, RF_NeedPostLoad,
+    // RF_NeedPostLoadSubobjects.
+    constexpr int32_t kLoading = 0x200 | 0x400 | 0x1000 | 0x2000;
+    // The object's own flags are not enough: a blueprint class loses them before
+    // its functions do. Such a class was given out, an actor made of it, and
+    // the game called a function that was not there yet: the guest crashed
+    // (twice in one drop test, 2026-12-19, at address 0). The engine's internal
+    // flags stay on every object of a package until all of it is in, and its
+    // own lookup leaves those out: AsyncLoading, the loader's first phase, and
+    // Async (made on the loader's thread). Read in the game 2026-12-19: 391
+    // classes loading at once, 15 times a class without flags of its own whose
+    // functions had them, every time with AsyncLoading set; none of the three
+    // left on any class once loaded, nor on 47000 other objects at rest.
+    constexpr int32_t kAsyncLoading = 0x08000000 | 0x00400000 | 0x04000000;
+
+    inline bool loading(UObject* o)
+    {
+        return (static_cast<int32_t>(static_cast<UObjectBase*>(o)->GetObjectFlags()) & kLoading) != 0 ||
+               o->HasAnyInternalFlags(static_cast<EInternalObjectFlags>(kAsyncLoading));
+    }
+
     inline int find(const RC::Lua& lua)
     {
         if (!lua.is_string())
@@ -269,6 +352,12 @@ namespace coopsync::objects
                 return 1;
             }
             UObject* o = FUObjectHashTables::StaticFindObjectByPath(nullptr, path.c_str(), false, true);
+            if (o && loading(o))
+            {
+                lua.set_nil();
+                lua.set_bool(true);
+                return 2;
+            }
             if (o) RC::LuaType::auto_construct_object(lua, o);
             else lua.set_nil();
         }
@@ -346,7 +435,7 @@ namespace coopsync::objects
     inline void reset()
     {
         auto& s = state();
-        s.handles.assign(1, Weak{});
+        s.handles.assign(1, Handle{});
         s.free.clear();
         s.firsts.clear();
         s.layouts.clear();

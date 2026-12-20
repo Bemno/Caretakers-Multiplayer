@@ -1099,7 +1099,7 @@ local function handle(msg)
         end
         return
     end
-    if doors.handle(msg) or ladders.handle(msg) or questworld.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg, puppet) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or voice.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) or placed.handle(msg) then return end
+    if doors.handle(msg) or ladders.handle(msg) or questworld.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg, puppet) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or voice.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) or placed.handle(msg) or require("fornet").handle(msg) then return end
 end
 
 local sectionCost, sectionAt = {}, os.time()
@@ -1213,6 +1213,8 @@ local worldModules = {
     { "peerinv", function() return peerinv.tick() end, "ryggsäck-fel" },
     { "peerpower", function() return peerpower.tick() end, "ström-fel" },
     { "placed", function() require("native").pump() return placed.tick() end, "placerat-fel" },
+    -- Code locks, portals, map marks and signal modules (meigrafd's modules).
+    { "fornet", function() return require("fornet").tick() end, "fork-fel" },
 }
 local WORLD_BUDGET = 4
 local worldTurn, worldNext = 0, 0
@@ -1248,7 +1250,7 @@ local function tick()
     -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
     -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
     if level == "Empty" then lastPosSent, posOffset, jitterPeak, posRelaxedAt = -100, nil, 0, nil posGap.lastRecv, posGap.lastSt = nil, nil end
-    if level == "Empty" then worldSince = nil posReady, posBuf = false, {} death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() voice.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() placed.reset() hostlost.reset() require("alone").reset() return end
+    if level == "Empty" then worldSince = nil posReady, posBuf = false, {} death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() voice.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() placed.reset() require("fornet").reset() hostlost.reset() require("alone").reset() return end
     worldSince = worldSince or realTime()
     updateSettle()
     timed("rapportnot", reportstate.tick)
@@ -1322,7 +1324,11 @@ end
 
 net.init(ioName)
 mods.init(net, log, props, ioName)
-require("native").init(log)
+-- log.lua is meigrafd's (native.lua and the modules from his fork write through it).
+require("log").sink = function(level, fmt, ...)
+    if level == "info" then return log(fmt, ...) end
+    return log(require("log").TAG[level] .. fmt, ...)
+end
 require("nullguard").init(log)
 log("native: DLL %s", require("native").liveOn and "laddad" or "saknas, ren Lua")
 log("laddad (%s), roll %s, sparplats %s, ansluter %s", ioName, tostring(cmdRole), tostring(slot), tostring(join))
@@ -1392,6 +1398,7 @@ require("alone").init(log, localPC, function() return role end, function() retur
 npc.boats = boat.list
 loading.init(log, localPC, console)
 mapicons.init(net, log, realTime)
+require("fornet").init(net, lobby, log, localPC)
 peerinv.init(net, log, localPC, realTime, boxes, console, function() return puppet end)
 boxes.skip = peerinv.isPuppetBox
 peerpower.init(net, log, localPC, realTime, function() return puppet end, peerinv, text, console)

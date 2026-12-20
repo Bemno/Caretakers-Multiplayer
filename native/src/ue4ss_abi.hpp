@@ -42,6 +42,8 @@ namespace RC
             RC_API auto set_number(double number) const -> void;
             RC_API auto set_bool(bool value) const -> void;
             RC_API auto set_nil() const -> void;
+            RC_API auto get_stack_size() const -> int32_t;
+            RC_API auto discard_value(int32_t force_index = 1) const -> void;
         };
     } // namespace LuaMadeSimple
 #endif
@@ -106,6 +108,9 @@ namespace RC::Unreal
     enum EObjectFlags : int32_t
     {
     };
+    enum EInternalObjectFlags : int32_t
+    {
+    };
     struct FWeakObjectPtr;
     namespace coopsync_access
     {
@@ -131,6 +136,13 @@ namespace RC::Unreal
         RC_API auto GetFunctionByNameInChain(const wchar_t* name) -> UFunction*;
         RC_API auto ProcessEvent(UFunction* function, void* params) -> void;
         RC_API auto GetPropertyByNameInChain(const wchar_t* name) -> FProperty*;
+        RC_API auto HasAnyInternalFlags(EInternalObjectFlags flags) -> bool;
+    };
+
+    class FFieldClass
+    {
+      public:
+        RC_API auto GetCastFlags() const -> uint64_t;
     };
 
     class FField
@@ -140,14 +152,38 @@ namespace RC::Unreal
 
       private:
         RC_API auto GetNext() -> FField*&;
+        RC_API auto GetClassPrivate() -> FFieldClass*&;
         friend struct coopsync_access::Fields;
     };
+
+    // The engine's string: an array of characters with the closing zero, in
+    // memory of the game's allocator.
+    class FString
+    {
+      public:
+        wchar_t* data;
+        int32_t num;
+        int32_t max;
+    };
+    class FOutputDevice;
 
     class FProperty : public FField
     {
       public:
         RC_API auto GetOffset_Internal() -> int32_t&;
         RC_API auto GetElementSize() -> int32_t&;
+        // A value's comparison and copy, the game's own (settings.hpp).
+        RC_API auto GetArrayDim() -> int32_t&;
+        RC_API auto HasAnyPropertyFlags(uint64_t flags) const -> bool;
+        RC_API auto Identical(const void* a, const void* b, uint32_t port_flags) -> bool;
+        RC_API auto InitializeValue(void* dest) const -> void;
+        RC_API auto CopyCompleteValue(void* dest, const void* src) const -> void;
+        RC_API auto DestroyValue(void* dest) const -> void;
+        // A value as text and back (proptext.hpp).
+        RC_API auto ExportTextItem_Direct(FString& out, const void* value, const void* default_value, UObject* parent, int32_t port_flags,
+                                          UObject* root) const -> void;
+        RC_API auto ImportText_Direct(const wchar_t* text, void* value, UObject* owner, int32_t port_flags, FOutputDevice* errors) const
+                -> const wchar_t*;
     };
 
     class UField : public UObject
@@ -163,6 +199,21 @@ namespace RC::Unreal
         RC_API auto InitializeStruct(void* dest, int32_t array_dim) const -> void;
         RC_API auto DestroyStruct(void* dest, int32_t array_dim) const -> void;
         RC_API auto GetStructureSize() const -> int32_t;
+    };
+
+    class UScriptStruct : public UStruct
+    {
+    };
+    template <typename T>
+    class TObjectPtr
+    {
+      public:
+        T* ptr;
+    };
+    class FStructProperty : public FProperty
+    {
+      public:
+        RC_API auto GetStruct() -> TObjectPtr<UScriptStruct>&;
     };
 
     // The game's allocator: what the game frees, or has filled, goes through it.
@@ -189,6 +240,7 @@ namespace RC::Unreal
       public:
         RC_API auto GetParmsSize() -> uint16_t&;
         RC_API auto RegisterPreHook(const UnrealScriptFunctionCallable& callback, void* data) -> int32_t;
+        RC_API auto RegisterPostHook(const UnrealScriptFunctionCallable& callback, void* data) -> int32_t;
         RC_API auto UnregisterHook(int32_t id) -> bool;
     };
 

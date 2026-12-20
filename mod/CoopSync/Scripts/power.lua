@@ -1405,6 +1405,66 @@ function M.np.hasTry()
     return M.np.tryKnown
 end
 
+-- Plugging the game's way without TryEstablishConnection (gone in Update 8),
+-- from meigrafd's fork 0.3.35 (tried there 2026-12-19: power and data cables,
+-- 9 to 34 points, short ones and hoses laid in a curve).
+-- One end in, the other wanted in a socket: the socket holding the cable is
+-- told the other socket and which end goes there (1 = A, 2 = B). Only when
+-- the free socket is free: the game throws out whatever sits in it.
+function M.np.plugLoose(cable, sockA, sockB, hereA, hereB)
+    local inA, inB = hereA == sockA and hereB == "-", hereB == sockB and hereA == "-"
+    if sockA == "-" or sockB == "-" or not (inA or inB) then return false end
+    local holds, free = findSocket(inA and sockA or sockB), findSocket(inA and sockB or sockA)
+    if not (holds and holds:IsValid() and free and free:IsValid()) then return false end
+    if free:IsSocketConnectedOrHasCable() == true or holds:IsValidConnection(free) ~= true then return false end
+    holds:SetCableConnection(free, inA and 2 or 1)
+    if not cable:IsValid() then return false end
+    local nowA, nowB = plugsOf(cable)
+    return nowA == sockA and nowB == sockB
+end
+
+-- The first end: a free helper socket (the own body's, or the cable's other
+-- socket) is told it holds this cable, plugs the end and forgets the cable
+-- again. It must forget: a socket still noting the cable threw it out when
+-- told to take the second end, and the game crashed.
+function M.np.plugFirst(cable, sock, other, side)
+    if not (sock and sock:IsValid()) or sock:IsSocketConnectedOrHasCable() ~= false then return false end
+    local h
+    for _, c in ipairs({ findSocket("@jag#" .. BODY_SOCKET) or false, other or false }) do
+        if c and c:IsValid() and c:GetAddress() ~= sock:GetAddress() and c:IsSocketConnectedOrHasCable() == false then h = c break end
+    end
+    if not h then return false end
+    local ok, err = pcall(function()
+        h.ConnectionCable = cable
+        h:SetCableConnection(sock, side)
+    end)
+    if h:IsValid() then h.ConnectionCable = nil end
+    if not ok then log("kabel: spelets inkoppling av en första ände: %s", tostring(err)) end
+    return ok
+end
+
+-- A cable with no end in, plugged the game's way whatever its length.
+function M.np.plugEnds(cable, sockA, sockB)
+    local hereA, hereB = plugsOf(cable)
+    if hereA ~= "-" or hereB ~= "-" or (sockA == "-" and sockB == "-") then return false end
+    local one = (sockA == "-") ~= (sockB == "-")
+    -- A mooring line with one end in is reeled in by the game.
+    if one and cable.bMooringCable == true then return false end
+    local sa, sb = sockA ~= "-" and findSocket(sockA) or nil, sockB ~= "-" and findSocket(sockB) or nil
+    if (sockA ~= "-" and not sa) or (sockB ~= "-" and not sb) then return false end
+    if sa and sb and (sb:IsSocketConnectedOrHasCable() ~= false or sa:IsValidConnection(sb) ~= true) then return false end
+    if not M.np.plugFirst(cable, sa or sb, sa and sb, sa and 1 or 2) or not cable:IsValid() then return false end
+    hereA, hereB = plugsOf(cable)
+    if sa and sb and not (hereA == sockA and hereB == sockB) then return M.np.plugLoose(cable, sockA, sockB, hereA, hereB) end
+    return hereA == sockA and hereB == sockB
+end
+
+function M.np.tryEnds(cable, sockA, sockB)
+    local ok, res = pcall(M.np.plugEnds, cable, sockA, sockB)
+    if not ok then log("kabel: inkoppling av ändarna: %s", tostring(res)) end
+    return ok and res == true
+end
+
 local function applyCable(cable, key, sockA, sockB, class, maxLen, len)
     applyingCable[key] = now() + 3
     local pc = cable:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
@@ -1509,6 +1569,17 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len)
             return
         end
     end
+    -- A cable of this game with one end in and the other plugged in at the
+    -- other: the game's own plug for a second end, before anything is moved.
+    if bothWanted and not isCopy then
+        local okG, plugged = pcall(M.np.plugLoose, cable, sockA, sockB, hereA, hereB)
+        if not okG then log("kabel %s: spelets inkoppling av en lös ände: %s", key, tostring(plugged)) end
+        if okG and plugged then
+            retries[key], follow[key] = nil, nil
+            log("kabel %s: lösa änden inkopplad genom spelet (SetCableConnection)", key)
+            return
+        end
+    end
     -- A loose end in the other player's hand is put at their puppet (left near
     -- our own pawn it gets plugged into our character); one lying loose is put
     -- where it lies there.
@@ -1545,6 +1616,8 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len)
     local okT, res
     if M.np.plugBoth(cable, sockA, sockB, isCopy) then
         okT, res = true, "ConnectCable"
+    elseif cable:IsValid() and M.np.tryEnds(cable, sockA, sockB) then
+        okT, res = true, "SetCableConnection"
     elseif M.np.hasTry() then
         okT, res = pcall(function() return cable:TryEstablishConnection(40) end)
     else
@@ -2643,6 +2716,7 @@ end
 
 M.findSocket, M.stateOf, M.keyOf, M.resolve = findSocket, stateOf, keyOf, resolve
 M.resolveKey = resolve
+M.keyOf = keyOf
 -- "<key>#<socket name>", as cables name sockets (placed.lua).
 function M.socketKeyOf(sock)
     local owner = sock:GetOwner()

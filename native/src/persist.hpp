@@ -26,6 +26,21 @@
 //     sender's world. What worked live (2026-12-17) was this, an empty record:
 //     the record reached the DLL only up to its first zero byte then.
 //
+//   CoopNativeSaveHas(subsystem, id)                -> true/false, or nil and a reason
+//     Has this world a record for a thing's PersistentUniqueId? Also for one the
+//     world has unloaded, or that stands where this game's player has not been
+//     yet: the subsystem's PersistentActors, zone -> id -> record, only looked
+//     through. The records go by the other id (save_ids.hpp). Seen in the game
+//     2026-12-19: a thing's record stays while it is unloaded and is gone at
+//     once when the thing is destroyed. Not found, though there: a thing built
+//     into a level that is not the main one, with an id below 2^33 (a lamp, a
+//     door); nobody can take those away.
+//
+//   CoopNativeSaveNames(subsystem, component)       -> how many, or nil and a reason
+//     Learns what SaveHas tells an unloaded thing by from those loaded now (the
+//     names of their save components), and from one just being unloaded (or 0). Asked first while the player was away
+//     from everything, SaveHas knew no cable there (2026-12-19).
+//
 // Tested live (user's game, 2026-12-17): a mounted cable made of its class at
 // its place on the boat (SpawnRuntimeActorFromClass, from Lua), then these
 // two, is the cable again, with its clamps, connected, and saved. Made from the
@@ -48,6 +63,7 @@
 // (ModulesConnectCable); the next new kind should come over without a new mod.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -55,8 +71,11 @@
 #include <initializer_list>
 #include <malloc.h>
 #include <string>
+#include <vector>
 
 #include "objects.hpp"
+#include "persist_rec.hpp"
+#include "save_ids.hpp"
 #include "ue4ss_abi.hpp"
 
 namespace coopsync::persist
@@ -95,7 +114,9 @@ namespace coopsync::persist
     struct State
     {
         coopsync::objects::Weak sub, record;
-        int recordSize = 0, idAt = -1;
+        int recordSize = 0, idAt = -1, nameAt = -1;
+        SaveIds ids;
+        std::vector<uint64_t> compNames; // the component names ids has (FName as it lies)
         Fn get, toBytes, props, restore, serialize;
     };
 
@@ -165,6 +186,7 @@ namespace coopsync::persist
             const int off = prop->GetOffset_Internal(), size = prop->GetElementSize();
             if (off < 0 || off + size > s.recordSize) continue;
             if (fd->GetName() == L"persistentId" && size == 8) s.idAt = off;
+            if (fd->GetName() == L"ActorName" && size == 8) s.nameAt = off;
         }
         read(sub, L"GetPersistentData", s.get, {{L"InComponent", 8}, {L"OutPersistentData", 0}, {L"ReturnValue", 1}});
         read(sub, L"GetPersistentDataAsByteArray", s.toBytes, {{L"PersistentData", 0}, {L"OutArray", 16}, {L"ReturnValue", 1}});
@@ -283,6 +305,10 @@ namespace coopsync::persist
     {
         const int64_t a = lua.is_integer() ? lua.get_integer() : 0;
         const int64_t c = lua.is_integer() ? lua.get_integer() : 0;
+        // 1: the record of the thing as it is now, written anew first. The
+        // stored one is the last save's: a signal chip's new program was not
+        // in it, and nothing was ever sent (2026-12-17, 21:23).
+        const bool fresh = (lua.is_integer() ? lua.get_integer() : 0) == 1;
         UObject* sub = object(a);
         UObject* comp = object(c);
         if (!sub || !comp) return fail(lua, "an object is gone");
@@ -301,7 +327,7 @@ namespace coopsync::persist
         // A thing placed since the last save has no record until the next
         // save writes it (a mounted cable just built: none two minutes later,
         // user's game 2026-12-17). The save's own call writes it now (0 ms).
-        if (!flag(get, at(s.get, L"ReturnValue")) && s.serialize.ok)
+        if ((fresh || !flag(get, at(s.get, L"ReturnValue"))) && s.serialize.ok)
         {
             auto* fSer = static_cast<UFunction*>(s.serialize.fn.get());
             UObject* owner = comp->GetOuterPrivate();
@@ -334,29 +360,6 @@ namespace coopsync::persist
         if (!arr->data || arr->num <= 0 || static_cast<size_t>(arr->num) > BYTES_MAX) return fail(lua, "the record is empty or too large");
         lua.set_string(reinterpret_cast<const char*>(arr->data), static_cast<size_t>(arr->num));
         return 1;
-    }
-
-    // Where the saved properties sit in the record's bytes. The game writes
-    // them last, as a byte array (int32 count, then the bytes), followed only
-    // by the record's uint16 version; its reader leaves them out of the
-    // struct (tested 2026-12-17: ByteData came back empty), so they are taken
-    // from the bytes. The longest array that ends there, or npos.
-    inline size_t props_at(const std::string_view rec, size_t& count)
-    {
-        count = 0;
-        if (rec.size() < 2 + 4 + 1) return std::string_view::npos;
-        const size_t end = rec.size() - 2;
-        for (size_t n = end - 4; n >= 1; --n)
-        {
-            int32_t len = 0;
-            std::memcpy(&len, rec.data() + end - n - 4, 4);
-            if (len == static_cast<int32_t>(n))
-            {
-                count = n;
-                return end - n;
-            }
-        }
-        return std::string_view::npos;
     }
 
     inline int apply_props(const RC::Lua& lua)
@@ -416,6 +419,134 @@ namespace coopsync::persist
         return 1;
     }
 
+    // TMap as the engine lays it out (TSet over TSparseArray): the elements,
+    // the bits of those in use (the first 128 inside, more in their own
+    // memory), then the free list and the hash, which are not needed here.
+    struct RawMap
+    {
+        const unsigned char* data;
+        int32_t num, max;
+        uint32_t bits[4];
+        const uint32_t* moreBits;
+        int32_t numBits, maxBits;
+
+        bool sane() const { return num >= 0 && num <= max && numBits == num && num < (1 << 24) && (num == 0 || data); }
+        bool used(int32_t i) const { return ((moreBits ? moreBits : bits)[i / 32] >> (i % 32)) & 1; }
+    };
+    static_assert(sizeof(RawMap) == 48);
+    constexpr int MAP_SIZE = 0x50;
+
+    // The map behind a property of the subsystem, or null.
+    inline const RawMap* map_at(UObject* sub, const wchar_t* name)
+    {
+        FProperty* p = sub->GetPropertyByNameInChain(name);
+        if (!p || p->GetElementSize() != MAP_SIZE || p->GetOffset_Internal() <= 0) return nullptr;
+        const auto* m = reinterpret_cast<const RawMap*>(reinterpret_cast<const unsigned char*>(sub) + p->GetOffset_Internal());
+        return m->sane() ? m : nullptr;
+    }
+
+    inline void component_name(UObject* c)
+    {
+        auto& s = state();
+        FName& name = c->GetNamePrivate();
+        uint64_t raw = 0;
+        std::memcpy(&raw, &name, 8);
+        if (std::find(s.compNames.begin(), s.compNames.end(), raw) != s.compNames.end()) return;
+        s.compNames.push_back(raw);
+        s.ids.component(name.ToString());
+    }
+
+    // The names the game gives its save components (five on 2026-12-19), from
+    // those that are loaded: id -> weak pointer.
+    inline void component_names(UObject* sub)
+    {
+        const RawMap* m = map_at(sub, L"CachedPersistentComponents");
+        if (!m) return;
+        constexpr size_t stride = 8 + 8 + 8;
+        for (int32_t i = 0; i < m->num; ++i)
+        {
+            if (!m->used(i)) continue;
+            UObject* c = reinterpret_cast<const FWeakObjectPtr*>(m->data + static_cast<size_t>(i) * stride + 8)->Get();
+            if (c) component_name(c);
+        }
+    }
+
+    // zone name -> runtime id -> record. The stride of an element: key, value,
+    // and the two numbers the set keeps with each. -1: not as expected.
+    inline int records_have(const RawMap& outer, uint64_t id)
+    {
+        const auto& s = state();
+        constexpr size_t zone = 8 + MAP_SIZE + 8;
+        const size_t item = static_cast<size_t>((8 + s.recordSize + 8 + 7) & ~7);
+        for (int32_t z = 0; z < outer.num; ++z)
+        {
+            if (!outer.used(z)) continue;
+            const auto& inner = *reinterpret_cast<const RawMap*>(outer.data + static_cast<size_t>(z) * zone + 8);
+            if (!inner.sane()) return -1;
+            for (int32_t i = 0; i < inner.num; ++i)
+            {
+                if (!inner.used(i)) continue;
+                const unsigned char* at = inner.data + static_cast<size_t>(i) * item;
+                uint64_t runtime = 0;
+                std::memcpy(&runtime, at, 8);
+                if ((runtime - id) >> 32) continue;
+                // The ids of things built into the levels are spread over 60
+                // bits: one this near is the thing's. Those made in play are
+                // counted up from 2^63, and some levels' are small: by name.
+                if (id >= (1ull << 33) && !(id >> 63)) return 1;
+                auto* name = reinterpret_cast<FName*>(const_cast<unsigned char*>(at + 8 + s.nameAt));
+                if (s.ids.same(id, runtime, name->ToString())) return 1;
+            }
+        }
+        return 0;
+    }
+
+    // What is loaded now: the world's name and its components'. Null when known.
+    inline const char* learn(UObject* sub)
+    {
+        auto& s = state();
+        if (s.compNames.empty())
+        {
+            UObject* world = sub->GetOuterPrivate();
+            UObject* package = world ? world->GetOuterPrivate() : nullptr;
+            if (!package) return "the world is not there";
+            s.ids.world(L"PersistentLevel" + world->GetNamePrivate().ToString() + package->GetNamePrivate().ToString());
+        }
+        component_names(sub);
+        return s.ids.ready() ? nullptr : "nothing saved is loaded yet";
+    }
+
+    inline int save_names(const RC::Lua& lua)
+    {
+        UObject* sub = object(lua.is_integer() ? lua.get_integer() : 0);
+        UObject* comp = object(lua.is_integer() ? lua.get_integer() : 0);
+        if (!sub) return fail(lua, "an object is gone");
+        if (const char* why = layouts(sub)) return fail(lua, why);
+        const char* why = learn(sub);
+        if (comp) component_name(comp);
+        if (why && !comp) return fail(lua, why);
+        lua.set_integer(static_cast<int64_t>(state().compNames.size()));
+        return 1;
+    }
+
+    inline int save_has(const RC::Lua& lua)
+    {
+        const int64_t a = lua.is_integer() ? lua.get_integer() : 0;
+        const int64_t id = lua.is_integer() ? lua.get_integer() : 0;
+        UObject* sub = object(a);
+        if (!sub) return fail(lua, "an object is gone");
+        if (id == 0) return fail(lua, "no save id");
+        if (const char* why = layouts(sub)) return fail(lua, why);
+        auto& s = state();
+        const RawMap* records = map_at(sub, L"PersistentActors");
+        if (!records || s.nameAt < 0) return fail(lua, "the game's records are not as expected");
+        if (const char* why = learn(sub)) return fail(lua, why);
+        const int found = records_have(*records, static_cast<uint64_t>(id));
+        if (found < 0) return fail(lua, "the game's records are not as expected");
+        lua.set_bool(found == 1);
+        return 1;
+    }
+
     inline void reset()
     {
         state() = State{};
@@ -426,5 +557,7 @@ namespace coopsync::persist
         lua.register_function("CoopNativeSaveBytes", &save_bytes);
         lua.register_function("CoopNativeApplyProps", &apply_props);
         lua.register_function("CoopNativeRestore", &restore);
+        lua.register_function("CoopNativeSaveHas", &save_has);
+        lua.register_function("CoopNativeSaveNames", &save_names);
     }
 } // namespace coopsync::persist

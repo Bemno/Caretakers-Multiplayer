@@ -194,23 +194,11 @@ namespace coopsync::live
         return reinterpret_cast<const unsigned char*>(field) - reinterpret_cast<const unsigned char*>(base);
     }
 
-    inline int track(const RC::Lua& lua)
+    // Watches a class from now on (see CoopNativeTrack). False: refused.
+    inline bool start(const std::wstring& name, int64_t index, int64_t anchor, int& slot, uint64_t& mark)
     {
         auto& s = state();
-        if (!lua.is_string())
-        {
-            lua.set_nil();
-            return 1;
-        }
-        const auto name8 = lua.get_string();
-        const std::wstring name(name8.begin(), name8.end());
-        const int64_t index = lua.is_integer() ? lua.get_integer() : 0;
-        const int64_t anchor = lua.is_integer() ? lua.get_integer() : 0;
-        if (index <= 0 || index > 0xFFFFFFFFll || anchor < 0x10000 || s.shutDown)
-        {
-            lua.set_nil();
-            return 1;
-        }
+        if (index <= 0 || index > 0xFFFFFFFFll || anchor < 0x10000 || s.shutDown) return false;
         if (!s.ready)
         {
             // Offsets from the anchor class (a UStruct and a UObject): the
@@ -224,8 +212,7 @@ namespace coopsync::live
             s.at = at;
             s.ready.store(true, std::memory_order_release);
         }
-        int slot = -1;
-        uint64_t mark;
+        slot = -1;
         {
             std::lock_guard lock{s.mu};
             const int n = s.count;
@@ -233,11 +220,7 @@ namespace coopsync::live
                 if (s.names[i] == static_cast<uint32_t>(index)) slot = i;
             if (slot < 0)
             {
-                if (n >= SLOTS)
-                {
-                    lua.set_nil();
-                    return 1;
-                }
+                if (n >= SLOTS) return false;
                 slot = n;
                 s.names[n] = static_cast<uint32_t>(index);
                 s.count.store(n + 1, std::memory_order_release);
@@ -266,6 +249,22 @@ namespace coopsync::live
                 s.live[b] |= 1u << slot;
             }
             s.liveCount = s.live.size();
+        }
+        return true;
+    }
+
+    inline int track(const RC::Lua& lua)
+    {
+        const bool named = lua.is_string();
+        const auto name8 = named ? lua.get_string() : std::string_view{};
+        const int64_t index = named && lua.is_integer() ? lua.get_integer() : 0;
+        const int64_t anchor = named && lua.is_integer() ? lua.get_integer() : 0;
+        int slot;
+        uint64_t mark;
+        if (!start(std::wstring(name8.begin(), name8.end()), index, anchor, slot, mark))
+        {
+            lua.set_nil();
+            return 1;
         }
         lua.set_integer(slot);
         lua.set_integer(static_cast<int64_t>(mark));

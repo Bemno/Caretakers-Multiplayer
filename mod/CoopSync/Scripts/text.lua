@@ -26,6 +26,7 @@ local S = {
         help_network = "Steam lets friends join over the internet. LAN is for players on the same network, or over a VPN such as Tailscale.",
         help_host_start = "Starts the chosen world and opens it to your friend. An empty slot starts a new world.",
         help_pick_slot = "Host this world. You return to the Host tab.",
+        ntc_queststep = "%s did a mission step that stays open in your list",
         help_pick_new = "An empty slot. Hosting it starts a new world here.",
         help_join_manual = "Type or paste (Ctrl+V) the host's IP address, Steam id or invite code, then Connect.",
         help_connect = "Joins the host written in the box above.",
@@ -161,6 +162,7 @@ no_friends = "No friends online", invite = "Invite %s", mods_differ = "Mods diff
         help_network = "Med Steam kan vänner ansluta över internet. LAN är för spelare på samma nätverk, eller via VPN som Tailscale.",
         help_host_start = "Startar den valda världen och öppnar den för din vän. En tom plats startar en ny värld.",
         help_pick_slot = "Var värd för den här världen. Du kommer tillbaka till fliken Värd.",
+        ntc_queststep = "%s gjorde ett uppdragssteg som står kvar som öppet i din lista",
         help_pick_new = "En tom plats. Startar du den blir det en ny värld här.",
         help_join_manual = "Skriv eller klistra in (Ctrl+V) värdens IP-adress, Steam-id eller inbjudningskod och tryck Anslut.",
         help_connect = "Ansluter till värden som står i rutan ovanför.",
@@ -296,6 +298,7 @@ no_friends = "Inga vänner online", invite = "Bjud in %s", mods_differ = "Moddar
         help_network = "Über Steam treten Freunde über das Internet bei. LAN ist für Spieler im selben Netzwerk oder über ein VPN wie Tailscale.",
         help_host_start = "Startet die gewählte Welt und öffnet sie für deinen Freund. Ein leerer Platz startet eine neue Welt.",
         help_pick_slot = "Diese Welt hosten. Du kehrst zum Tab Hosten zurück.",
+        ntc_queststep = "%s hat einen Missionsschritt erledigt, der bei dir offen bleibt",
         help_pick_new = "Ein leerer Platz. Hosten startet hier eine neue Welt.",
         help_join_manual = "IP-Adresse, Steam-ID oder Einladungscode des Hosts eingeben oder einfügen (Strg+V), dann Verbinden.",
         help_connect = "Tritt dem Host aus dem Feld darüber bei.",
@@ -407,6 +410,7 @@ no_friends = "Keine Freunde online", invite = "%s einladen", mods_differ = "Mods
         slots_host = "Mehrspieler: Welt über das Esc-Menü speichern", slots_guest = "Mehrspieler: der Host speichert die Welt",
     },
     fr = {
+        ntc_queststep = "%s a terminé une étape de mission qui reste ouverte dans ta liste",
         tab_friends = "Amis", tab_mods = "Mods", tab_about = "À propos",
         tab_host = "Héberger",
         tab_options = "Options",
@@ -543,6 +547,7 @@ no_friends = "Aucun ami en ligne", invite = "Inviter %s", mods_differ = "Mods di
         slots_host = "Multijoueur : sauvegarde le monde depuis le menu Échap", slots_guest = "Multijoueur : l'hôte sauvegarde le monde",
     },
     es = {
+        ntc_queststep = "%s completó un paso de misión que sigue abierto en tu lista",
         tab_friends = "Amigos", tab_mods = "Mods", tab_about = "Acerca de",
         tab_host = "Alojar",
         tab_options = "Opciones",
@@ -679,6 +684,7 @@ no_friends = "No hay amigos conectados", invite = "Invitar a %s", mods_differ = 
         slots_host = "Multijugador: guarda el mundo desde el menú Esc", slots_guest = "Multijugador: el anfitrión guarda el mundo",
     },
     pt = {
+        ntc_queststep = "%s concluiu uma etapa de missão que continua aberta na sua lista",
         tab_friends = "Amigos", tab_mods = "Mods", tab_about = "Sobre",
         tab_host = "Hospedar",
         tab_options = "Opções",
@@ -815,6 +821,7 @@ no_friends = "Nenhum amigo online", invite = "Convidar %s", mods_differ = "Mods 
         slots_host = "Multijogador: salve o mundo pelo menu Esc", slots_guest = "Multijogador: o anfitrião salva o mundo",
     },
     it = {
+        ntc_queststep = "%s ha completato un passo della missione che resta aperto nella tua lista",
         tab_friends = "Amici", tab_mods = "Mod", tab_about = "Info",
         tab_host = "Ospita",
         tab_options = "Opzioni",
@@ -951,6 +958,7 @@ no_friends = "Nessun amico online", invite = "Invita %s", mods_differ = "Le mod 
         slots_host = "Multigiocatore: salva il mondo dal menu Esc", slots_guest = "Multigiocatore: l'host salva il mondo",
     },
     pl = {
+        ntc_queststep = "%s wykonał krok misji, który na twojej liście nadal jest otwarty",
         tab_friends = "Znajomi", tab_mods = "Mody", tab_about = "O modzie",
         tab_host = "Hostuj",
         tab_options = "Opcje",
@@ -1087,6 +1095,7 @@ no_friends = "Brak znajomych online", invite = "Zaproś %s", mods_differ = "Mody
         slots_host = "Tryb wieloosobowy: zapisz świat w menu Esc", slots_guest = "Tryb wieloosobowy: host zapisuje świat",
     },
     ru = {
+        ntc_queststep = "%s выполнил шаг задания, который в вашем списке остаётся открытым",
         tab_friends = "Друзья", tab_mods = "Моды", tab_about = "О моде",
         tab_host = "Создать",
         tab_options = "Настройки",
@@ -1223,6 +1232,7 @@ no_friends = "Нет друзей в сети", invite = "Пригласить %
         slots_host = "Мультиплеер: сохраняй мир через меню Esc", slots_guest = "Мультиплеер: мир сохраняет хост",
     },
     uk = {
+        ntc_queststep = "%s виконав крок завдання, який у вашому списку лишається відкритим",
         tab_friends = "Друзі", tab_mods = "Моди", tab_about = "Про мод",
         tab_host = "Створити",
         tab_options = "Налаштування",
@@ -1359,6 +1369,7 @@ no_friends = "Немає друзів у мережі", invite = "Запроси
         slots_host = "Мультиплеєр: зберігай світ через меню Esc", slots_guest = "Мультиплеєр: світ зберігає хост",
     },
     fi = {
+        ntc_queststep = "%s teki tehtävän vaiheen, joka jää listallasi avoimeksi",
         tab_friends = "Kaverit", tab_mods = "Modit", tab_about = "Tietoja",
         tab_host = "Isännöi",
         tab_options = "Asetukset",
@@ -1495,6 +1506,7 @@ no_friends = "Ei kavereita paikalla", invite = "Kutsu %s", mods_differ = "Modit 
         slots_host = "Moninpeli: tallenna maailma Esc-valikosta", slots_guest = "Moninpeli: isäntä tallentaa maailman",
     },
     ja = {
+        ntc_queststep = "%s がミッションのステップを完了しましたが、あなたのリストでは未完了のままです",
         tab_friends = "フレンド", tab_mods = "Mod", tab_about = "情報",
         tab_host = "ホスト",
         tab_options = "オプション",
@@ -1631,6 +1643,7 @@ no_friends = "オンラインのフレンドはいません", invite = "%s を�
         slots_host = "マルチプレイ: Esc メニューからワールドを保存", slots_guest = "マルチプレイ: ワールドはホストが保存します",
     },
     zh = {
+        ntc_queststep = "%s 完成了一个任务步骤，但它在你的列表中仍显示为未完成",
         tab_friends = "好友", tab_mods = "模组", tab_about = "关于",
         tab_host = "主持",
         tab_options = "选项",

@@ -53,6 +53,7 @@ EXPORTS
     ?GetNamePrivate@UObjectBase@Unreal@RC@@QEAAAEAVFName@23@XZ
     ?GetObjectFlags@UObjectBase@Unreal@RC@@QEAAAEAW4EObjectFlags@23@XZ
     ?GetSuperStruct@UStruct@Unreal@RC@@QEAAAEAPEAV123@XZ
+    ?HasAnyInternalFlags@UObject@Unreal@RC@@QEAA_NW4EInternalObjectFlags@23@@Z
     ?InitializeStruct@UStruct@Unreal@RC@@QEBAXPEAXH@Z
     ?DestroyStruct@UStruct@Unreal@RC@@QEBAXPEAXH@Z
     ?GetStructureSize@UStruct@Unreal@RC@@QEBAHXZ
@@ -71,6 +72,7 @@ EXPORTS
     ?Locals@FFrame@Unreal@RC@@QEAAAEAPEAEXZ
     ?Object@FFrame@Unreal@RC@@QEAAAEAPEAVUObject@23@XZ
     ?RegisterPreHook@UFunction@Unreal@RC@@QEAAHAEBV?$function@$$A6AXAEAVUnrealScriptFunctionCallableContext@Unreal@RC@@PEAX@Z@std@@PEAX@Z
+    ?RegisterPostHook@UFunction@Unreal@RC@@QEAAHAEBV?$function@$$A6AXAEAVUnrealScriptFunctionCallableContext@Unreal@RC@@PEAX@Z@std@@PEAX@Z
     ?UnregisterHook@UFunction@Unreal@RC@@QEAA_NH@Z
     ?RegisterEndPlayPreCallback@Hook@Unreal@RC@@YA_KV?$function@$$A6AXAEAV?$TCallbackIterationData@X@Hook@Unreal@RC@@PEAVAActor@34@W4EEndPlayReason@34@@Z@std@@UFCallbackOptions@123@@Z
     ?RegisterProcessEventPostCallback@Hook@Unreal@RC@@YA_KV?$function@$$A6AXAEAV?$TCallbackIterationData@X@Hook@Unreal@RC@@PEAVUObject@34@PEAVUFunction@34@PEAX@Z@std@@UFCallbackOptions@123@@Z
@@ -80,3 +82,16 @@ EXPORTS
     ?StaticFindObjectByPath@FUObjectHashTables@Unreal@RC@@SAPEAVUObject@23@PEAVUClass@23@PEB_W_N2@Z
     ?ToString@FName@Unreal@RC@@QEAA?AV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@XZ
     ?UnregisterCallback@Hook@Unreal@RC@@YA_N_K@Z
+    ?GetArrayDim@FProperty@Unreal@RC@@QEAAAEAHXZ
+    ?HasAnyPropertyFlags@FProperty@Unreal@RC@@QEBA_N_K@Z
+    ?Identical@FProperty@Unreal@RC@@QEAA_NPEBX0I@Z
+    ?InitializeValue@FProperty@Unreal@RC@@QEBAXPEAX@Z
+    ?CopyCompleteValue@FProperty@Unreal@RC@@QEBAXPEAXPEBX@Z
+    ?DestroyValue@FProperty@Unreal@RC@@QEBAXPEAX@Z
+    ?discard_value@Lua@LuaMadeSimple@RC@@QEBAXH@Z
+    ?get_stack_size@Lua@LuaMadeSimple@RC@@QEBAHXZ
+    ?ExportTextItem_Direct@FProperty@Unreal@RC@@QEBAXAEAVFString@23@PEBX1PEAVUObject@23@H2@Z
+    ?ImportText_Direct@FProperty@Unreal@RC@@QEBAPEB_WPEB_WPEAXPEAVUObject@23@HPEAVFOutputDevice@23@@Z
+    ?GetStruct@FStructProperty@Unreal@RC@@QEAAAEAV?$TObjectPtr@VUScriptStruct@Unreal@RC@@@23@XZ
+    ?GetClassPrivate@FField@Unreal@RC@@AEAAAEAPEAVFFieldClass@23@XZ
+    ?GetCastFlags@FFieldClass@Unreal@RC@@QEBA_KXZ

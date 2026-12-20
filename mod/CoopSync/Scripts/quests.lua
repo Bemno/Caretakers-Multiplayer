@@ -22,6 +22,14 @@ local appliedTask = {}      -- "quest#task" -> true: task completed here on the 
 local otherTasks = {}       -- quest name -> { [task index] = true } done in the other game
 local lastPoll = -100
 local known                 -- quest name -> "status tasks", nil until the first read
+-- A step the other completed that the game keeps open here (its own logic
+-- runs it): noted on screen once if it is still open GRACE s later; a step
+-- the mission's logic reads from the world is completed here a little later
+-- by itself (meigrafd's questopen.lua, report 20261218-215834).
+local GRACE = 30
+local stillOpen = {}        -- "quest#task" -> { name, idx, at }
+local noted = {}            -- "quest#task" -> true: said once
+M.peerName = function() return "?" end
 
 local function read()
     local pc = localPC()
@@ -107,6 +115,9 @@ local function handleTask(name, idx)
         return tostring(sub:CompleteTask(localPC(), quest, idx))
     end)
     log("uppdrag %s: uppgift %d klar hos den andra, klaras här: %s", name, idx, ok and res or tostring(res))
+    if ok and res ~= "redan klar" and res ~= "finns inte här" and not noted[key] then
+        stillOpen[key] = { name = name, idx = idx, at = os.clock() }
+    end
     local okU, errU = pcall(unionDone, name)
     if not okU then log("uppdrag %s: %s", name, tostring(errU)) end
 end
@@ -130,9 +141,26 @@ function M.handle(msg)
     return true
 end
 
+local function checkOpen()
+    local t = os.clock()
+    for key, e in pairs(stillOpen) do
+        if t - e.at >= GRACE then
+            stillOpen[key] = nil
+            local okD, done = pcall(taskDone, e.name, e.idx)
+            if okD and not done and not noted[key] then
+                noted[key] = true
+                local who = M.peerName()
+                log("uppdrag %s: uppgift %d som %s gjort står kvar som öppen här, notis visad", e.name, e.idx, who)
+                pcall(require("notice").questStep, who)
+            end
+        end
+    end
+end
+
 function M.tick(t)
     if t - lastPoll < POLL_SECONDS then return end
     lastPoll = t
+    if next(stillOpen) then checkOpen() end
     local ok, now = pcall(read)
     if not ok then
         if known ~= false then log("uppdrag: gick inte att läsa (%s)", tostring(now)) end
@@ -177,6 +205,7 @@ end
 
 function M.reset()
     known, lastPoll, applied, appliedTask, questCache, otherTasks = nil, -100, {}, {}, {}, {}
+    stillOpen, noted = {}, {}
 end
 
 return M
