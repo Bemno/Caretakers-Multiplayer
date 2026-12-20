@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.76 — 2026-12-20
+
+Building a cable extender as guest no longer removes the host's extender nearby, along with all cables plugged into it. Still a beta for 2 players; feedback is very welcome.
+
+- Removal of a thing without a save id is never matched to a module or extender placed in the world
+
 ## 0.2.75 — 2026-12-20
 
 Joining a host with mods you lack installs them again without "Mod sync failed", and the mouse pointer no longer stays over the game after joining. Still a beta for 2 players; feedback is very welcome.

@@ -1668,6 +1668,10 @@ local function resolveIdent(id, pc, tag, x, y, z, quiet)
                 local apc = a:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
                 local aid = alive.of(apc) and idOf(apc)
                 local free = aid and not pairedLocal[aid] and not ownNew[aid]
+                -- A placed level actor has the same path id in both games, so the peer's
+                -- thing without one is never it: a guest's extender being built went as
+                -- id 0 and took the host's saved extender 8 m off, with its cables (20/12).
+                if free and isZero(id) and aid:find("_UAID_", 1, true) then free = false end
                 if alive.of(apc) and (free or (not aid and isZero(id))) and itemName(a) == item then
                     best, bestD = apc, d
                 end
