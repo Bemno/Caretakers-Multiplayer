@@ -1030,6 +1030,16 @@ local function updateSettle()
     if since >= SETTLE_MAX or (since >= SETTLE_MIN and pawnOk and t - calmSince >= CALM_SECONDS) then
         settledAt = t
         log("världen satt sig efter %.1f s (%s)", since, since >= SETTLE_MAX and "längsta väntan" or "lugnt i " .. CALM_SECONDS .. " s")
+        -- The Multiplayer window's mouse could stay over the game after a join: the
+        -- cursor showed and the mouse did not turn the view (user 2026-12-20).
+        pcall(function()
+            local pc = localPC()
+            if pc.bShowMouseCursor then
+                pc.bShowMouseCursor = false
+                StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary"):SetInputMode_GameOnly(pc, false)
+                log("muspekaren låg kvar från menyn, spelläge satt")
+            end
+        end)
     end
 end
 

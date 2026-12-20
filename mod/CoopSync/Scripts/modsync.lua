@@ -308,6 +308,13 @@ function M.handle(msg)
             state = "sending"
             log("mods: %s bytes offered", tostring(msg[5]))
         elseif cmd == "received" then
+            -- coopnet can report the same pack more than once: the first install took
+            -- the zip away and the others failed with "no pack received" over the
+            -- installed mods (user 2026-12-20, 3 x "pack is here" in one second).
+            if state == "installing" or state == "verifying" or state == "done" then
+                log("mods: pack reported again, already %s", state)
+                return true
+            end
             state, progress = "installing", nil
             log("mods: pack is here (%s), installing", tostring(msg[4]))
             net.send("modpack", "install", packHash or "")

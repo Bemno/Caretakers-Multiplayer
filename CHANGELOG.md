@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.75 — 2026-12-20
+
+Joining a host with mods you lack installs them again without "Mod sync failed", and the mouse pointer no longer stays over the game after joining. Still a beta for 2 players; feedback is very welcome.
+
+- Mod sync: a mod pack reported more than once no longer overwrites a finished install with "no pack received"
+- After the world has loaded, the game switches the mouse back to game mode if the menu's pointer is still showing
+
 ## 0.2.74 — 2026-12-20
 
 Code locks, portals, map marks and signal module settings are now shared, with code from meigrafd's fork (0.3.35), and the Multiplayer button works with a controller again. Still a beta for 2 players; feedback is very welcome.

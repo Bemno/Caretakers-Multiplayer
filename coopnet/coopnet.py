@@ -592,6 +592,11 @@ class Bridge:
                 return
             rx = self.rx_mods if is_mods else self.rx
             done = rx.feed(pkt)
+            # A chunk the host sends again after the pack was whole finished it
+            # again: three "received" in one second, and the second install found
+            # the zip gone (user 2026-12-20).
+            if done and is_mods and self.mod_received == done:
+                return
             if done and is_mods:
                 self.reported.pop(tid, None)
                 self.mod_received = done
