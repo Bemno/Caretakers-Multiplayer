@@ -8,6 +8,7 @@ local T = require("text")
 
 local net, log
 local own                  -- name -> { hash, size }: our own mods
+local waitingOwn, judge    -- the host's list came before our own
 local peerMan              -- guest: the host's mods, while the question stands
 local hostMods             -- guest: the host's mods for the Esc menu, until leaving
 local packHash             -- guest: the hash the host announced for its pack
@@ -157,6 +158,17 @@ local function compare(man)
     return #missing + #differ
 end
 
+judge = function()
+    if compare(peerMan) == 0 then
+        peerMan = nil
+        net.send("modok")
+        log("mods: the same on both sides")
+    else
+        state = "asking"
+        log("mods: %d missing, %d different, %d extra", #missing, #differ, #extra)
+    end
+end
+
 function M.pending()
     return state == "asking" and peerMan ~= nil and #missing + #differ > 0
 end
@@ -233,6 +245,7 @@ end
 function M.forget()
     hostMods = nil
     peerMan, packHash, askedAt, answeredAt, verifyAt = nil, nil, nil, nil, nil
+    waitingOwn = false
     missing, differ, extra = {}, {}, {}
     state, failure, failureKey, installed, progress = "idle", nil, nil, nil, nil
 end
@@ -287,6 +300,7 @@ function M.handle(msg)
         if cmd == "manifest" then
             own = parse(msg[4])
             log("mods: %d own mods", count(own))
+            if waitingOwn and peerMan then waitingOwn = false judge() end
             if state == "verifying" then M.checkInstalled() end
             if pendingHello then M.hostHello() end
         elseif cmd == "list" then
@@ -336,14 +350,15 @@ function M.handle(msg)
             if name ~= "Keybinds" then hostMods[#hostMods + 1] = name end   -- UE4SS's own, not a mod
         end
         table.sort(hostMods, function(a, b) return a:lower() < b:lower() end)
-        if compare(peerMan) == 0 then
-            peerMan = nil
-            net.send("modok")
-            log("mods: the same on both sides")
-        else
-            state = "asking"
-            log("mods: %d missing, %d different, %d extra", #missing, #differ, #extra)
+        -- modsync ticks only in a world, so on the title screen our own list was never
+        -- asked for: every host mod came out missing, and Install all sent them again (20/12).
+        if not own then
+            waitingOwn = true
+            net.send("modpack", "manifest")
+            log("mods: the host's list is here, waiting for our own")
+            return true
         end
+        judge()
         return true
     end
     if kind == "modhash" then

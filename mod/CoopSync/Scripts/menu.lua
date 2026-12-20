@@ -108,6 +108,7 @@ local function mousePos()
 end
 
 local cheatUntil = 0
+local mpAddr, cheatScan = nil, 0
 
 local function addClick(a, how)
     local t = os.clock()
@@ -761,6 +762,7 @@ local function renderMain(menu)
         local a = btn:GetAddress()
         ours[a] = function() openTab("host") end
         placeAddr[1], addrPlace[a] = a, 1
+        mpAddr = a
     end
     for _, t in ipairs(tail) do applySlot(root:AddChild(t.w), t.slot) end
 end
@@ -1188,6 +1190,7 @@ end
 
 -- Only live, shown ones: FindAllOf also returns the WidgetTree templates (see isLive).
 local function shutCheat()
+    local shut = false
     for _, w in ipairs(FindAllOf("BP_Dialog_Cheat_Maps_C") or {}) do
         if w:IsValid() and isLive(w) then
             local okV, inV = pcall(function() return w:IsInViewport() end)
@@ -1195,13 +1198,23 @@ local function shutCheat()
                 local okC = pcall(function() w.CancelBtn:Click() end)
                 if not okC then pcall(function() w:RemoveFromParent() end) end
                 log("meny: Developer maps stängd (%s)", okC and "Cancel" or "ur viewport")
+                shut = true
             end
         end
     end
+    return shut
 end
 
 -- Runs on the title screen only.
 function M.tick()
+    -- The cheat button is hidden, so Developer maps only opens from our Multiplayer button
+    -- through the menu's own handler. A controller's A went that way without any click
+    -- we heard (NosYaMx, 0.2.76): the dialog is then taken as the click.
+    local now = os.clock()
+    if now < cheatUntil or now - cheatScan >= 0.25 then
+        cheatScan = now
+        if shutCheat() and now >= cheatUntil and mpAddr and ours[mpAddr] then addClick(mpAddr, "Developer maps") end
+    end
     local menu = findMenu(win.addr ~= nil or win.openedAt ~= nil)
     friends.setActive(menu ~= nil and (page == "join" or page == "options" or page == "friend"))
     if not menu then
@@ -1220,7 +1233,6 @@ function M.tick()
             if not ok then log("menyfel: %s", tostring(err)) end
         end
     end
-    if os.clock() < cheatUntil then shutCheat() end
     pollValues(menu)
     pollMouse(menu)
     if hoverWas and helpOf[hoverWas] and helpOf[hoverWas] ~= win.help then

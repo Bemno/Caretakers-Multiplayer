@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.78 — 2026-12-20
+
+The Multiplayer button opens with a controller, joining a host with the same mods no longer asks to install them, and the bug report box no longer closes on the letter p. Still a beta for 2 players; feedback is very welcome.
+
+- Controller: pressing A on Multiplayer opened the game's hidden Developer maps dialog instead; that dialog is now closed and the Multiplayer window opened
+- Mod sync: on the title screen the guest compared before it had its own mod list, so every host mod looked missing; it now waits for its own list
+- Bug report box: P, Backspace and Enter are blocked in all of the game's key lists while the box is open, so typing them no longer closes the menu
+
 ## 0.2.77 — 2026-12-20
 
 Cables no longer pop out of cable extenders the guest builds, and the DLL now keeps watch of all the classes the mod asks for, with a fix from meigrafd's fork (0.3.36). Still a beta for 2 players; feedback is very welcome.

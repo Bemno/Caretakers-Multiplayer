@@ -334,17 +334,33 @@ end
 -- IA_Menu_Back. When the report box did not hold the keyboard itself, Backspace and P closed
 -- the menu mid-sentence (Zanek31 2026-12-07). Enter pressed the focused Back button the same
 -- way (Zanek31 2026-12-08). They are ignored while the page is open; Escape still closes it.
-local BLOCK_CTX = { IMC_Character_Action_Keyboard = true, IMC_Menu_Keyboard = true }
+-- Every mapping context, not only those two: "båtstopp" closed the menu at its p while the
+-- two were blocked (the user 2026-12-20, 0.2.77). Only what was switched here is put back.
 local BLOCK_KEYS = { BackSpace = true, P = true, Enter = true }
+local blocked = {}
 local function blockMenuKeys(on)
     local n = 0
-    for _, ctx in ipairs(FindAllOf("InputMappingContext") or {}) do
-        if ctx:IsValid() and BLOCK_CTX[ctx:GetFName():ToString()] then
-            local m = ctx.DefaultKeyMappings.Mappings
-            for i = 1, #m do
-                if BLOCK_KEYS[m[i].Key.KeyName:ToString()] then m[i].bShouldBeIgnored = on n = n + 1 end
+    if on then
+        for _, ctx in ipairs(FindAllOf("InputMappingContext") or {}) do
+            if ctx:IsValid() then
+                pcall(function()
+                    local m = ctx.DefaultKeyMappings.Mappings
+                    for i = 1, #m do
+                        if BLOCK_KEYS[m[i].Key.KeyName:ToString()] and not m[i].bShouldBeIgnored then
+                            m[i].bShouldBeIgnored = true
+                            blocked[#blocked + 1] = { ctx = ctx, i = i }
+                            n = n + 1
+                        end
+                    end
+                end)
             end
         end
+    else
+        for _, b in ipairs(blocked) do
+            pcall(function() if b.ctx:IsValid() then b.ctx.DefaultKeyMappings.Mappings[b.i].bShouldBeIgnored = false end end)
+            n = n + 1
+        end
+        blocked = {}
     end
     FindFirstOf("EnhancedInputLocalPlayerSubsystem"):RequestRebuildControlMappings(
         { bIgnoreAllPressedKeysUntilRelease = false, bForceImmediately = true, bNotifyUserSettings = false }, 0)
