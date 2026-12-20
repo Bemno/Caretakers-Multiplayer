@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.79 — 2026-12-20
+
+Mounted cables a guest lays no longer disappear after the host's autosave, and bug reports can be sent again after updating from the menu. Still a beta for 2 players; feedback is very welcome.
+
+- Mounted cables: when the host remade its copy of a guest's mounted cable, the old copy's removal was sent back and took the guest's own cable; it is no longer sent
+- coopnet: after an update's restart the old coopnet could quit just after the game started, and none ran for the session ("no answer from coopnet"); the mod now starts it again when its heartbeat is gone for 30 s
+
 ## 0.2.78 — 2026-12-20
 
 The Multiplayer button opens with a controller, joining a host with the same mods no longer asks to install them, and the bug report box no longer closes on the letter p. Still a beta for 2 players; feedback is very welcome.

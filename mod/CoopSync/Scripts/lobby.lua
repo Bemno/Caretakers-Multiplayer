@@ -393,17 +393,19 @@ end
 local COOPNET = [[ue4ss\Mods\CoopSync\coopnet\coopnet.exe]]
 local STEAM_DLL = [[..\..\..\Engine\Binaries\ThirdParty\Steamworks\Steamv164\Win64\steam_api64.dll]]
 
-local function coopnetAlive()
+local function coopnetAlive(within)
     local f = io.open(ioDir .. "coopnet.alive", "r")
     if not f then return false end
     local t = tonumber(f:read("*l") or "")
     f:close()
-    return t ~= nil and os.time() - t < 10
+    return t ~= nil and os.time() - t < (within or 10)
 end
 
 -- A normal start (no test bench) runs coopnet.exe next to the mod; it quits
 -- by itself when the game closes.
+local watchFrom             -- set once a normal start asked for coopnet
 function M.startCoopnet()
+    watchFrom = os.time() + 20
     if coopnetAlive() then log("coopnet körs redan") return end
     local f = io.open(COOPNET, "rb")
     if not f then log("coopnet.exe saknas") status("no_coopnet") return end
@@ -742,7 +744,20 @@ function M.guestReadyNow()
     if role == "host" and not sendState and not sentSinceHello then guestWaiting = true end
 end
 
+-- The coopnet seen at start can be the one of the game that just closed (an update's
+-- restart): it quit a moment later and none ran for the whole session, so reports
+-- said "no answer from coopnet" (NosYaMx, Linux, 0.2.78). Started again once its
+-- heartbeat is gone.
+local function watchCoopnet()
+    -- 30 s, not 10: a long pack or transfer may hold up its heartbeat, and two coopnets would fight.
+    if not watchFrom or os.time() < watchFrom or coopnetAlive(30) then return end
+    log("coopnet svarar inte (ingen puls), startas igen")
+    watchFrom = nil
+    M.startCoopnet()
+end
+
 function M.tick()
+    pcall(watchCoopnet)
     local level = levelName()
     if role and M.playerName ~= "" and (M.playerName ~= sentName or os.time() - lastNameSent >= 30) then
         sentName, lastNameSent = M.playerName, os.time()

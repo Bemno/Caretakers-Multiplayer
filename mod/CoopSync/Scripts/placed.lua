@@ -568,7 +568,16 @@ local function dropCopy(wire)
     native.unwatchEnd(c.tag)
     native.release(c.h)
     copies[key], byWire[wire] = nil, nil
-    if actor and actor:IsValid() then persist.destroy(actor) end
+    if actor and actor:IsValid() then
+        -- Our copy, made anew: its end is no removal. Sent as one, it took the owner's own
+        -- mounted cables after each autosave (the user 2026-12-20, 0.2.77).
+        pcall(function()
+            local spc = actor:GetComponentByClass(StaticFindObject("/Script/Voyage.VoyagePersistentActorComponent"))
+            local sid = spc and spc:IsValid() and spc.PersistentUniqueId
+            if sid and sid ~= 0 then props.suppressGone(tostring(sid)) end
+        end)
+        persist.destroy(actor)
+    end
     return true
 end
 
