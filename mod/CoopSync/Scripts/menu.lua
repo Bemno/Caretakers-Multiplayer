@@ -260,21 +260,28 @@ end
 -- download is verified there; quitting lets coopnet run the installer, which
 -- starts the game again through Steam.
 local upd = { version = nil, pct = nil, ready = false, failed = false, check = nil, checkAt = 0 }
+-- Asked when the Multiplayer window opens on a newer version, Yes installs straight
+-- through (user 2026-12-20). declined: the version answered No, not asked again.
+local ask = { declined = nil, install = false, quit = false, checkedAt = 0 }
+
+local function startDownload()
+    upd.pct, upd.failed = 0, false
+    net.send("update", "get")
+end
+
+local function quitToInstall()
+    log("uppdatering: avslutar för installation av %s", upd.version)
+    UEHelpers.GetKismetSystemLibrary():QuitGame(localPC(), localPC(), 0, false)
+end
 
 local function updateEntry(add)
     if not upd.version then return end
     if upd.ready then
-        add(T("update_restart", upd.version), function()
-            log("uppdatering: avslutar för installation av %s", upd.version)
-            UEHelpers.GetKismetSystemLibrary():QuitGame(localPC(), localPC(), 0, false)
-        end, "help_update")
+        add(T("update_restart", upd.version), quitToInstall, "help_update")
     elseif upd.pct then
         add(T("update_downloading", upd.pct), false, "help_update")
     else
-        add(T(upd.failed and "update_failed" or "update_to", upd.version), function()
-            upd.pct, upd.failed = 0, false
-            net.send("update", "get")
-        end, "help_update")
+        add(T(upd.failed and "update_failed" or "update_to", upd.version), startDownload, "help_update")
     end
 end
 
@@ -352,6 +359,10 @@ local function openTab(p)
     page = p
     friends.message = nil
     if p == "host" then
+        if not upd.version and os.time() - ask.checkedAt >= 60 then
+            ask.checkedAt = os.time()
+            net.send("update", "check")
+        end
         lobby.refresh()
         drafts.name = lobby.playerName
         net.send("steam", "lanip")
@@ -405,6 +416,16 @@ local function entries()
         return function() drafts.report, reportWhich, reportBack = "", which, back bugreport.reset() page = "report" end
     end
     if page == "main" then return e end
+    if page == "updateask" then
+        add(T("update_ask", upd.version), false)
+        add(T("update_yes", upd.version), function()
+            ask.install = true
+            if upd.ready then ask.quit = true elseif not upd.pct then startDownload() end
+            page = "host"
+        end, "help_update_yes")
+        add(T("update_no"), function() ask.declined = upd.version page = "host" end, "help_update_no").withPrev = true
+        return e
+    end
     -- On Host and Join as well as Options (user 2026-12-17).
     local function reportEntry(backTo)
         if bugreport.disabled() then return end
@@ -1083,7 +1104,9 @@ function M.handle(msg)
         log("uppdatering: %s %s", tostring(what), tostring(msg[4]))
         if what == "available" then upd.version, upd.check = msg[4], nil
         elseif what == "progress" then upd.pct = tonumber(msg[4]) or upd.pct
-        elseif what == "ready" then upd.ready, upd.pct = true, nil
+        elseif what == "ready" then
+            upd.ready, upd.pct = true, nil
+            if ask.install then ask.quit = true end
         elseif what == "latest" then upd.check = "latest"
         elseif what == "unavailable" then upd.check = "unavailable"
         elseif what == "error" and upd.version then upd.failed, upd.pct = true, nil
@@ -1194,6 +1217,15 @@ function M.tick()
         local ok, err = pcall(renderMain, menu)
         if not ok then log("meny-ritfel: %s", tostring(err)) end
         mainRendered = menu:GetAddress()
+    end
+    if ask.quit then
+        ask.quit = false
+        quitToInstall()
+        return
+    end
+    if upd.version and upd.version ~= ask.declined and not ask.install and win.addr
+        and (page == "host" or page == "join") then
+        page = "updateask"
     end
     local connecting = lobby.isConnecting()
     local d = window(menu, page ~= "main" or connecting)

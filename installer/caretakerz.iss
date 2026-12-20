@@ -50,7 +50,9 @@ Filename: "{#ModDir}\update.ini"; Section: "update"; Key: "version"; String: "{#
 
 [Run]
 ; The in-game updater runs this installer silently after the game has closed.
-Filename: "steam://rungameid/1783560"; Flags: shellexec nowait runasoriginaluser; Check: RestartGame
+; Started a few seconds after the installer: right after the game closed Steam still
+; counted it as running and said "game already running" (user 2026-12-20).
+Filename: "{cmd}"; Parameters: "/c ping -n 8 127.0.0.1 >nul & start """" steam://rungameid/1783560"; Flags: runhidden nowait runasoriginaluser; Check: RestartGame
 
 [Code]
 function RestartGame: Boolean;
@@ -58,10 +60,36 @@ begin
   Result := ExpandConstant('{param:RESTARTGAME|0}') = '1';
 end;
 
-// coopnet starts this installer and then exits; give it time to let go of its files.
-function InitializeSetup: Boolean;
+function GameRunning: Boolean;
+var
+  Locator, Wmi, Found: Variant;
 begin
-  if RestartGame then Sleep(3000);
+  Result := False;
+  try
+    Locator := CreateOleObject('WbemScripting.SWbemLocator');
+    Wmi := Locator.ConnectServer('.', 'root\CIMV2');
+    Found := Wmi.ExecQuery('SELECT ProcessId FROM Win32_Process WHERE Name = ''VoyageSteam-Win64-Shipping.exe'' OR Name = ''Voyage.exe'' OR Name = ''coopnet.exe''');
+    Result := Found.Count > 0;
+  except
+  end;
+end;
+
+// coopnet starts this installer and then exits; wait until the game and coopnet
+// are gone (at most a minute), so their files are free and Steam sees the game closed.
+function InitializeSetup: Boolean;
+var
+  I: Integer;
+begin
+  if RestartGame then
+  begin
+    Sleep(3000);
+    I := 0;
+    while GameRunning and (I < 120) do
+    begin
+      Sleep(500);
+      I := I + 1;
+    end;
+  end;
   Result := True;
 end;
 

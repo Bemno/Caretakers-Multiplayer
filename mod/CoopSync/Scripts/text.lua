@@ -133,6 +133,7 @@ no_friends = "No friends online", invite = "Invite %s", mods_differ = "Mods diff
         restart_to_switch = "Restart the game to switch between host and guest",
         update_to = "Update multiplayer to %s", update_downloading = "Downloading update %d %%",
         update_restart = "Restart and install %s", update_failed = "Update to %s failed, try again",
+        update_ask = "Version %s of multiplayer is available. Install it now?", update_yes = "Yes, install %s", update_no = "Not now", help_update_yes = "Downloads the update, closes the game and installs it; the game starts again by itself. Windows asks if the installer may make changes: answer Yes.", help_update_no = "Keeps this version. The update stays on Host and Join, and the next version is asked about again.",
         slots_host = "Multiplayer: save the world from the Esc menu", slots_guest = "Multiplayer: the host saves the world",
     },
     sv = {
@@ -268,6 +269,7 @@ no_friends = "Inga vänner online", invite = "Bjud in %s", mods_differ = "Moddar
         restart_to_switch = "Starta om spelet för att byta mellan värd och gäst",
         update_to = "Uppdatera multiplayer till %s", update_downloading = "Laddar ner uppdatering %d %%",
         update_restart = "Starta om och installera %s", update_failed = "Uppdatering till %s misslyckades, försök igen",
+        update_ask = "Version %s av multiplayer finns. Installera nu?", update_yes = "Ja, installera %s", update_no = "Inte nu", help_update_yes = "Laddar ner uppdateringen, stänger spelet och installerar; spelet startar igen av sig självt. Windows frågar om installern får göra ändringar: svara Ja.", help_update_no = "Behåller den här versionen. Uppdateringen finns kvar under Host och Join, och nästa version frågas om igen.",
     },
     de = {
         tab_friends = "Freunde", tab_mods = "Mods", tab_about = "Info",
@@ -401,6 +403,7 @@ no_friends = "Keine Freunde online", invite = "%s einladen", mods_differ = "Mods
         restart_to_switch = "Starte das Spiel neu, um zwischen Host und Gast zu wechseln",
         update_to = "Mehrspieler auf %s aktualisieren", update_downloading = "Lade Update %d %%",
         update_restart = "Neu starten und %s installieren", update_failed = "Update auf %s fehlgeschlagen, erneut versuchen",
+        update_ask = "Version %s des Mehrspielers ist verfügbar. Jetzt installieren?", update_yes = "Ja, %s installieren", update_no = "Nicht jetzt", help_update_yes = "Lädt das Update, schließt das Spiel und installiert es; das Spiel startet von selbst neu. Windows fragt, ob der Installer Änderungen vornehmen darf: mit Ja antworten.", help_update_no = "Behält diese Version. Das Update bleibt unter Host und Join, und bei der nächsten Version wird wieder gefragt.",
         slots_host = "Mehrspieler: Welt über das Esc-Menü speichern", slots_guest = "Mehrspieler: der Host speichert die Welt",
     },
     fr = {
@@ -536,6 +539,7 @@ no_friends = "Aucun ami en ligne", invite = "Inviter %s", mods_differ = "Mods di
         restart_to_switch = "Redémarre le jeu pour passer d'hôte à invité ou l'inverse",
         update_to = "Mettre à jour le multijoueur vers %s", update_downloading = "Téléchargement de la mise à jour %d %%",
         update_restart = "Redémarrer et installer %s", update_failed = "Échec de la mise à jour vers %s, réessaie",
+        update_ask = "La version %s du multijoueur est disponible. L'installer maintenant ?", update_yes = "Oui, installer %s", update_no = "Pas maintenant", help_update_yes = "Télécharge la mise à jour, ferme le jeu et l'installe ; le jeu redémarre tout seul. Windows demande si l'installateur peut apporter des modifications : répondez Oui.", help_update_no = "Garde cette version. La mise à jour reste dans Host et Join, et la question reviendra pour la prochaine version.",
         slots_host = "Multijoueur : sauvegarde le monde depuis le menu Échap", slots_guest = "Multijoueur : l'hôte sauvegarde le monde",
     },
     es = {
@@ -671,6 +675,7 @@ no_friends = "No hay amigos conectados", invite = "Invitar a %s", mods_differ = 
         restart_to_switch = "Reinicia el juego para cambiar entre anfitrión e invitado",
         update_to = "Actualizar multijugador a %s", update_downloading = "Descargando actualización %d %%",
         update_restart = "Reiniciar e instalar %s", update_failed = "Falló la actualización a %s, inténtalo de nuevo",
+        update_ask = "La versión %s del multijugador está disponible. ¿Instalarla ahora?", update_yes = "Sí, instalar %s", update_no = "Ahora no", help_update_yes = "Descarga la actualización, cierra el juego y la instala; el juego se vuelve a abrir solo. Windows pregunta si el instalador puede hacer cambios: responde Sí.", help_update_no = "Mantiene esta versión. La actualización sigue en Host y Join, y se volverá a preguntar con la próxima versión.",
         slots_host = "Multijugador: guarda el mundo desde el menú Esc", slots_guest = "Multijugador: el anfitrión guarda el mundo",
     },
     pt = {
@@ -806,6 +811,7 @@ no_friends = "Nenhum amigo online", invite = "Convidar %s", mods_differ = "Mods 
         restart_to_switch = "Reinicie o jogo para trocar entre anfitrião e convidado",
         update_to = "Atualizar multijogador para %s", update_downloading = "Baixando atualização %d %%",
         update_restart = "Reiniciar e instalar %s", update_failed = "Falha ao atualizar para %s, tente novamente",
+        update_ask = "A versão %s do multijogador está disponível. Instalar agora?", update_yes = "Sim, instalar %s", update_no = "Agora não", help_update_yes = "Baixa a atualização, fecha o jogo e a instala; o jogo abre de novo sozinho. O Windows pergunta se o instalador pode fazer alterações: responda Sim.", help_update_no = "Mantém esta versão. A atualização continua em Host e Join, e a próxima versão será perguntada de novo.",
         slots_host = "Multijogador: salve o mundo pelo menu Esc", slots_guest = "Multijogador: o anfitrião salva o mundo",
     },
     it = {
@@ -941,6 +947,7 @@ no_friends = "Nessun amico online", invite = "Invita %s", mods_differ = "Le mod 
         restart_to_switch = "Riavvia il gioco per passare da host a ospite o viceversa",
         update_to = "Aggiorna il multigiocatore a %s", update_downloading = "Download aggiornamento %d %%",
         update_restart = "Riavvia e installa %s", update_failed = "Aggiornamento a %s non riuscito, riprova",
+        update_ask = "La versione %s del multigiocatore è disponibile. Installarla ora?", update_yes = "Sì, installa %s", update_no = "Non ora", help_update_yes = "Scarica l'aggiornamento, chiude il gioco e lo installa; il gioco si riavvia da solo. Windows chiede se il programma di installazione può apportare modifiche: rispondi Sì.", help_update_no = "Mantiene questa versione. L'aggiornamento resta in Host e Join, e per la prossima versione verrà chiesto di nuovo.",
         slots_host = "Multigiocatore: salva il mondo dal menu Esc", slots_guest = "Multigiocatore: l'host salva il mondo",
     },
     pl = {
@@ -1076,6 +1083,7 @@ no_friends = "Brak znajomych online", invite = "Zaproś %s", mods_differ = "Mody
         restart_to_switch = "Uruchom grę ponownie, aby przełączyć się między hostem a gościem",
         update_to = "Zaktualizuj tryb wieloosobowy do %s", update_downloading = "Pobieranie aktualizacji %d %%",
         update_restart = "Uruchom ponownie i zainstaluj %s", update_failed = "Aktualizacja do %s nie powiodła się, spróbuj ponownie",
+        update_ask = "Dostępna jest wersja %s trybu wieloosobowego. Zainstalować teraz?", update_yes = "Tak, zainstaluj %s", update_no = "Nie teraz", help_update_yes = "Pobiera aktualizację, zamyka grę i ją instaluje; gra uruchomi się sama. Windows zapyta, czy instalator może wprowadzić zmiany: odpowiedz Tak.", help_update_no = "Zostawia tę wersję. Aktualizacja zostaje w Host i Join, a przy następnej wersji pytanie pojawi się znowu.",
         slots_host = "Tryb wieloosobowy: zapisz świat w menu Esc", slots_guest = "Tryb wieloosobowy: host zapisuje świat",
     },
     ru = {
@@ -1211,6 +1219,7 @@ no_friends = "Нет друзей в сети", invite = "Пригласить %
         restart_to_switch = "Перезапусти игру, чтобы сменить роль хоста и гостя",
         update_to = "Обновить мультиплеер до %s", update_downloading = "Загрузка обновления %d %%",
         update_restart = "Перезапустить и установить %s", update_failed = "Не удалось обновить до %s, попробуй ещё раз",
+        update_ask = "Доступна версия %s мультиплеера. Установить сейчас?", update_yes = "Да, установить %s", update_no = "Не сейчас", help_update_yes = "Скачивает обновление, закрывает игру и устанавливает его; игра запустится сама. Windows спросит, разрешить ли установщику вносить изменения: ответьте Да.", help_update_no = "Оставляет эту версию. Обновление остаётся в Host и Join, о следующей версии спросим снова.",
         slots_host = "Мультиплеер: сохраняй мир через меню Esc", slots_guest = "Мультиплеер: мир сохраняет хост",
     },
     uk = {
@@ -1346,6 +1355,7 @@ no_friends = "Немає друзів у мережі", invite = "Запроси
         restart_to_switch = "Перезапусти гру, щоб змінити роль хоста й гостя",
         update_to = "Оновити мультиплеєр до %s", update_downloading = "Завантаження оновлення %d %%",
         update_restart = "Перезапустити й встановити %s", update_failed = "Не вдалося оновити до %s, спробуй ще раз",
+        update_ask = "Доступна версія %s мультиплеєра. Встановити зараз?", update_yes = "Так, встановити %s", update_no = "Не зараз", help_update_yes = "Завантажує оновлення, закриває гру та встановлює його; гра запуститься сама. Windows запитає, чи дозволити інсталятору вносити зміни: відповідайте Так.", help_update_no = "Залишає цю версію. Оновлення лишається в Host і Join, про наступну версію запитаємо знову.",
         slots_host = "Мультиплеєр: зберігай світ через меню Esc", slots_guest = "Мультиплеєр: світ зберігає хост",
     },
     fi = {
@@ -1481,6 +1491,7 @@ no_friends = "Ei kavereita paikalla", invite = "Kutsu %s", mods_differ = "Modit 
         restart_to_switch = "Käynnistä peli uudelleen vaihtaaksesi isännän ja vieraan välillä",
         update_to = "Päivitä moninpeli versioon %s", update_downloading = "Ladataan päivitystä %d %%",
         update_restart = "Käynnistä uudelleen ja asenna %s", update_failed = "Päivitys versioon %s epäonnistui, yritä uudelleen",
+        update_ask = "Moninpelin versio %s on saatavilla. Asennetaanko nyt?", update_yes = "Kyllä, asenna %s", update_no = "Ei nyt", help_update_yes = "Lataa päivityksen, sulkee pelin ja asentaa sen; peli käynnistyy itsestään uudelleen. Windows kysyy, saako asennusohjelma tehdä muutoksia: vastaa Kyllä.", help_update_no = "Pitää tämän version. Päivitys jää Host- ja Join-sivuille, ja seuraavasta versiosta kysytään taas.",
         slots_host = "Moninpeli: tallenna maailma Esc-valikosta", slots_guest = "Moninpeli: isäntä tallentaa maailman",
     },
     ja = {
@@ -1616,6 +1627,7 @@ no_friends = "オンラインのフレンドはいません", invite = "%s を�
         restart_to_switch = "ホストとゲストを切り替えるにはゲームを再起動してください",
         update_to = "マルチプレイを %s に更新", update_downloading = "アップデートをダウンロード中 %d %%",
         update_restart = "再起動して %s をインストール", update_failed = "%s への更新に失敗しました。もう一度お試しください",
+        update_ask = "マルチプレイのバージョン %s が利用できます。今すぐインストールしますか？", update_yes = "はい、%s をインストール", update_no = "今はしない", help_update_yes = "アップデートをダウンロードし、ゲームを閉じてインストールします。ゲームは自動で再起動します。Windows がインストーラーによる変更を許可するか尋ねたら「はい」を選んでください。", help_update_no = "このバージョンのままにします。アップデートは Host と Join に残り、次のバージョンでまた確認します。",
         slots_host = "マルチプレイ: Esc メニューからワールドを保存", slots_guest = "マルチプレイ: ワールドはホストが保存します",
     },
     zh = {
@@ -1751,6 +1763,7 @@ no_friends = "没有在线好友", invite = "邀请 %s", mods_differ = "模组�
         restart_to_switch = "要在主机和客人之间切换，请重启游戏",
         update_to = "将多人游戏更新到 %s", update_downloading = "正在下载更新 %d %%",
         update_restart = "重启并安装 %s", update_failed = "更新到 %s 失败，请重试",
+        update_ask = "多人模式 %s 版本可用。现在安装吗？", update_yes = "是，安装 %s", update_no = "暂不", help_update_yes = "下载更新，关闭游戏并安装；游戏会自动重新启动。Windows 询问是否允许安装程序进行更改时：请选择“是”。", help_update_no = "保留当前版本。更新仍在 Host 和 Join 中，下一个版本时会再次询问。",
         slots_host = "多人游戏: 在 Esc 菜单中保存世界", slots_guest = "多人游戏: 由主机保存世界",
     },
 }

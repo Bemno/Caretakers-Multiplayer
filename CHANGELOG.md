@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.73 — 2026-12-20
+
+Opening Multiplayer now asks whether to install a new version, and the game starts again by itself after updating. Still a beta for 2 players; feedback is very welcome.
+
+- Multiplayer checks for a new version each time it opens. If there is one, you are asked: Yes downloads it, closes the game, installs and starts the game again; Not now keeps your version and does not ask again for that one (the Update button stays on Host and Join)
+- After updating, the game no longer fails to start with Steam's "game already running": the installer waits until the game has fully closed
+
 ## 0.2.72 — 2026-12-20
 
 The barge turns again when a jet ski or gyrocopter is tied to it with a mooring line. Still a beta for 2 players; feedback is very welcome.
