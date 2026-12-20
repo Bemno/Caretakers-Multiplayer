@@ -43,7 +43,7 @@ namespace coopsync::fields
 
     constexpr int PAIRS = 6;        // 12 values: see live.hpp, EVENTS
     constexpr int FIELD_MAX = 64;   // bytes of one field
-    constexpr size_t WATCHES = 8;
+    constexpr size_t WATCHES = 32;  // the mod has 7 (cables 3, modules, builders, racks, pods; 2026-12-20)
 
     struct Field
     {
@@ -148,7 +148,7 @@ namespace coopsync::fields
     inline void take_events(Watch& w)
     {
         auto& s = coopsync::live::state();
-        const uint32_t bit = 1u << w.slot;
+        const auto bit = static_cast<size_t>(w.slot);
         std::vector<coopsync::live::Event> got;
         bool lost;
         {
@@ -159,7 +159,7 @@ namespace coopsync::fields
                 for (uint64_t m = w.mark + 1; m <= s.mark; ++m)
                 {
                     const auto& e = s.ring[m % coopsync::live::RING];
-                    if (e.mark == m && (e.slots & bit)) got.push_back(e);
+                    if (e.mark == m && e.slots.test(bit)) got.push_back(e);
                 }
             w.mark = s.mark;
         }
@@ -172,7 +172,7 @@ namespace coopsync::fields
         for (const auto& e : got)
         {
             w.seen.erase(e.obj);
-            if (e.gone || !coopsync::live::alive(e, bit)) continue;
+            if (e.gone || !coopsync::live::alive(e, w.slot)) continue;
             Seen& n = w.seen[e.obj];
             n.obj.hold(static_cast<const UObject*>(e.obj));
             n.told = false;

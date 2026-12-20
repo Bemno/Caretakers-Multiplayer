@@ -28,9 +28,19 @@
 // thread) and, for a delete, look the address up; everything else is under one
 // lock. The deleted object itself is never read: its class may be gone
 // already.
+//
+// How many classes: the mod's modules ask for some 40 class names between
+// them (35 in a guest's game right after joining, 2026-12-20), and a slot is
+// never given back. With 32 slots the last ones asked got none: at a guest
+// the builders of the level's cables (levelmade.lua), the switches and the
+// loose pieces, which were then walked with FindObjects at every ask. So
+// there are 256, a bit set of four words in each change kept, and the class
+// names are found by a hash table, so an object made costs one lookup per
+// class in its chain however many are watched.
 #pragma once
 
 #include <atomic>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -44,7 +54,9 @@ namespace coopsync::live
 {
     using namespace RC::Unreal;
 
-    constexpr int SLOTS = 32;
+    constexpr int SLOTS = 256;
+    constexpr uint32_t CELLS = 1024;   // the names' hash table: a power of two, at most a quarter full
+    using Mask = std::bitset<SLOTS>;
     constexpr size_t RING = 16384;     // changes kept across all watched classes
     // Pairs per call: 2 + 12 values. A C function may count on 20 free
     // stack slots (LUA_MINSTACK), and pushing an object takes a few more for
@@ -57,7 +69,7 @@ namespace coopsync::live
     {
         const UObjectBase* obj = nullptr;
         int32_t index = -1;
-        uint32_t slots = 0;
+        Mask slots;
         uint64_t mark = 0;
         bool gone = false;
     };
@@ -70,11 +82,13 @@ namespace coopsync::live
     struct State
     {
         std::mutex mu;
-        std::atomic<uint32_t> names[SLOTS]{};
+        // name index << 32 | slot + 1, 0 = free; written once under mu, read
+        // by the listeners on any thread. A name is never taken out.
+        std::atomic<uint64_t> cells[CELLS]{};
         std::atomic<int> count{0};
         std::atomic<bool> ready{false};
         Offsets at;                                    // written once before ready
-        std::unordered_map<const UObjectBase*, uint32_t> live;
+        std::unordered_map<const UObjectBase*, Mask> live;
         std::atomic<size_t> liveCount{0};
         std::vector<Event> ring = std::vector<Event>(RING);
         uint64_t mark = 0;
@@ -94,27 +108,38 @@ namespace coopsync::live
         return *reinterpret_cast<const T*>(reinterpret_cast<const unsigned char*>(base) + at);
     }
 
+    inline uint32_t cell_of(uint32_t name) { return (name * 0x9E3779B1u) >> 22; }   // 10 bits: CELLS
+
+    // The slot watching this name, or -1.
+    inline int slot_of(const State& s, uint32_t name)
+    {
+        for (uint32_t i = cell_of(name);; i = (i + 1) & (CELLS - 1))
+        {
+            const uint64_t c = s.cells[i].load(std::memory_order_acquire);
+            if (c == 0) return -1;
+            if (static_cast<uint32_t>(c >> 32) == name) return static_cast<int>(c & 0xFFFFFFFFu) - 1;
+        }
+    }
+
     // The watched slots the object's class or one of its supers is named for.
-    inline uint32_t slots_of(const UObjectBase* o)
+    inline Mask slots_of(const UObjectBase* o)
     {
         auto& s = state();
-        const int n = s.count.load(std::memory_order_acquire);
-        if (n == 0) return 0;
+        Mask mask;
+        if (s.count.load(std::memory_order_acquire) == 0) return mask;
         const Offsets& at = s.at;
-        if (read<uint32_t>(o, at.flags) & BANNED) return 0;
-        uint32_t mask = 0;
+        if (read<uint32_t>(o, at.flags) & BANNED) return mask;
         const void* c = read<const void*>(o, at.cls);
         for (int depth = 0; c && depth < DEPTH; ++depth)
         {
-            const uint32_t name = read<uint32_t>(c, at.name);
-            for (int i = 0; i < n; ++i)
-                if (s.names[i].load(std::memory_order_relaxed) == name) mask |= 1u << i;
+            const int slot = slot_of(s, read<uint32_t>(c, at.name));
+            if (slot >= 0) mask.set(static_cast<size_t>(slot));
             c = read<const void*>(c, at.super);
         }
         return mask;
     }
 
-    inline void push(State& s, const UObjectBase* o, int32_t index, uint32_t slots, bool gone)
+    inline void push(State& s, const UObjectBase* o, int32_t index, const Mask& slots, bool gone)
     {
         ++s.mark;
         s.ring[s.mark % RING] = Event{o, index, slots, s.mark, gone};
@@ -127,8 +152,8 @@ namespace coopsync::live
         {
             auto& s = state();
             if (!object || !s.ready.load(std::memory_order_acquire)) return;
-            const uint32_t m = slots_of(object);
-            if (!m) return;
+            const Mask m = slots_of(object);
+            if (m.none()) return;
             std::lock_guard lock{s.mu};
             s.live[object] = m;
             s.liveCount = s.live.size();
@@ -157,7 +182,7 @@ namespace coopsync::live
             std::lock_guard lock{s.mu};
             auto it = s.live.find(object);
             if (it == s.live.end()) return;
-            const uint32_t m = it->second;
+            const Mask m = it->second;
             s.live.erase(it);
             s.liveCount = s.live.size();
             push(s, object, index, m, true);
@@ -216,13 +241,15 @@ namespace coopsync::live
         {
             std::lock_guard lock{s.mu};
             const int n = s.count;
-            for (int i = 0; i < n; ++i)
-                if (s.names[i] == static_cast<uint32_t>(index)) slot = i;
+            const auto wanted = static_cast<uint32_t>(index);
+            slot = slot_of(s, wanted);
             if (slot < 0)
             {
                 if (n >= SLOTS) return false;
                 slot = n;
-                s.names[n] = static_cast<uint32_t>(index);
+                uint32_t i = cell_of(wanted);
+                while (s.cells[i].load(std::memory_order_relaxed) != 0) i = (i + 1) & (CELLS - 1);
+                s.cells[i].store(static_cast<uint64_t>(wanted) << 32 | static_cast<uint32_t>(n + 1), std::memory_order_release);
                 s.count.store(n + 1, std::memory_order_release);
             }
             mark = s.mark;
@@ -246,7 +273,7 @@ namespace coopsync::live
             for (UObject* o : found)
             {
                 const auto* b = static_cast<const UObjectBase*>(o);
-                s.live[b] |= 1u << slot;
+                s.live[b].set(static_cast<size_t>(slot));
             }
             s.liveCount = s.live.size();
         }
@@ -271,14 +298,14 @@ namespace coopsync::live
         return 2;
     }
 
-    inline bool alive(const Event& e, uint32_t bit)
+    inline bool alive(const Event& e, int slot)
     {
         FUObjectItem* item = FUObjectArray::IndexToObject(e.index);
         if (!item) return false;
         UObject* o = item->GetUObject();
         if (static_cast<const UObjectBase*>(o) != e.obj) return false;
         if (item->IsUnreachable() || item->IsPendingKill()) return false;
-        return (slots_of(e.obj) & bit) != 0;
+        return slots_of(e.obj).test(static_cast<size_t>(slot));
     }
 
     inline int events(const RC::Lua& lua)
@@ -291,7 +318,7 @@ namespace coopsync::live
             lua.set_nil();
             return 1;
         }
-        const uint32_t bit = 1u << slot;
+        const auto bit = static_cast<size_t>(slot);
         Event got[EVENTS];
         int n = 0;
         uint64_t upTo;
@@ -307,7 +334,7 @@ namespace coopsync::live
                 {
                     const Event& e = s.ring[m % RING];
                     upTo = m;
-                    if (e.mark == m && (e.slots & bit)) got[n++] = e;
+                    if (e.mark == m && e.slots.test(bit)) got[n++] = e;
                     if (n == EVENTS) break;
                 }
             }
@@ -323,7 +350,7 @@ namespace coopsync::live
                 lua.set_integer(2);
                 lua.set_integer(reinterpret_cast<int64_t>(got[i].obj));
             }
-            else if (alive(got[i], bit))
+            else if (alive(got[i], static_cast<int>(slot)))
             {
                 lua.set_integer(1);
                 RC::LuaType::auto_construct_object(lua, const_cast<UObject*>(static_cast<const UObject*>(got[i].obj)));

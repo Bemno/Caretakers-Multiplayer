@@ -306,11 +306,23 @@ local function removeFrom(s, addr)
     s.list[n], s.addrs[n], s.pos[addr] = nil, nil, nil
 end
 
+-- The DLL watches up to 256 classes (live.hpp) and the mod asks for some 40.
+-- With 32 the last ones asked were refused, and nothing said so: a guest's
+-- game walked the switches and the loose pieces with FindObjects at every
+-- ask and did not hear of the level's builders (2026-12-20). A refusal is an
+-- error line now, once per class.
+local refused = {}
+local function noSlot(className)
+    if refused[className] then return end
+    refused[className] = true
+    log.error("native: the DLL does not watch %s (no slot left), its objects are walked or not heard of", className)
+end
+
 local function startSet(className)
     local idx, a = nameIndex(className), anchor()
     if not (idx and a) then return nil end
     local slot, mark = CoopNativeTrack(className, idx, a)
-    if not slot then return false end
+    if not slot then noSlot(className) return false end
     local s = { slot = slot, mark = mark, list = {}, addrs = {}, pos = {}, version = newVersion() }
     for _, o in ipairs(FindObjects(0, className, "", 0, M.LIVE_BANNED, false) or {}) do addTo(s, o) end
     if not liveNoted then
@@ -385,7 +397,8 @@ function M.follow(className)
     local idx, a = nameIndex(className), anchor()
     if not (idx and a) then return nil end
     local slot, mark = CoopNativeTrack(className, idx, a)
-    return slot and { class = className, slot = slot, mark = mark } or nil
+    if not slot then noSlot(className) return nil end
+    return { class = className, slot = slot, mark = mark }
 end
 
 function M.made(f)

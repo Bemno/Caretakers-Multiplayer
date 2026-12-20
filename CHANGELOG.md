@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.77 — 2026-12-20
+
+Cables no longer pop out of cable extenders the guest builds, and the DLL now keeps watch of all the classes the mod asks for, with a fix from meigrafd's fork (0.3.36). Still a beta for 2 players; feedback is very welcome.
+
+- Building: the placement preview that the game removes when a blueprint is placed is no longer sent as a removal; it took the other player's copy of the new extender, so cables plugged into it popped out
+- DLL (meigrafd): 256 watched classes instead of 32, so the last ones the mod asks for are no longer silently left out; a refused class is now logged
+
 ## 0.2.76 — 2026-12-20
 
 Building a cable extender as guest no longer removes the host's extender nearby, along with all cables plugged into it. Still a beta for 2 players; feedback is very welcome.

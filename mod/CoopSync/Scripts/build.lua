@@ -613,6 +613,7 @@ local function poll()
                     net.send("bp", f.key, f.item, string.format("%.1f", f.loc.X), string.format("%.1f", f.loc.Y),
                         string.format("%.1f", f.loc.Z), string.format("%.2f", f.rot.Yaw), table.unpack(f.mount))
                     log("bygge: ny blueprint %s (%s, id %s)", path, f.item, f.key)
+                    props.placedBlueprint(f.item)
                 end
             end
         end

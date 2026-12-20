@@ -394,6 +394,12 @@ local function onEndPlay(ctx, reason)
     goneQueue[#goneQueue + 1] = g
 end
 
+local blueprintAt = {}   -- short item name -> when a blueprint of it was placed here
+function M.placedBlueprint(item)
+    local short = tostring(item):match("([^%./]+)$")
+    if short then blueprintAt[short] = now() end
+end
+
 local function flushGone()
     for i = #reloadWait, 1, -1 do
         local g = reloadWait[i]
@@ -437,7 +443,18 @@ local function flushGone()
         log("%d borttagningar utan spar-id inom en sekund skickas inte (spelet rensar), t.ex. %s", #zeroHold, zeroHold[1].name)
         zeroHold = {}
     elseif #zeroHold > 0 and now() >= zeroHold[1].at then
-        for _, g in ipairs(zeroHold) do q[#q + 1] = g end
+        for _, g in ipairs(zeroHold) do
+            -- Placing a blueprint destroys the placement preview, a thing of the built
+            -- item without a save id: sent, it took the other game's copy of each
+            -- extender the guest built, and its cables popped out (20/12).
+            local item = (g.place or ""):match("^@[^@]+@([^|]+)")
+            local t = item and blueprintAt[item]
+            if t and now() - t < 3 then
+                log("borta: förhandsvisningen av %s skickas inte (%s)", item, g.name)
+            else
+                q[#q + 1] = g
+            end
+        end
         zeroHold = {}
     end
     for _, g in ipairs(q) do
