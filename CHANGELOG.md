@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.70 — 2026-12-20
+
+The Mods tab in the Multiplayer window now shows each mod's version and web address. Still a beta for 2 players; feedback is very welcome.
+
+- Multiplayer > Mods: hover a mod to see its version and its GitHub or Nexus page on the right, when the mod's readme, changelog or script names one. UE4SS's own mods link to the UE4SS page
+
 ## 0.2.69 — 2026-12-20
 
 Short cables connected by the guest now plug in at both ends for the host, and elevators and light switches stay in sync. Still a beta for 2 players; feedback is very welcome.

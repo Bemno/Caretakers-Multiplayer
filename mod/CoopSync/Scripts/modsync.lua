@@ -67,7 +67,7 @@ end
 -- The mods menu (Multiplayer options > Mods): every mod folder here with its
 -- version, ticked ones load when this player hosts. coopnet switches them with
 -- the marker file and mods.txt; UE4SS reads those only while the game starts.
-local cat                  -- { { name, on, version } }, asked from coopnet
+local cat                  -- { { name, on, version, url } }, asked from coopnet
 local sel = {}             -- name -> ticked in the menu
 local catApplied = false
 
@@ -109,8 +109,9 @@ end
 local function parseCatalog(text)
     local out = {}
     for part in (text or ""):gmatch("[^;]+") do
-        local name, on, version = part:match("^([^=]+)=([01]):?(.*)$")
-        if name then out[#out + 1] = { name = name, on = on == "1", version = version or "" } end
+        local name, on, rest = part:match("^([^=]+)=([01]):?(.*)$")
+        local version, url = (rest or ""):match("^([^@]*)@?(.*)$")
+        if name then out[#out + 1] = { name = name, on = on == "1", version = version or "", url = url or "" } end
     end
     return out
 end

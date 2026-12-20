@@ -287,6 +287,37 @@ def version_of(mods_dir, name):
                         return m.group(1)
         except OSError:
             continue
+    m = re.search(r"(?i)\bv(\d+\.\d+[\w.\-+]*)", _head(os.path.join(base, "README.txt")).split("\n", 1)[0])
+    return m.group(1) if m else ""
+
+
+def _head(path, size=16384):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read(size)
+    except OSError:
+        return ""
+
+
+# Shipped with UE4SS itself.
+UE4SS_MODS = {"BPML_GenericFunctions", "BPModLoaderMod", "CheatManagerEnablerMod", "ConsoleCommandsMod",
+              "ConsoleEnablerMod", "LineTraceMod", "SplitScreenMod", "jsbLuaProfilerMod"}
+UE4SS_URL = "https://github.com/UE4SS-RE/RE-UE4SS"
+# Only mod sites, so a webhook or API address in a script never shows up in the menu.
+_URL = re.compile(r"https?://(?:www\.)?(?:github\.com|nexusmods\.com|thunderstore\.io|modworkshop\.net|"
+                  r"gitlab\.com|codeberg\.org|curseforge\.com|mod\.io)/[A-Za-z0-9._~/%-]+")
+
+
+def url_of(mods_dir, name):
+    """Best effort, like version_of: the first mod-site address in the mod's readme,
+    changelog or main script (user 2026-12-20); '' when there is none."""
+    if name in UE4SS_MODS:
+        return UE4SS_URL
+    base = os.path.join(mods_dir, name)
+    for fn in ("README.txt", "README.md", "CHANGELOG.md", "version.txt", os.path.join("Scripts", "main.lua")):
+        m = _URL.search(_head(os.path.join(base, fn)))
+        if m:
+            return m.group(0).rstrip(".")
     return ""
 
 
@@ -474,6 +505,10 @@ def set_enabled(mods_dir, names_on):
     return changed
 
 
-def encode_catalog(entries):
-    """One line like the manifest: name=1:version;name=0:version."""
-    return ";".join(f"{n}={1 if on else 0}:{re.sub(r'[^A-Za-z0-9._+ -]', '', v)}" for n, on, v in entries)
+def encode_catalog(entries, mods_dir=None):
+    """One line like the manifest: name=1:version;name=0:version. With mods_dir each
+    entry that has an address gets @url after the version."""
+    def one(n, on, v):
+        url = url_of(mods_dir, n) if mods_dir else ""
+        return f"{n}={1 if on else 0}:{re.sub(r'[^A-Za-z0-9._+ -]', '', v)}" + (f"@{url}" if url else "")
+    return ";".join(one(n, on, v) for n, on, v in entries)

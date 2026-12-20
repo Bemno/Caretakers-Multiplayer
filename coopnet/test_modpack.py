@@ -267,3 +267,18 @@ def test_set_enabled_moves_paks_and_renames_the_bridge(tmp_path):
     assert (win64 / "version.dll").exists()
     assert sorted(os.listdir(paks)) == ["AssetBridge", "Big_P.pak", "Big_P.ucas", "Big_P.utoc", "CableOrganizer"]
     assert modpack.set_enabled(str(mods), ["Lua", "pak:CableOrganizer", "pak:Big_P", "dll:AssetBridge"]) == []
+
+
+def test_catalog_line_carries_mod_site_address(tmp_path):
+    mods = tmp_path / "Mods"
+    mods.mkdir()
+    _mod(mods, "Linked")
+    (mods / "Linked" / "README.txt").write_text("Linked v2.1.0 - a mod\nhttps://www.nexusmods.com/thelastcaretaker/mods/12.\n", encoding="utf-8")
+    _mod(mods, "Hooked")
+    (mods / "Hooked" / "README.md").write_text("post to https://discord.com/api/webhooks/1/abc\n", encoding="utf-8")
+    _mod(mods, "ConsoleCommandsMod")
+    line = modpack.encode_catalog(modpack.catalog(str(mods)), str(mods))
+    assert "Linked=1:2.1.0@https://www.nexusmods.com/thelastcaretaker/mods/12" in line.split(";")
+    assert "Hooked=1:" in line.split(";")
+    assert "ConsoleCommandsMod=1:@https://github.com/UE4SS-RE/RE-UE4SS" in line.split(";")
+    assert modpack.encode_catalog([("A", True, "1")]) == "A=1:1"

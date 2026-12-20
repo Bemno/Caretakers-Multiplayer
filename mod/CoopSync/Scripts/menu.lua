@@ -369,7 +369,7 @@ local function entries()
     local function add(text, fn, help) e[#e + 1] = { text = text, fn = fn, help = help } return e[#e] end
     local function box(key, hint, max, help, focus) e[#e + 1] = { box = key, text = "[box]" .. key, hint = hint, max = max, help = help, focus = focus } end
     local function choice(text, opts, value, fn, help) e[#e + 1] = { kind = "list", text = text, opts = opts, value = value, fn = fn, help = help } end
-    local function check(text, value, fn, help) e[#e + 1] = { kind = "check", text = text, value = value, fn = fn, help = help } end
+    local function check(text, value, fn, help) e[#e + 1] = { kind = "check", text = text, value = value, fn = fn, help = help } return e[#e] end
     local function back(p) add(T("back"), go(p), "help_back") end
     local function cancel(p) return add(T("cancel"), go(p), "help_cancel") end
     local function nameBox() box("name", "player_hint", 30, "help_player_name") end
@@ -554,8 +554,12 @@ local function entries()
         else
             for _, m in ipairs(list) do
                 local name = m.name
-                check(modsync.label(name) .. (m.version ~= "" and ("  v" .. m.version) or ""), modsync.ticked(name),
+                local c = check(modsync.label(name) .. (m.version ~= "" and ("  v" .. m.version) or ""), modsync.ticked(name),
                     function(on) if modsync.ticked(name) ~= on then modsync.toggle(name) end end, "help_mods")
+                local about = {}
+                if m.version ~= "" then about[#about + 1] = "v" .. m.version end
+                if (m.url or "") ~= "" then about[#about + 1] = m.url end
+                if #about > 0 then c.helpText = T("help_mods") .. "\n\n" .. table.concat(about, "\n") end
             end
         end
         if modsync.applied() and not modsync.changed() then
