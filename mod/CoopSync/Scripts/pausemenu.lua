@@ -135,9 +135,6 @@ local function labelOf(action)
     if into then return T("slot", into, slotTime(into) or T("empty")) end
     if action == "back" then return T("back") end
     if action == "options" then return T("mp_options") end
-    if action == "byhost" then return T("opt_by_host") end
-    local mod = action:match("^m:(.+)$")
-    if mod then return T("host_mod", mod) end
     local opt = action:match("^o:(.+)$")
     if opt then return options.text(opt, lobby.role() == "guest") end
     if action == "report" then return T("report_bug") end
@@ -234,11 +231,9 @@ end
 -- Multiplayer options: the host changes them, the guest sees the host's.
 local function optionList()
     local out = {}
-    for _, d in ipairs(options.DEFS) do out[#out + 1] = "o:" .. d.key end
-    if lobby.role() == "guest" then
-        -- The host's mods, read only (user 2026-12-09): the guest plays with what the host loads.
-        for _, name in ipairs(require("modsync").hostMods()) do out[#out + 1] = "m:" .. name end
-        out[#out + 1] = "byhost"
+    -- No host mods or "Set by the host" here (user 2026-12-20): nothing to change in game.
+    for _, d in ipairs(options.DEFS) do
+        if not d.hidden then out[#out + 1] = "o:" .. d.key end
     end
     return out
 end
@@ -478,7 +473,8 @@ function M.tick()
         local ok, err = pcall(showList, menu, "options")
         if not ok then log("pausmeny-lista-fel: %s", tostring(err)) end
     elseif act and act:sub(1, 2) == "o:" then
-        if lobby.role() == "host" then options.cycle(act:sub(3)) end
+        local key = act:sub(3)
+        if lobby.role() == "host" or options.personal(key) then options.cycle(key) end
     elseif act and act:sub(1, 2) == "e:" then
         lobby.newWorldFromGame("Slot" .. act:sub(3))
     elseif act and act:sub(1, 2) == "w:" then

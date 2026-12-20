@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.71 — 2026-12-20
+
+The other player's name now shows above their head, also through walls, and can be turned off in Multiplayer options. Still a beta for 2 players; feedback is very welcome.
+
+- The other player's name (the one chosen in Host or Join) shows above their head, through walls and at any distance: black by day, white at night
+- New setting Player names on/off in Multiplayer options and the Esc menu. Each player chooses for themselves, also the guest while playing
+- The Esc menu's Multiplayer options show only the settings (no host mod list)
+- A crash while the game is closing (for example when quitting for an update) no longer asks for a bug report
+- A bug report after a crash also includes earlier runs that never reached us
+
 ## 0.2.70 — 2026-12-20
 
 The Mods tab in the Multiplayer window now shows each mod's version and web address. Still a beta for 2 players; feedback is very welcome.

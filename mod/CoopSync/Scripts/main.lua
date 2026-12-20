@@ -406,12 +406,19 @@ local function animatePuppet()
     anim.applyPawn(puppet, puppetVel, puppetDelay)
 end
 
--- A copy of the boat's map/HUD marker on the puppet, so the other player can
--- be found through walls.
+-- The other player's name above the puppet, through walls (user 2026-11-18, 2026-12-20):
+-- a locator component like the boat's. The HUD leaves out types Player and Unit,
+-- so it is a Waypoint. Its label shows UNKNOWN/NEW, so the name box of the
+-- indicator widget is written each second: the player's name, twice the size,
+-- black by day and white by night. Option "names" registers or unregisters it.
 local LOCATOR_CLASS = "/Script/Voyage.VoyageLocatorComponent"
 local MARKER_INDICATOR = "/Game/Data/Indicator/DA_Indicator_Basic.DA_Indicator_Basic"
-local MARKER_RANGE = 30000
+local MARKER_RANGE = 1e9       -- cm: no limit (user 2026-12-20)
+local MARKER_HEIGHT = 125       -- cm above the puppet's middle, about a head over its head
+local MARKER_SCALE = 2
+local marker = { comp = nil, on = false, widget = nil, text = nil, shade = nil, at = -100 }
 local function addMarker(actor)
+    marker.comp, marker.on, marker.widget = nil, false, nil
     local ok, locs = pcall(FindObjects, 0, "VoyageLocatorComponent", "", 0, 0x10, false)
     local src
     for _, l in ipairs((ok and locs) or {}) do
@@ -423,15 +430,12 @@ local function addMarker(actor)
     end
     if not src then log("markör: hittar ingen förlaga") return end
     local comp = actor:AddComponentByClass(StaticFindObject(LOCATOR_CLASS), false,
-        { Translation = { X = 0, Y = 0, Z = 190 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }, false)
+        { Translation = { X = 0, Y = 0, Z = MARKER_HEIGHT }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }, false)
     comp.properties = src.properties
-    local name = lobby.peerName or "Kompis"
     comp.properties.Name = "Kompis"
     comp.properties.Group = "Kompis"
-    comp.properties.DisplayName = FText(name)
+    comp.properties.DisplayName = FText(lobby.peerName or "")
     comp.LocationAsset = src.LocationAsset
-    -- The game's plain dot with the friend's name, shown through walls up to
-    -- 300 m, instead of the boat's own icon (user's choice 2026-11-18).
     local okI, errI = pcall(function()
         local ind = StaticFindObject(MARKER_INDICATOR)
         if not (ind and ind:IsValid()) then ind = LoadAsset(MARKER_INDICATOR) end
@@ -440,16 +444,74 @@ local function addMarker(actor)
         p.bUseConfigAsset = false
         local c = p.Config
         c.VisibilityRange = { X = 0, Y = MARKER_RANGE }
-        -- EVoyageLocatorStateFlag: 0 always, 1 never (1 hid the dot at first).
-        c.Type = 1   -- EVoyageLocatorType::Player
+        -- EVoyageLocatorStateFlag: 0 always, 1 never.
+        c.Type = 3   -- EVoyageLocatorType::Waypoint
         c.ShowInHud, c.ShowIconInHud, c.ShowNameInHud, c.ShowDistanceInHud = 0, 0, 0, 0
         c.ShowInMap, c.ShowIconInMap, c.ShowNameInMap = 0, 0, 0
         c.ShowGroupInHud, c.ShowGroupInMap = 1, 1
     end)
     if not okI then log("markör: pricken gick inte att sätta: %s", tostring(errI)) end
     comp:SetHashKey("CoopKompis")
-    comp:BPRegisterLocator()
+    marker.comp = comp
     log("markör på dockan")
+end
+
+local function isDay()
+    local sky = marker.sky
+    if not (sky and sky:IsValid()) then sky = FindFirstOf("Ultra_Dynamic_Sky_C") marker.sky = sky end
+    if not (sky and sky:IsValid()) then return true end
+    local t = sky["Time of Day"]
+    return t >= sky["Dawn Time"] and t < sky["Dusk Time"]
+end
+
+local function markerWidget()
+    local w = marker.widget
+    if w and w:IsValid() then
+        local lc = w:GetLocatorComponent()
+        if lc:IsValid() and lc:GetHashKey():ToString() == "CoopKompis" then return w end
+    end
+    marker.widget, marker.text, marker.shade = nil, nil, nil
+    for _, c in ipairs(FindAllOf("BP_LocatorWidget_Simple_Large_C") or {}) do
+        if c:IsValid() then
+            local lc = c:GetLocatorComponent()
+            if lc:IsValid() and lc:GetHashKey():ToString() == "CoopKompis" then
+                marker.widget = c
+                return c
+            end
+        end
+    end
+end
+
+local function markerTick(now)
+    if now - marker.at < 1 then return end
+    marker.at = now
+    local comp = marker.comp
+    if not (comp and comp:IsValid()) then return end
+    local want = require("options").get("names") == 1
+    if want ~= marker.on then
+        if want then comp:BPRegisterLocator() else comp:BPUnregisterLocator() end
+        marker.on, marker.widget = want, nil
+        log("markör %s", want and "på" or "av")
+    end
+    if not want then return end
+    -- The HUD makes an indicator only for a Selected locator (flag 32, bench 2026-12-20);
+    -- picking a place on the map may take it off another, so it is put back.
+    local sub = marker.sub
+    if not (sub and sub:IsValid()) then sub = FindFirstOf("VoyageLocatorSubsystem") marker.sub = sub end
+    if sub and sub:IsValid() and not sub:TestLocatorFlag(comp, 32) then sub:SetLocatorFlag(comp, 32) end
+    local name = lobby.peerName or ""
+    if comp.properties.DisplayName:ToString() ~= name then comp.properties.DisplayName = FText(name) end
+    local w = markerWidget()
+    if not w then return end
+    local tb = w.LocatorNameTB
+    if not (tb and tb:IsValid()) then return end
+    local shade = isDay() and 0 or 1
+    if tb:GetText():ToString() ~= name then tb:SetText(FText(name)) end
+    if marker.shade ~= shade then
+        tb:SetColorAndOpacity({ SpecifiedColor = { R = shade, G = shade, B = shade, A = 1 }, ColorUseRule = 0 })
+        tb:SetRenderScale({ X = MARKER_SCALE, Y = MARKER_SCALE })
+        marker.shade = shade
+    end
 end
 
 function PP.save(actor)
@@ -1211,6 +1273,7 @@ local function tick()
     armFallGuard()
     doors.flush()
     timed("stegar", ladders.tick, realTime())
+    timed("markör", markerTick, realTime())
     timed("uppdragsvärld", questworld.tick, realTime())
     timed("uppdrag", quests.tick, realTime())
     timed("moddar", mods.tick)

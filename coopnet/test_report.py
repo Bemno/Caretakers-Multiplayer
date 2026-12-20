@@ -430,3 +430,39 @@ def test_three_earlier_runs_go_along_until_uploaded(tmp_path):
     s.command(SEND[:1] + ["20261123-101700-ef56"] + SEND[2:])
     assert os.path.isdir(os.path.join(p.now_dir, "prev"))
     assert not os.path.exists(os.path.join(p.now_dir, "prev2"))
+
+
+def test_last_report_takes_the_runs_before_last(tmp_path):
+    p = _game(tmp_path, "old")
+    report.snapshot(p, p.last_dir, time.time() - 900, exit_code=3)
+    report.keep_older(p)
+    report.snapshot(p, p.last_dir, time.time() - 600, exit_code=1)
+    post = FakePost()
+    s = report.Sender("https://discord.test/hook", p, time.time() - 60, post=post, spawn=lambda f: f())
+    s.command(["send", "id-1", "last", "", "role=menu", ""])
+    assert os.path.isdir(os.path.join(p.send_dir, "prev2"))
+    assert not os.path.exists(os.path.join(p.last_dir, "prev2"))
+    assert b"Previous run in prev2/ (crash: yes)" in post.calls[0][1]
+    assert all(report._run_info(d)["uploaded"] for d in p.run_dirs[:2])
+
+
+def test_dump_after_normal_close_is_not_a_crash(tmp_path):
+    p = _game(tmp_path, "one")
+    with open(p.ue4ss_log, "a") as f:
+        f.write("[..] Event loop end\n")
+    _age(p.ue4ss_log, 2)
+    dump = os.path.join(p.ue4ss_dir, "crash_close.dmp")
+    open(dump, "w").write("x")
+    info = report.snapshot(p, p.last_dir, time.time() - 60, exit_code=0)
+    assert info["crashed"] is False and info["exit_crash"] is True
+    assert "crash_close.dmp" in os.listdir(p.last_dir)
+    info = report.snapshot(p, p.last_dir, time.time() - 60, exit_code=3)
+    assert info["crashed"] is True and info["exit_crash"] is False
+
+
+def test_dump_without_normal_close_is_a_crash(tmp_path):
+    p = _game(tmp_path, "one")
+    _age(p.ue4ss_log, 2)
+    open(os.path.join(p.ue4ss_dir, "crash_mid.dmp"), "w").write("x")
+    info = report.snapshot(p, p.last_dir, time.time() - 60, exit_code=0)
+    assert info["crashed"] is True

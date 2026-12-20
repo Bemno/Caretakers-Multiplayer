@@ -55,10 +55,24 @@ class Paths:
         self.last_dir = os.path.join(reports, "last")
         self.run_dirs = [self.last_dir] + [os.path.join(reports, f"last{i}") for i in range(2, KEEP_RUNS + 1)]
         self.now_dir = os.path.join(reports, "now")
+        self.send_dir = os.path.join(reports, "send")
 
 
-def crashed(exit_code, crash_dir, ue4ss_dump):
-    return bool(crash_dir or ue4ss_dump) or exit_code not in (None, 0)
+def crashed(exit_code, crash_dir, ue4ss_dump, exit_crash=False):
+    return bool(crash_dir or (ue4ss_dump and not exit_crash)) or exit_code not in (None, 0)
+
+
+def closed_before(log_path, dump):
+    """UE4SS writes "Event loop end" when the game shuts down normally. A dump after
+    that with exit code 0 is a crash while closing (in the graphics driver for a
+    player quitting to install an update, 2026-12-20): nothing lost, so no prompt."""
+    try:
+        with open(log_path, "rb") as f:
+            f.seek(max(0, os.path.getsize(log_path) - 4000))
+            tail = f.read()
+        return b"Event loop end" in tail and os.path.getmtime(dump) >= os.path.getmtime(log_path)
+    except OSError:
+        return False
 
 
 def _newest(paths, since):
@@ -80,8 +94,9 @@ def snapshot(paths, dest, since, exit_code=None, names=()):
     dump = _newest(glob.glob(os.path.join(paths.ue4ss_dir, "crash_*.dmp")), since)
     if dump:
         shutil.copy2(dump, dest)
+    exit_crash = bool(dump) and not crash and exit_code == 0 and closed_before(paths.ue4ss_log, dump)
     info = {"time": time.time(), "since": since, "exit_code": exit_code,
-            "crashed": crashed(exit_code, crash, dump),
+            "crashed": crashed(exit_code, crash, dump, exit_crash), "exit_crash": exit_crash,
             "crash_dir": os.path.basename(crash) if crash else None, "sent": False,
             "names": list(names)}
     with open(os.path.join(dest, "info.json"), "w", encoding="utf-8") as f:
@@ -106,12 +121,14 @@ def _run_info(d):
         return None
 
 
-def add_previous(paths, dest):
+def add_previous(paths, dest, skip=0):
     """The runs before this one go along as prev/, prev2/, prev3/ until each has
     reached Discord once: a player who restarted after the problem sent a report
     without it (report 2026-12-05). Returns [(run folder, info)], newest first."""
     out = []
     for i, d in enumerate(paths.run_dirs):
+        if i < skip:
+            continue
         info = _run_info(d)
         if not info or info.get("uploaded"):
             continue
@@ -393,7 +410,15 @@ class Sender:
                 which = "now"
             prev = []
             if which == "last":
-                src, info = self.paths.last_dir, self._last_info() or {}
+                # The runs before last go along too: a run that only closed for an
+                # update counted as a crash and was sent in place of the real crash
+                # one run earlier (Zanek 2026-12-20).
+                src, info = self.paths.send_dir, self._last_info() or {}
+                shutil.rmtree(src, ignore_errors=True)
+                shutil.copytree(self.paths.last_dir, src)
+                prev = add_previous(self.paths, src, skip=1)
+                for _, old in prev:
+                    info = dict(info, names=info.get("names", []) + old.get("names", []))
             else:
                 src = self.paths.now_dir
                 info = snapshot(self.paths, src, self.session_start)

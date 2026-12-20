@@ -15,6 +15,10 @@ M.DEFS = {
     -- can hit the puppet: its capsule answers only Pawn and it cannot be damaged (2026-12-19).
     { key = "friendlyfire", hidden = true, values = { 0, 1 }, default = 0, text = "opt_ff_on", zeroText = "opt_ff_off",
       header = "opt_ff_h", valueText = "opt_on", zeroValueText = "opt_off", help = "help_ff" },
+    -- The other player's name above their head, through walls (user 2026-12-20).
+    -- Personal: each player chooses, the host's value never applies to the guest.
+    { key = "names", personal = true, values = { 1, 0 }, default = 1, text = "opt_names_on", zeroText = "opt_names_off",
+      header = "opt_names_h", valueText = "opt_on", zeroValueText = "opt_off", help = "help_names" },
 }
 
 local net, log, path
@@ -58,7 +62,7 @@ end
 
 function M.get(key, asGuest)
     local d = def(key)
-    if asGuest and host and host[key] ~= nil then return host[key] end
+    if asGuest and not d.personal and host and host[key] ~= nil then return host[key] end
     local v = own[key]
     if v == nil then v = d.default end
     return v
@@ -87,7 +91,12 @@ local function store(key, v)
     local f = io.open(path, "w")
     if f then f:write(encode(own)) f:close() end
     log("inställning %s = %s", key, tostring(own[key]))
-    M.send()
+    if not def(key).personal then M.send() end
+end
+
+function M.personal(key)
+    local d = def(key)
+    return d ~= nil and d.personal == true
 end
 
 function M.cycle(key)
