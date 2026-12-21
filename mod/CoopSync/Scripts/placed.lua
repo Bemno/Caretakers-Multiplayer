@@ -99,6 +99,7 @@ local CFG = {
     SKIP_NAMES = {
         BP_Location_Fabricator_C = true,                -- blueprints (build): never made by the mod
         BP_Hook_Attachment_C = true,                    -- the hand hook of a line (power)
+        WeatherVolumeActor_C = true,                    -- the game's own, every few seconds (weather)
     },
 }
 M.CFG = CFG
@@ -376,6 +377,12 @@ local function look(q, ps, t)
     if not (actor and actor:IsValid()) then return true end
     local id = idOf(pc)
     if not id then return t - q.at > CFG.WAIT end
+    -- What the level places has a save id of 0 or above, what a player or the
+    -- game makes at run time one counted up from the lowest int64: 88 lamps,
+    -- doors, spawners and triggers went out when a guest entered a new area,
+    -- every one of them 0 or above, and none of 1 422 sends in 20 reports
+    -- below 0 was the level's (2026-12-21).
+    if id >= 0 then return true end
     local key = tostring(id)
     if own[key] or copies[key] or (props.isCopy and props.isCopy(key)) then return true end
     local rt = pc.PersistentUniqueIdRuntime

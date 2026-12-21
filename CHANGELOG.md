@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.82 — 2026-12-21
+
+Large crates no longer fall through a boat the other player drives, and a guest entering a new area no longer sends the level's lamps, doors and spawners to the host. Still a beta for 2 players; feedback is very welcome.
+
+- Fix: large crates dropped on a boat the other player drove fell through the hull and were saved deep under the sea (report from Mike5395). A crate that falls more than 3 m below where it lay on deck is put back and fastened to the boat
+- Fix: when the guest entered a new area, the level's own lamps, door panels, spawners and triggers were sent to the host, which made extra copies of some. Only things made during play are sent now
+- Fix: the game's weather volumes were sent to the other player, and removing the copy could remove the original, so weather could differ between the two games
+- The bug report now shows whether the other player's flamethrower flame arrived (for the open "no fire sync" report)
+
 ## 0.2.81 — 2026-12-21
 
 Cables you lay now reach the other player even when you walk on at once, with fixes taken from meigrafd's fork (0.3.35 to 0.3.37). Still a beta for 2 players; feedback is very welcome.

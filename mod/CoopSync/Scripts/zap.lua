@@ -282,13 +282,14 @@ local function handleWeaponFx(msg, puppet)
     puppetFx[key] = nil
     if msg[4] ~= "1" then return end
     local sys = load(msg[5])
-    if not sys then return end
+    if not sys then log("den andras vapeneffekt %s: kunde inte laddas", tostring(msg[5])) return end
     local l, r = nums(msg[7] or ""), nums(msg[8] or "")
     if #l < 3 or #r < 3 then return end
     local c = StaticFindObject("/Script/Niagara.Default__NiagaraFunctionLibrary"):SpawnSystemAttached(sys,
         anim.mesh(puppet), FName(msg[6]), { X = l[1], Y = l[2], Z = l[3] }, { pitch = r[1], Pitch = r[1], Yaw = r[2], Roll = r[3] },
         0, false, true, 0, true)
     if c and c:IsValid() then puppetFx[key] = pathOf(c) end
+    log("den andras vapeneffekt på: %s vid %s, %s", sys:GetFName():ToString(), msg[6], c and c:IsValid() and "visas" or "gjordes inte")
 end
 
 function M.handle(msg, puppet)

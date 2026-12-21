@@ -999,6 +999,30 @@ local function supported(comp)
     return not ok or hit == true
 end
 
+-- A crate let go of on a boat this game does not move (the other player drives,
+-- the hull is placed every frame) fell straight through the hull and on down at
+-- 10 m/s; the host's save then kept it 125 m under the sea, gone for both
+-- (Mike5395 2026-12-20, report 20261220-172346-2a33: three large containers).
+-- One that leaves its boat downwards is put back where it last was on it and
+-- fastened there without physics.
+M.FELL_BELOW = 300
+function M.fellThrough(id, w, comp, l)
+    local b = w.boatPath and StaticFindObject(w.boatPath)
+    if not (b and b:IsValid()) then return false end
+    local rel = StaticFindObject(KML):InverseTransformLocation(b:GetTransform(), l)
+    if rel.Z > w.onRel.Z - M.FELL_BELOW then return false end
+    local hull = hullOf(b)
+    if not hull then return false end
+    local back = StaticFindObject(KML):TransformLocation(b:GetTransform(), w.onRel)
+    pcall(function() comp:SetSimulatePhysics(false) end)
+    pcall(function() comp:GetOwner():K2_SetActorLocation(back, false, {}, true) end)
+    fastenWithoutWeld(comp, hull)
+    watching[id] = nil
+    sendProp(id, comp)
+    log("låda %s föll genom båten (%.0f cm under däcksläget), tillbaka på båten och fäst: %s", id, w.onRel.Z - rel.Z, where(comp))
+    return true
+end
+
 local function watchTick(id, w)
     local comp = w.comp
     local okO, gone = pcall(function()
@@ -1020,6 +1044,11 @@ local function watchTick(id, w)
     local l = comp:K2_GetComponentLocation()
     local b = boatAt(l)
     local p = b and StaticFindObject(KML):InverseTransformLocation(b:GetTransform(), l) or l
+    if b then
+        w.boatPath, w.onRel = b:GetFullName():match("%S+%s+(%S+)"), { X = p.X, Y = p.Y, Z = p.Z }
+    elseif w.onRel and M.fellThrough(id, w, comp, l) then
+        return
+    end
     local moved = 1e9
     if w.last then
         local dx, dy, dz = p.X - w.last.X, p.Y - w.last.Y, p.Z - w.last.Z
