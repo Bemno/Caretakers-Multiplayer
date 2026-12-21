@@ -1452,6 +1452,10 @@ local function updateHold(key, actor, driving)
     if M.gameMoors then
         local okC, errC = pcall(M.calmHull, key, actor, moored)
         if not okC then log("båt %s: lugnet: %s", key, tostring(errC)) end
+        if moored and now() - (firstRuleAt[key] or -1000) < LOAD_DECIDE then
+            local okL, errL = pcall(M.levelLoaded, key, actor)
+            if not okL then log("båt %s: upprätningen: %s", key, tostring(errL)) end
+        end
     end
     local h0 = hold[key]
     if h0 and not M.native and not moored then
@@ -1578,6 +1582,38 @@ function M.calmHull(key, actor, want)
     elseif c and not want then
         restore(key, c, "ingen lina")
     end
+end
+
+-- Loaded moored, the line that came plugged in with the save held the boat at 4 degrees
+-- of roll: neither a longer line nor no damping changed it, and the same line did not
+-- plug in again. Levelled once with the line in, it lay level, and the cargo came along
+-- in small steps (bench 2026-12-21/22). Only a steady list, not a swing in a storm.
+local LEVEL = { MIN = 2, STEADY = 3, WINDOW = 60, STEP = 0.1, DONE = 0.2 }
+local level = {}            -- key -> { from, since, sign, going, n } or false when done
+
+function M.resetLevel() level = {} end
+
+function M.levelLoaded(key, actor)
+    local s = level[key]
+    if s == false then return end
+    if not s then s = { from = now() } level[key] = s end
+    local r = actor:K2_GetActorRotation()
+    local roll = r.Roll or 0
+    if not s.going then
+        if now() - s.from > LEVEL.WINDOW then level[key] = false return end
+        local sign = roll > 0 and 1 or -1
+        if math.abs(roll) < LEVEL.MIN or s.sign ~= sign then s.sign, s.since = sign, now() return end
+        if now() - s.since < LEVEL.STEADY then return end
+        s.going, s.n = roll, 0
+    end
+    s.n = s.n + 1
+    if math.abs(roll) <= LEVEL.DONE or s.n > 100 then
+        level[key] = false
+        log("båt %s: låg snett efter laddning (%.1f grader), upprätad till %.1f på %d steg", key, s.going, roll, s.n)
+        return
+    end
+    local step = math.min(LEVEL.STEP, math.abs(roll))
+    M.moveActor(actor, actor:K2_GetActorLocation(), Rot(RotP(r) or 0, r.Yaw or 0, roll + (roll < 0 and step or -step)))
 end
 
 function M.calmSweep()
@@ -1850,6 +1886,52 @@ local function carryAirborne()
     carry.dist = carry.dist + math.sqrt((dest.X - p.X) ^ 2 + (dest.Y - p.Y) ^ 2)
 end
 
+-- After loading, from shortly after the other player came in until the player first moved,
+-- the character crept over the deck at 20-28 cm/s in both games with velocity and input 0
+-- (user, bench 2026-12-21; the cause inside the game is not known). Its movement component
+-- paused for 2 s (0.5 and 1 s were too short) put it back where it had stood and the creeping did not return.
+do
+local LS = { EVERY = 0.5, MIN = 8, MAX = 60, PAUSES = { 2, 2, 3 }, SETTLE = 4, n = 0, hits = 0, at = -100 }
+
+function M.resetCreep() LS.done, LS.paused, LS.rel, LS.n, LS.hits, LS.at = nil, nil, nil, 0, 0, -100 end
+
+function M.stopCreep()
+    if LS.done then return end
+    local t = now()
+    if LS.paused then
+        if t < LS.till then return end
+        if LS.paused:IsValid() then LS.paused:SetComponentTickEnabled(true) end
+        -- It glides back to its place at up to 60 cm/s: not counted as creeping.
+        LS.paused, LS.rel, LS.hits, LS.at = nil, nil, 0, t + LS.SETTLE
+        return
+    end
+    if t - LS.at < LS.EVERY then return end
+    local dt = t - LS.at
+    LS.at = t
+    local pawn = localPC().Pawn
+    if not (pawn and pawn:IsValid()) or M.isBoat(pawn) then LS.rel = nil return end
+    local cm = pawn.CharacterMovement
+    if not (cm and cm:IsValid()) or cm.MovementMode ~= MOVE_WALKING then LS.rel = nil return end
+    local a = cm:GetCurrentAcceleration()
+    if math.abs(a.X) + math.abs(a.Y) > 1 then LS.done = true return end
+    local b = boatUnder(pawn)
+    if not b then LS.rel = nil return end
+    local rel = UEHelpers.GetKismetMathLibrary():InverseTransformLocation(b:GetTransform(), pawn:K2_GetActorLocation())
+    local last = LS.rel
+    LS.rel = { X = rel.X, Y = rel.Y }
+    if not last then return end
+    local speed = math.sqrt((rel.X - last.X) ^ 2 + (rel.Y - last.Y) ^ 2) / dt
+    LS.hits = speed > LS.MIN and speed < LS.MAX and LS.hits + 1 or 0
+    if LS.hits < 2 then return end
+    LS.n = LS.n + 1
+    local pause = LS.PAUSES[LS.n]
+    if not pause then LS.done = true log("gubben glider fortfarande över däcket efter %d pauser, ger upp", LS.n - 1) return end
+    cm:SetComponentTickEnabled(false)
+    LS.paused, LS.till = cm, t + pause
+    log("gubben gled över däcket av sig själv (%.0f cm/s), rörelsen pausad %.1f s", speed, pause)
+end
+end
+
 -- Other modules that move things every frame (npc.lua).
 local frameCallbacks = {}
 function M.addFrame(fn) frameCallbacks[#frameCallbacks + 1] = fn end
@@ -1956,6 +2038,8 @@ local function onFrame(fromHook)
     if not okT then log("båt-lutningsfel: %s", tostring(errT)) end
     if M.trap then pcall(trapStore) end
     local okA, errA = pcall(carryAirborne)
+    local okC, errC = pcall(M.stopCreep)
+    if not okC then log("glidning: %s", tostring(errC)) M.stopCreep = function() end end
     if not okA then
         if not carryFailed then log("båt-luftfel: %s", tostring(errA)) end
         carryFailed = true
@@ -2329,6 +2413,8 @@ end
 -- world were kept after a reload, and the host's boat tick took 140 ms
 -- from then on (2026-11-21).
 function M.reset()
+    M.resetCreep()
+    M.resetLevel()
     lastPlaced, tickMyKey = {}, nil
     movementOff, clockOffset, catchup, orderedBoats, hold, rest, hulls = {}, {}, {}, {}, {}, {}, {}
     boats, lastScan, remote, peerAuthority, described, lastPawnClass, bodies, bodySearch, lastSent = {}, -100, {}, {}, {}, nil, {}, {}, {}

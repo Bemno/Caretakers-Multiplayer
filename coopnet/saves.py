@@ -42,11 +42,18 @@ def _move_all(src, dst, skip=()):
         return
     os.makedirs(dst, exist_ok=True)
     # On the test bench both games' coopnet share the folder; the other one may
-    # have moved it away between the check and the listing.
-    try:
-        names = os.listdir(src)
-    except FileNotFoundError:
-        return
+    # have moved it away between the check and the listing. While Windows removes the
+    # folder it answers access denied instead (the host's coopnet died, 2026-12-21).
+    for left in range(20, -1, -1):
+        try:
+            names = os.listdir(src)
+            break
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.1)
     for f in names:
         if f in skip:
             continue

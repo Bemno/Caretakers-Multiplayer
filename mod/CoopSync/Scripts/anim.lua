@@ -59,6 +59,7 @@ local function sendMontage(ai)
     local pos = ai:Montage_GetPosition(m)
     if name ~= lastMontage or pos < lastMontagePos - 0.05 then
         net.send("amon", name)
+        if name:find("Melee", 1, true) then require("npc").swing() end
     end
     lastMontage, lastMontagePos = name, pos
 end
@@ -68,30 +69,19 @@ end
 -- with the hand grips off and the weapon pointed at the floor (bench 2026-12-17,
 -- vapenlager2.lua). The sender's PoseType and aim amount go with the position.
 -- A mesh can hold an old layer instance next to the linked one (pistol after rifle,
--- bench 2026-12-17): the linked one is the one whose EquipmentActorRef is the held weapon.
-local EQUIP_LAYER = "ABP_Equipment_Base_C"
-local myLayer, myLayerAt = nil, -100
-local function layerOf(mesh)
-    for _, a in ipairs(FindAllOf(EQUIP_LAYER) or {}) do
-        if a:IsValid() and a:GetOuter():GetAddress() == mesh:GetAddress() then
-            local ea = a.EquipmentActorRef
-            if ea and ea:IsValid() then return a end
-        end
-    end
-end
+-- bench 2026-12-17). The old ones go on pointing at the held weapon with PoseType 0, so
+-- after a switch the puppet's arms hung down (bench 2026-12-21, vapenbyte.lua): the mesh
+-- is asked for the linked one.
 -- Its pose and the weights its graph derives from the weapon, in this order.
 local POSE_KEYS = { "ADSAmount", "ControlRigAlpha", "ControlRigInfluence", "LHandIKMultiplier", "Right Handed Pose Alpha", "DuckAmount" }
+local equipClass          -- set where the assets are loaded, below
 local function poseField(pawn, ai)
-    if not ai.bHasActiveSlotActor then myLayer = nil return "-" end
-    if myLayer and not (myLayer:IsValid() and myLayer.EquipmentActorRef and myLayer.EquipmentActorRef:IsValid()) then myLayer = nil end
-    if not myLayer then
-        if os.clock() - myLayerAt < 0.5 then return "-" end
-        myLayerAt = os.clock()
-        myLayer = layerOf(pawn.Mesh)
-        if not myLayer then return "-" end
-    end
-    local out = { string.format("%d", myLayer.PoseType or 0) }
-    for _, k in ipairs(POSE_KEYS) do out[#out + 1] = string.format("%.2f", myLayer[k] or 0) end
+    if not ai.bHasActiveSlotActor then return "-" end
+    local cls = equipClass()
+    local layer = cls and pawn.Mesh:GetLinkedAnimLayerInstanceByClass(cls)
+    if not (layer and layer:IsValid()) then return "-" end
+    local out = { string.format("%d", layer.PoseType or 0) }
+    for _, k in ipairs(POSE_KEYS) do out[#out + 1] = string.format("%.2f", layer[k] or 0) end
     return table.concat(out, ":")
 end
 
@@ -149,6 +139,7 @@ local function find(cacheKey, path)
 end
 
 local function asset(key) return find(key, ASSETS[key]) end
+equipClass = function() return asset("equip") end
 
 function M.load()
     for path, cacheKey in pairs(toLoad) do

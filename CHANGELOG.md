@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.83 — 2026-12-22
+
+Friendly fire can now be turned on in Multiplayer options, flames and muzzle flashes show at the other player, and a moored boat no longer loads leaning to one side. Still a beta for 2 players; feedback is very welcome.
+
+- New: Friendly fire in Multiplayer options, set by the host and off by default. Weapons and melee then hurt the other player
+- Fix: the flame of the flame pistol now shows at the other player, and automatic fire shows a muzzle flash for every shot
+- Fix: the other player raises the weapon again after switching weapons
+- Fix: a shark killed by the guest vanished for the guest; it now stays where it died, and the host's dead shark no longer goes on hunting
+- Fix: a boat loaded while moored could lie about 4 degrees askew until the line was taken off and put back; it now rights itself shortly after loading
+- Fix: right after joining, both characters could slide slowly over the deck until someone moved
+- Fix: joining could fail when the network helper stopped at start, while the session's save folder was being cleared
+- Fix: soil the guest puts in a plant bed now reaches the host (found by meigrafd)
+- Fix: many items taken in by the recycler at once now disappear for the other player too (found by meigrafd)
+
 ## 0.2.82 — 2026-12-21
 
 Large crates no longer fall through a boat the other player drives, and a guest entering a new area no longer sends the level's lamps, doors and spawners to the host. Still a beta for 2 players; feedback is very welcome.

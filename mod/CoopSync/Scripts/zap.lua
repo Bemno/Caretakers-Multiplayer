@@ -118,10 +118,28 @@ local function rearmMuzzles()
     end
 end
 
+-- Automatic fire keeps one sound and one muzzle system going, so only the first
+-- shot of a burst was seen (bench 2026-12-21: 1 flash for ~70 shots). A bolt
+-- weapon's ammo count falls once a shot: each fall sends the weapon's flash again.
+local heldAmmo, lastFlash = nil, {}      -- lastFlash: weapon class -> the fxh fields
+
 local function pollShots()
     rearmMuzzles()
     local a = heldWeapon()
-    if not a then held, heldSounds, shotUntil = nil, -1, 0 return end
+    if not a then held, heldSounds, shotUntil, heldAmmo = nil, -1, 0, nil return end
+    if held ~= a:GetAddress() then heldAmmo = nil end
+    local cls = a:GetClass():GetFName():ToString()
+    if cls:find("Bolt", 1, true) then
+        local ammo = a:GetCurrentAmmoAmount()
+        local fired = heldAmmo and ammo < heldAmmo
+        heldAmmo = ammo
+        if lastFlash[cls] then
+            held = a:GetAddress()
+            if fired then net.send("fxh", table.unpack(lastFlash[cls])) end
+            return
+        end
+        if fired then shotUntil = now() + SHOT_WINDOW end
+    end
     local n = #(a:K2_GetComponentsByClass(StaticFindObject(AUDIO_CLASS)) or {})
     local addr = a:GetAddress()
     if held ~= addr then held, heldSounds, shotUntil = addr, n, 0 return end
@@ -139,7 +157,8 @@ local function pollShots()
     local st = body:GetSocketTransform(FName(socket), 0)
     local l = kml:InverseTransformLocation(st, c:K2_GetComponentLocation())
     local r = kml:InverseTransformRotation(st, c:K2_GetComponentRotation())
-    net.send("fxh", pathOf(c:GetAsset()), socket, v3(l), string.format("%.1f,%.1f,%.1f", r.pitch or RotP(r) or 0, r.Yaw or 0, r.Roll or 0))
+    lastFlash[cls] = { pathOf(c:GetAsset()), socket, v3(l), string.format("%.1f,%.1f,%.1f", r.pitch or RotP(r) or 0, r.Yaw or 0, r.Roll or 0) }
+    net.send("fxh", table.unpack(lastFlash[cls]))
     log("mynning: skott med %s, %s", a:GetClass():GetFName():ToString(), c:GetAsset():GetFName():ToString())
 end
 
@@ -152,6 +171,31 @@ local NIAGARA_CLASS = "/Script/Niagara.NiagaraComponent"
 -- weapon when drawn, 2026-11-20), so the list is read again now and then.
 local FX_RESCAN = 0.3
 local fxHeld, fxComps, fxOn, fxScanAt = nil, {}, {}, -100
+
+-- The game drives the effects through float user parameters: the flame pistol's fire has
+-- Multiplier 0 of itself, so the copy at the puppet ran but showed nothing (bench
+-- 2026-12-21, fxparam.lua). Read from the component's own store, sent while it is on.
+local FX_PARAMS = { ["User.Multiplier"] = "Multiplier", ["User.Charge"] = "Charge", ["User.Amount"] = "Amount",
+    ["User.RefractionPower"] = "RefractionPower" }
+local FX_PARAM_EVERY = 0.1
+
+local function fxParams(c)
+    local store, out = c.OverrideParameters, {}
+    local offsets, data = store.SortedParameterOffsets, store.ParameterData
+    for i = 1, #offsets do
+        local name = FX_PARAMS[offsets[i].Name:ToString()]
+        if name then
+            local o = offsets[i].Offset
+            local v = string.unpack("<f", string.char(data[o + 1], data[o + 2], data[o + 3], data[o + 4]))
+            out[#out + 1] = string.format("%s:%.2f", name, v)
+        end
+    end
+    return table.concat(out, ",")
+end
+
+local function setFxParams(c, s)
+    for name, v in (s or ""):gmatch("(%a+):([%d%.%-]+)") do c:SetVariableFloat(FName(name), tonumber(v) or 0) end
+end
 
 local function pollWeaponFx()
     local a = heldWeapon()
@@ -198,12 +242,21 @@ local function pollWeaponFx()
                 local l = kml:InverseTransformLocation(st, c:K2_GetComponentLocation())
                 local r = kml:InverseTransformRotation(st, c:K2_GetComponentRotation())
                 net.send("wfx", f.key, "1", pathOf(sys), socket, v3(l), string.format("%.1f,%.1f,%.1f", r.pitch or r.Pitch or 0, r.Yaw or 0, r.Roll or 0))
+                f.params, f.paramsAt = nil, -100
                 log("vapeneffekt på: %s", sys:GetFName():ToString())
             end
             fxOn[f.key] = true
         elseif not on and fxOn[f.key] then
             net.send("wfx", f.key, "0")
             fxOn[f.key] = nil
+        end
+        if on and fxOn[f.key] and now() - (f.paramsAt or -100) >= FX_PARAM_EVERY then
+            f.paramsAt = now()
+            local p = fxParams(c)
+            if p ~= "" and p ~= f.params then
+                f.params = p
+                net.send("wfx", f.key, "p", p)
+            end
         end
     end
 end
@@ -278,6 +331,10 @@ local function handleWeaponFx(msg, puppet)
     if puppetFxFor ~= addr then puppetFx, puppetFxFor = {}, addr end
     local key = msg[3]
     local old = puppetFx[key] and StaticFindObject(puppetFx[key])
+    if msg[4] == "p" then
+        if old and old:IsValid() then setFxParams(old, msg[5]) end
+        return
+    end
     if old and old:IsValid() then pcall(function() old:K2_DestroyComponent(old) end) end
     puppetFx[key] = nil
     if msg[4] ~= "1" then return end

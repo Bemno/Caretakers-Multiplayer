@@ -372,7 +372,7 @@ local function onEndPlay(ctx, reason)
         log("borta långt bort, räknas som urladdning: %s (id %s)", actor:GetFullName(), id)
         return
     end
-    local g = { id = id, wireId = wireId, name = actor:GetFullName() }
+    local g = { id = id, wireId = wireId, name = actor:GetFullName(), addr = actor:GetAddress() }
     local zero = id == "0"
     local cls = actor:GetClass():GetFName():ToString()
     if cls == "BP_Boat_Barge_PlaceHolder_C" then return end
@@ -408,7 +408,34 @@ function M.placedBlueprint(item)
     if short then blueprintAt[short] = now() end
 end
 
+-- What the game itself destroyed in play (meigrafd's fork 0fefc02, his
+-- report 20261221-005049): a crate thrown into the recycler spilled 74
+-- stacks that the recycler took in at once, 40 and 64 a tick, and over 25
+-- removals in a tick count as unloading below, so at the other player they
+-- hung in the air. The save system tells the scatter subsystem of each of its
+-- things removed for good (OnPersistentActorDestroyed, heard through the DLL
+-- with the thing's address); for a thing it only unloads it does not. A
+-- removal with that mark is sent however many there are. A mark left over is
+-- dropped after KEEP s, so it cannot speak for another thing at that address.
+local PLAYED = { FN = "/Script/Voyage.VoyageScatterSubsystem:OnPersistentActorDestroyed",
+    KEEP = 2, ASK = 5, at = {}, on = false, asked = -100, said = false }
+M.PLAYED = PLAYED
+
+function PLAYED.listen()
+    if PLAYED.on or now() - PLAYED.asked < PLAYED.ASK then return end
+    PLAYED.asked = now()
+    PLAYED.on = native.onCallArg(PLAYED.FN, function(_, addr) if addr and addr ~= 0 then PLAYED.at[addr] = now() end end) == true
+    if PLAYED.on then
+        log("props: spelets borttagningar för gott hörs via DLL:en: sådana skickas hur många de än är")
+    elseif not PLAYED.said then
+        PLAYED.said = true
+        log("props: spelets borttagningar hörs inte (inga DLL-krokar): fler än 25 i ett tick skickas inte")
+    end
+end
+
 local function flushGone()
+    PLAYED.listen()
+    if PLAYED.on then native.pump() end
     for i = #reloadWait, 1, -1 do
         local g = reloadWait[i]
         if now() >= g.at then
@@ -430,16 +457,36 @@ local function flushGone()
         end
     end
     local q = goneQueue
+    local played, rest = 0, 0
+    for _, g in ipairs(q) do
+        if g.addr and PLAYED.at[g.addr] then
+            PLAYED.at[g.addr] = nil
+            g.played, played = true, played + 1
+        else
+            rest = rest + 1
+        end
+    end
+    if next(PLAYED.at) ~= nil then
+        for addr, t in pairs(PLAYED.at) do if now() - t > PLAYED.KEEP then PLAYED.at[addr] = nil end end
+    end
     if #q == 0 and #zeroHold == 0 then return end
     goneQueue = {}
-    if #q > 25 then
-        log("%d borttagningar på en gång skickas inte (urladdning), t.ex. %s", #q, q[1].name)
-        return
+    if rest > 25 then
+        if played == 0 then
+            log("%d borttagningar på en gång skickas inte (urladdning), t.ex. %s", #q, q[1].name)
+            return
+        end
+        log("%d borttagningar på en gång: %d borttagna för gott av spelet skickas, %d inte (urladdning)", #q, played, rest)
+        local only = {}
+        for _, g in ipairs(q) do if g.played then only[#only + 1] = g end end
+        q = only
+    elseif played > 0 and #q > 25 then
+        log("%d borttagningar på en gång, %d borttagna för gott av spelet: alla skickas", #q, played)
     end
     -- Without a save id: held a second, and dropped if more came meanwhile.
     local keep = {}
     for _, g in ipairs(q) do
-        if g.id == "0" then
+        if g.id == "0" and not g.played then
             g.at = now() + 1
             zeroHold[#zeroHold + 1] = g
         else
@@ -2265,6 +2312,7 @@ function M.reset()
     hiddenOutput, identLeft, identNone, removedZero = {}, {}, {}, {}
     M.zeroIds, M.zeroPaired = {}, {}
     muteUntil, stampOffset, goneQueue, reloadWait = 0, nil, {}, {}
+    PLAYED.at = {}
     pendingGone, pendingFor = {}, nil
     boxes, boxListAt, boxPollAt, boxSeen, boxQuiet = {}, -100, -100, {}, {}
     live, paused = false, false

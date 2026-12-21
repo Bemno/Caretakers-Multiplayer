@@ -1189,6 +1189,72 @@ local function feedsMe(key)
     return false
 end
 
+-- A store a player fills by hand (meigrafd's fork 0fefc02, his report
+-- 20261221-204105: a guest's plant bed showed soil 102 %, the host's 0 %).
+-- The bed's blueprint adds to its soil (type 10) when a piece hits its soil
+-- box and destroys the piece, in the guest's game alone. A guest's own change
+-- is found only in a host line for that type, and the host sends nothing for
+-- an empty store. So the bed's hit call is heard through the DLL and the new
+-- level goes to the host at once; a host line within one charge round after
+-- it may be from before the host heard and is not set for that type.
+M.HAND = { EVERY = 10, tryAt = -100, left = nil, done = {}, at = {}, hookedAt = {},
+    FILLS = {
+        { "/Game/Blueprints/Farming/New/BP_FarmingSeedBed.BP_FarmingSeedBed_C:BndEvt__BP_FarmingSeedBed_SoilCollider_K2Node_ComponentBoundEvent_0_ComponentHitSignature__DelegateSignature", { 10 } },
+    } }
+
+function M.HAND.justTold(k)
+    local at = M.HAND.at[k]
+    if not at then return false end
+    if now() - at < CHARGE_SECONDS then return true end
+    M.HAND.at[k] = nil
+    return false
+end
+
+function M.HAND.filled(a, types)
+    if isHost or not (a and a:IsValid()) then return end
+    local m = a:GetComponentByClass(StaticFindObject(MODULE_CLASS))
+    if not (m and m:IsValid()) then return end
+    local key = keyOf(a)
+    local has, back = {}, {}
+    for _, t in ipairs(resourceTypes(key, m)) do has[t] = true end
+    for _, t in ipairs(types) do
+        if has[t] then
+            local k = key .. "|" .. t
+            local mine, was = m:GetTotalResourcesAmountForType(t), agreed[k] or 0
+            if math.abs(mine - was) > math.max(1, was * 0.02) then
+                agreed[k], M.HAND.at[k] = mine, now()
+                back[#back + 1] = string.format("%s=%d:%.1f", key, t, mine)
+                log("nivå %s typ %d fylld för hand här: %.1f -> %.1f, skickas", key, t, was, mine)
+            end
+        end
+    end
+    if #back > 0 then net.send("chargeback", table.concat(back, ";")) end
+end
+
+function M.HAND.tick()
+    if isHost or M.HAND.left == 0 or now() - M.HAND.tryAt < M.HAND.EVERY then return end
+    M.HAND.tryAt = now()
+    local native = require("native")
+    if not native.hooks() then M.HAND.left = 0 return end
+    local n = 0
+    for i, f in ipairs(M.HAND.FILLS) do
+        if not M.HAND.done[i] then
+            local fn = StaticFindObject(f[1])
+            local addr = fn and fn:IsValid() and fn:GetAddress()
+            if addr and (M.HAND.hookedAt[i] == addr or native.onCall(f[1], function(obj)
+                local ok, err = pcall(M.HAND.filled, obj, f[2])
+                if not ok then log("fylld för hand, fel: %s", tostring(err)) end
+            end)) then
+                M.HAND.hookedAt[i], M.HAND.done[i] = addr, true
+                log("nivåer: %s hörs via DLL:en (fyller typ %s för hand)", f[1]:match("[^:]+$"), table.concat(f[2], ","))
+            else
+                n = n + 1
+            end
+        end
+    end
+    M.HAND.left = n
+end
+
 local function receiveCharges(msg)
     local cls = StaticFindObject(MODULE_CLASS)
     local back = {}
@@ -1201,7 +1267,7 @@ local function receiveCharges(msg)
             chargeMiss[key] = nil
             for ts, v in list:gmatch("(%d+):([%d%.%-]+)") do
                 local t, host = tonumber(ts), tonumber(v)
-                if not CUSTOM_TYPES[t] then
+                if not CUSTOM_TYPES[t] and not M.HAND.justTold(key .. "|" .. t) then
                     local k = key .. "|" .. t
                     local mine, was = m:GetTotalResourcesAmountForType(t), agreed[k]
                     local tol = math.max(1, host * 0.02)
@@ -2763,6 +2829,8 @@ function M.tick()
         if not okFl then log("kabelflödes-fel: %s", tostring(errFl)) end
         local okMs, errMs = part("maskinlägen", function() listModuleStates() pollModuleStates() end)
         if not okMs then log("maskinläges-fel: %s", tostring(errMs)) end
+        local okH, errH = part("för hand", M.HAND.tick)
+        if not okH then log("fylld för hand, fel: %s", tostring(errH)) end
     end
     if isHost and together then
         local okC, errC = part("laddning", sendCharges)
@@ -2858,6 +2926,7 @@ function M.reset()
     cableStates, lastPoll, baselineAt, settling = nil, 0, nil, {}
     mooringCopies, mooringPlugged, emptiedAt, returned, lastMooringCheck = {}, {}, {}, {}, 0
     follow, givenAway, lastCharge, chargeSent, typesOf, agreed = {}, {}, -100, {}, {}, {}
+    M.HAND.at, M.HAND.done, M.HAND.tryAt, M.HAND.left = {}, {}, -100, nil
     FZ.list, M.copyLen = {}, {}
     goneEarly, consumedOf, looseInfo, retries, dirStates, chargeMiss = {}, {}, {}, {}, {}, {}
     spawnLog, skippedMooring, blockedEnds, deferred, limited, missingSince = {}, {}, {}, {}, {}, {}

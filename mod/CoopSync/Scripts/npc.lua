@@ -212,7 +212,9 @@ local function hunt()
             local d = dl and dist(al, dl)
             local onHost = c and c:IsValid() and meAt and targetOf(c)
             onHost = onHost and onHost:GetAddress() == me:GetAddress()
-            local wanted = d and d <= (aquatic and HUNT_RADIUS or LAND_RADIUS)
+            local seen = healthSeen[key]
+            local dead = seen and seen.h and seen.h <= 0
+            local wanted = not dead and d and d <= (aquatic and HUNT_RADIUS or LAND_RADIUS)
             if wanted and aquatic then
                 -- The host in the water and nearer: the shark's own choice stands.
                 wanted = provoked and not (ml and dist(al, ml) < d)
@@ -549,6 +551,51 @@ local function hitByMe(instigatedBy, causer)
     return okO and o and o:IsValid() and o:GetAddress() == pawn:GetAddress() or false
 end
 
+-- Friendly fire hits are gathered and sent a few times a second: the electric pistol
+-- deals some 80 hits a second of 0.01 to 0.1 each (bench 2026-12-21, dockkanal.lua).
+local PVP_EVERY = 0.2
+local pvpSum, pvpAt = 0, -100
+
+local function flushPvp()
+    if pvpSum <= 0 or now() - pvpAt < PVP_EVERY then return end
+    pvpAt = now()
+    local l = localPC().Pawn:K2_GetActorLocation()
+    net.send("pvp", string.format("%.2f", pvpSum), f1(l.X), f1(l.Y), f1(l.Z))
+    log("npc: jag träffade kompisen (%.2f), skickat", pvpSum)
+    pvpSum = 0
+end
+
+-- The puppet takes weapon hits only while friendly fire is on and this player holds a
+-- weapon or swings: 23 is the bolts' and flames' channel, 3 and 24 the electric pistol's and the
+-- melee's (dockkanal.lua). Otherwise its capsule answers only Pawn, so the E trace and
+-- the boat pass as before. The hit itself is the other game's to deal.
+local WEAPON_CHANNELS = { 3, 23, 24 }
+local dollOpen = nil       -- puppet address that takes hits now
+-- The crowbar, the pickaxe and the fists are no actors in the hand: a swing is known by
+-- its montage, and the hit comes a moment after it starts (bench 2026-12-21).
+local SWING_SECONDS = 1.5
+local swingUntil = -100
+
+function M.openPuppet()
+    local doll = M.peer and M.peer()
+    if not (doll and doll:IsValid()) then dollOpen = nil return end
+    local want = M.friendlyFire and M.friendlyFire()
+        and (require("gear").weaponInHand or now() < swingUntil) or false
+    local addr = doll:GetAddress()
+    if want == (dollOpen == addr) then return end
+    for _, ch in ipairs(WEAPON_CHANNELS) do doll.RootComponent:SetCollisionResponseToChannel(ch, want and 2 or 0) end
+    doll.bCanBeDamaged = want
+    dollOpen = want and addr or nil
+    log("npc: dockan %s", want and "tar träffar" or "tar inte träffar")
+end
+
+-- Called by anim.lua when the player's own melee montage starts.
+function M.swing()
+    swingUntil = now() + SWING_SECONDS
+    local ok, err = pcall(M.openPuppet)
+    if not ok then log("npc: dockan, fel: %s", tostring(err)) end
+end
+
 local function hookDamage()
     if damageHooked then return end
     damageHooked = true
@@ -560,17 +607,17 @@ local function hookDamage()
             if not (a and a:IsValid() and d and d > 0) then return end
             local doll = M.peer and M.peer()
             if doll and doll:IsValid() and a:GetAddress() == doll:GetAddress() then
-                if M.friendlyFire and M.friendlyFire() and hitByMe(instigatedBy, causer) then
-                    local l = localPC().Pawn:K2_GetActorLocation()
-                    net.send("pvp", f1(d), f1(l.X), f1(l.Y), f1(l.Z))
-                    log("npc: jag träffade kompisen (%.0f), skickat", d)
-                end
+                if M.friendlyFire and M.friendlyFire() and hitByMe(instigatedBy, causer) then pvpSum = pvpSum + d end
+                damage:set(0)
                 return
             end
             if isHost then return end
             local key = keyOfCopy(pathOf(a))
             if not key then return end
             net.send("npchit", key, f1(d))
+            -- The copy killed by the guest's own hits was removed by the game within 0.2 s,
+            -- while the host's dead shark lies there (bench 2026-12-21): the host deals it.
+            if tamed[a:GetAddress()] and not require("alone").on() then damage:set(0) end
             log("npc: jag träffade %s (%.0f), skickat", key, d)
         end)
     end)
@@ -606,6 +653,7 @@ local function followHealth(key, a, h)
         -- It goes when the host's list drops it.
         if not deadKeys[key] then
             deadKeys[key] = true
+            pcall(function() a.Mesh.bPauseAnims = true end)
             log("npc: %s dog hos ägaren, ligger kvar som vrak", key)
         end
         return
@@ -748,6 +796,9 @@ end
 
 function M.tick()
     scan()
+    local okD, errD = pcall(M.openPuppet)
+    if not okD then log("npc: dockan, fel: %s", tostring(errD)) end
+    pcall(flushPvp)
     if isHost then
         pcall(M.sendSpent)
         clearNearBoat()

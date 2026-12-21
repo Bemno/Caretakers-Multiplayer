@@ -280,3 +280,20 @@ def test_prune_keeps_newest_autosaves_of_all_worlds(tmp_path):
     left = [n for n, _ in s.worlds()]
     assert "a" in left and all(n in left for n in names[2:])
     assert sorted(os.listdir(kopior)) == sorted([f"{n}_2026-11-30_18_00_00.sav" for n in names[2:]] + ["Slot1_2026-11-30_18_00_00.sav"])
+
+
+def test_move_all_waits_out_a_folder_being_removed(tmp_path, monkeypatch):
+    src = tmp_path / "Coop"
+    src.mkdir()
+    calls = []
+
+    def listdir(path):
+        calls.append(path)
+        if len(calls) < 3:
+            raise PermissionError(5, "Access is denied")
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(saves.os, "listdir", listdir)
+    monkeypatch.setattr(saves.time, "sleep", lambda s: None)
+    saves._move_all(str(src), str(tmp_path / "store"))
+    assert len(calls) == 3

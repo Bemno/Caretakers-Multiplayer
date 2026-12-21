@@ -11,9 +11,8 @@ M.DEFS = {
     -- Minutes between the host's saves; the guest saves when the host has. 0 = never.
     { key = "autosave", values = { 5, 10, 15, 20, 30, 0 }, default = 10, text = "opt_autosave", zeroText = "opt_autosave_never",
       header = "opt_autosave_h", valueText = "opt_minutes", zeroValueText = "opt_never", help = "help_autosave" },
-    -- Players hurt each other with weapons (user 2026-12-07). 0 = off. Hidden until weapons
-    -- can hit the puppet: its capsule answers only Pawn and it cannot be damaged (2026-12-19).
-    { key = "friendlyfire", hidden = true, values = { 0, 1 }, default = 0, text = "opt_ff_on", zeroText = "opt_ff_off",
+    -- Players hurt each other with weapons (user 2026-12-07). 0 = off.
+    { key = "friendlyfire", values = { 0, 1 }, default = 0, text = "opt_ff_on", zeroText = "opt_ff_off",
       header = "opt_ff_h", valueText = "opt_on", zeroValueText = "opt_off", help = "help_ff" },
     -- The other player's name above their head, through walls (user 2026-12-20).
     -- Personal: each player chooses, the host's value never applies to the guest.
