@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.84 — 2026-12-22
+
+A pile of materials in the boat's hold no longer rolls the boat onto its side. Still a beta for 2 players; feedback is very welcome.
+
+- Fix: the mod welded loose materials dropped in the hold into the hull one by one, and a pile of them could tip an anchored or just unmoored boat right over. The mod no longer welds them; the pile still comes along with the boat
+
 ## 0.2.83 — 2026-12-22
 
 Friendly fire can now be turned on in Multiplayer options, flames and muzzle flashes show at the other player, and a moored boat no longer loads leaning to one side. Still a beta for 2 players; feedback is very welcome.

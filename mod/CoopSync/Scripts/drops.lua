@@ -519,7 +519,7 @@ local function examine(entry)
         kind, bkey, rel and f1(rel.X) or "", rel and f1(rel.Y) or "", rel and f1(rel.Z) or "", hex, flags, map)
     -- A frozen drop is not streamed: the host's copy lands and the guest's follows.
     -- On a boat this game moves, it is watched like a let-go crate: streamed
-    -- until it rests, then welded there in both games.
+    -- until it rests or the game welds it.
     -- A machine's output is not welded: welded into the hull at the outlet,
     -- still moving, the boat leaned until the piece was gone (2026-11-18).
     if entry.frozen then
@@ -533,7 +533,9 @@ local function examine(entry)
             props.revealOutput(actor, "inte maskinens")
         end
     elseif b and props.ownsPhysicsAt(loc) and not machine then
-        props.watch(id, actor.RootComponent)
+        -- As our own: what the game leaves loose is not welded by us either. A heap in
+        -- the hold, welded piece by piece, rolled the boat on its side (0.2.83).
+        props.watch(id, actor.RootComponent, true)
     else
         following[#following + 1] = { comp = actor.RootComponent, id = id, untilT = now() + FOLLOW_SECONDS, still = 0 }
     end

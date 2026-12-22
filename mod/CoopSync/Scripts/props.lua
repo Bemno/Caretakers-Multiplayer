@@ -1139,7 +1139,14 @@ local function watchTick(id, w)
     local hull = b and deckBoat(l, comp:GetOwner()) and hullOf(b)
     -- Attached with welding, like the game's own welded crates. WeldPrimitive
     -- welded its second argument into the first: the boat into the crate.
-    if hull and weldInto(comp, hull) then
+    -- A loose piece is only fastened: a heap in the hold, welded piece by piece, rolled
+    -- the boat over (bench 2026-12-22: 120 degrees, egenhog.lua PEER=1).
+    local piece = comp:GetOwner():GetFName():ToString():find("DynamicMeshActor", 1, true) ~= nil
+    if hull and piece then
+        fastenWithoutWeld(comp, hull)
+        sendWeld(comp, id)
+        log("den andras bit %s ligger still, fäst utan svetsning", id)
+    elseif hull and weldInto(comp, hull) then
         sendWeld(comp, id)
         log("den andras låda %s ligger still och är svetsad", id)
     else
