@@ -1091,10 +1091,10 @@ end
 -- script was (user 2026-12-01). So the desired state of modules near the
 -- players is read once a second and a change is sent as mstate.
 -- seen: module key -> desired state last seen or set here
-local MS = { RADIUS = 6000, SECONDS = 1, LIST_SECONDS = 10, SLICES = 5, pending = {}, tries = {}, pendingAt = -100 }
+local MS = { RADIUS = 6000, SETTLE = 3, SECONDS = 1, LIST_SECONDS = 10, SLICES = 5, pending = {}, tries = {}, pendingAt = -100 }
 local function resetModuleStates()
     MS.list, MS.building, MS.slice, MS.lastList, MS.lastPoll, MS.seen = {}, nil, nil, -100, -100, {}
-    MS.pending, MS.tries = {}, {}
+    MS.pending, MS.tries, MS.setAt = {}, {}, {}
 end
 resetModuleStates()
 
@@ -1160,6 +1160,9 @@ local function pollModuleStates()
             local was = MS.seen[e.key]
             MS.seen[e.key] = st
             if was == nil or was == st then return end
+            -- Some machines pick their own state in each game: sent back, the two games
+            -- switched one over and over for minutes (player log 2026-12-22).
+            if now() - (MS.setAt[e.key] or -100) < MS.SETTLE then return end
             net.send("mstate", e.key, st)
             log("maskin %s -> läge %d", e.key, st)
         end)
@@ -1180,6 +1183,7 @@ local function handleModuleState(msg)
     MS.pending[key] = nil
     MS.seen[key] = st
     if m:GetDesiredModuleState() == st then return end
+    MS.setAt[key] = now()
     m:SetDesiredModuleState(st)
     log("maskin %s satt till läge %d (nu %s)", key, st, tostring(m:GetDesiredModuleState()))
 end

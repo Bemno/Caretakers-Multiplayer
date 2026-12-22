@@ -1764,6 +1764,9 @@ local IDENT_RADIUS = 300
 -- Items without a save id are made when an area first loads, and each game's physics
 -- settles them on its own: a barrel lay 2-4 m from the other game's (bench 2026-12-17).
 local IDENT_RADIUS_ZERO = 1500
+-- An extender does not roll: a guest's own extender without an id, taken away, removed
+-- the host's saved extenders 7 and 14 m off with their cables (player log 2026-12-22).
+local IDENT_RADIUS_EXTENDER = 100
 local function resolveIdent(id, pc, tag, x, y, z, quiet)
     local className, item = (tag or ""):match("^@([^@]+)@(.+)$")
     x, y, z = tonumber(x), tonumber(y), tonumber(z)
@@ -1777,6 +1780,9 @@ local function resolveIdent(id, pc, tag, x, y, z, quiet)
         return nil
     end
     local radius = isZero(id) and IDENT_RADIUS_ZERO or IDENT_RADIUS
+    if isZero(id) and className:find("BP_Cable_Extender", 1, true) then
+        radius = IDENT_RADIUS_EXTENDER
+    end
     local best, bestD = nil, radius * radius
     local nearD = math.huge
     for _, a in ipairs(FindAllOf(className) or {}) do

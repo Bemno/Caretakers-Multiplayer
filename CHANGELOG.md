@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.86 — 2026-12-22
+
+The host's cable extenders and their cables no longer disappear when the guest takes away one of their own, and machines no longer flip between two states. Still a beta for 2 players; feedback is very welcome.
+
+- Fix: when the guest removed a cable extender, the host could lose a different one up to 15 m away, along with its cable connections
+- Fix: a machine that picks its own state could be switched back and forth between the two games for minutes
+
 ## 0.2.85 — 2026-12-22
 
 The host no longer crashes when the guest kills a swarm creature that is already gone, and the guest sees the host's sharks where they are. Still a beta for 2 players; feedback is very welcome.
