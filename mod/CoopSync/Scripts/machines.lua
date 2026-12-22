@@ -268,6 +268,7 @@ local function arm()
             local it = item:get()
             sendFor(ctx, "fabq", pathOf(it), count:get())
             log("maskiner: köade %s x%d", it:GetFName():ToString(), count:get())
+            require("props").queuedCraft(it:GetFName():ToString())
         end },
         { "CancelCurrentItem", function(ctx) sendFor(ctx, "fabx", "current", 0) end },
         { "RemoveAllFromQueue", function(ctx) sendFor(ctx, "fabx", "all", 0) end },
@@ -413,17 +414,61 @@ function M.init(netModule, logFn, localPCFn, nowFn, propsModule, boxesModule, ho
     net, log, localPC, now, props, boxes, isHost = netModule, logFn, localPCFn, nowFn, propsModule, boxesModule, host
 end
 
-function M.reset() machinePaths, machines, lastScan, jobOwner, kept, peerDist, claimSent = {}, {}, -100, {}, {}, {}, {} end
+function M.reset() M.spin, M.spinSent, M.belt = {}, {}, {} machinePaths, machines, lastScan, jobOwner, kept, peerDist, claimSent = {}, {}, -100, {}, {}, {}, {} end
+
+-- The recycler's rollers turned only for the player running it (user 2026-11-21): its speed
+-- is sent, and the other game turns its own by it. IsMoving stays false while it grinds, and
+-- CurrentSpeed stops at 0.1: the belt's place tells whether it turns (bench 2026-12-22).
+M.spin, M.spinSent, M.spinAt, M.belt = {}, {}, -100, {}
+local function sendSpin()
+    if now() - M.spinAt < 0.25 then return end
+    M.spinAt = now()
+    for _, m in ipairs(machines) do
+        if m.recycler and jobOwner[m.actor] == "me" then
+            local a = StaticFindObject(m.actor)
+            if a and a:IsValid() then
+                local at = a.CurrentBeltLocation
+                local v = M.belt[m.actor] and at ~= M.belt[m.actor] and a.CurrentSpeed or 0
+                M.belt[m.actor] = at
+                if math.abs(v - (M.spinSent[m.actor] or 0)) > 0.02 or (v == 0) ~= ((M.spinSent[m.actor] or 0) == 0) then
+                    M.spinSent[m.actor] = v
+                    net.send("recspin", props.wire(boxes.idOfActor(a)), string.format("%.2f", v))
+                end
+            end
+        end
+    end
+end
+
+function M.frame()
+    local t = now()
+    local dt = math.min(t - (M.spunAt or t), 0.1)
+    M.spunAt = t
+    for path, s in pairs(M.spin) do
+        local a = StaticFindObject(path)
+        if not (a and a:IsValid()) or (s.v == 0 and t - s.at > 3) or jobOwner[path] == "me" then M.spin[path] = nil
+        else pcall(function()
+            if s.v > 0 then a.CurrentSpeed = s.v end
+            a:SetSpeed(s.v, dt)
+        end) end
+    end
+end
 
 function M.tick()
     arm()
     emptyOutputs()
+    pcall(sendSpin)
 end
 
 function M.handle(msg)
     local kind = msg[1]
     if kind == "recin" then
         recyclerTaken(msg[3], msg[4])
+        return true
+    end
+    if kind == "recspin" then
+        local pc = props.findById(msg[3])
+        local a = pc and pc:IsValid() and pc:GetOwner()
+        if a and a:IsValid() then M.spin[pathOf(a)] = { v = tonumber(msg[4]) or 0, at = now() } end
         return true
     end
     if kind == "fabq" then

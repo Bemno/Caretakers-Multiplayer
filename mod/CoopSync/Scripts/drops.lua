@@ -171,6 +171,9 @@ local function onBeginPlay(ctx)
             for _, p in ipairs(pendingPeer) do
                 local dx, dy, dz = l.X - p.loc.X, l.Y - p.loc.Y, l.Z - p.loc.Z
                 if dx * dx + dy * dy + dz * dz < MATCH_RADIUS * MATCH_RADIUS then
+                    -- On until claimed it was a frozen block in the way of the boat this
+                    -- game drives (bench 2026-12-22: 215 cm/s to a stop in one frame).
+                    if p.machineOut then pcall(function() actor:SetActorEnableCollision(false) end) end
                     table.insert(queue, 1, entry)
                     return
                 end
@@ -287,16 +290,116 @@ local waiting = {}          -- { path, untilT }
 local machineQueue, lastMachineDrop = {}, -100
 local MACHINE_GAP = 0.6
 
+-- Machine output queued to fall stood frozen and unattached in the world while the
+-- boat drove on: the hull hit it, pitched 20 degrees and stuck until the output was
+-- picked up (user 2026-11-27, Zanek31 2026-11-24). Under way it is fastened instead.
+local MOVING_SPEED = 50
+local function boatMoving(b)
+    if not (b and b:IsValid()) then return false end
+    local v = b:GetVelocity()
+    return v.X * v.X + v.Y * v.Y > MOVING_SPEED * MOVING_SPEED
+end
+
+-- A copy waits at least MACHINE_GAP: let go of in the tick it was made, it lost its physics
+-- again (the first of a burst, bench 2026-12-22) and stood frozen until the boat ran into it.
+-- Fastened to the hull in that tick it came loose again the same way, with full collision,
+-- and stopped the boat at 360 cm/s.
 local function releaseMachineOutput()
-    if #machineQueue == 0 or now() - lastMachineDrop < MACHINE_GAP then return end
+    local first = machineQueue[1]
+    if not first or now() - first.at < MACHINE_GAP then return end
+    -- Under way nothing falls, so nothing needs to wait for the one before.
+    if now() - lastMachineDrop < MACHINE_GAP and not boatMoving(first.boat) then return end
     local m = table.remove(machineQueue, 1)
     local a = StaticFindObject(m.path)
     local root = a and a:IsValid() and a.RootComponent
     if not (root and root:IsValid()) then return end
     lastMachineDrop = now()
+    local b = m.boat
+    if b and b:IsValid() then
+        a:K2_SetActorLocation(StaticFindObject("/Script/Engine.Default__KismetMathLibrary"):TransformLocation(b:GetTransform(), m.rel), false, {}, true)
+        if boatMoving(b) and props.fastenOnBoat(root, b) then
+            a:SetActorEnableCollision(true)
+            -- The other game shows its copy only once told where this one lies.
+            props.sendProp(m.id, root)
+            net.send("rest", m.id)
+            return
+        end
+    end
+    a:SetActorEnableCollision(true)
     root:SetSimulatePhysics(true)
     root:WakeAllRigidBodies()
     following[#following + 1] = { comp = root, id = m.id, untilT = now() + FOLLOW_SECONDS, still = 0 }
+end
+
+-- A pile of materials lies in both games, and either player's fabricator takes from it.
+-- Only the whole pile going was sent: with 2 of 5 used, the other game still had all 5.
+local piles = {}            -- { actor, item, id, n }
+local PILES_A_TICK = 20
+local nextPile = 1
+
+local function trackPile(actor, item, id)
+    if item and item:GetFName():ToString():find("DA_Material_", 1, true) then
+        piles[#piles + 1] = { actor = actor, item = item, id = id, n = countOf(actor, item) }
+    end
+end
+
+local function watchPiles()
+    for _ = 1, math.min(PILES_A_TICK, #piles) do
+        if nextPile > #piles then nextPile = 1 end
+        local p = piles[nextPile]
+        local inv = p.actor:IsValid() and inventoryOf(p.actor)
+        if not inv then
+            table.remove(piles, nextPile)
+        else
+            local n = inv:GetNumItems(p.item)
+            if n > 0 and n < p.n then
+                net.send("pile", p.id, p.n - n)
+                log("hög %s: %d %s tagna här, %d kvar", p.id, p.n - n, p.item:GetFName():ToString(), n)
+            end
+            if n > 0 then p.n = n end
+            nextPile = nextPile + 1
+        end
+    end
+end
+
+local function takeFromPile(id, taken)
+    for _, p in ipairs(piles) do
+        if p.id == id then
+            local inv = p.actor:IsValid() and inventoryOf(p.actor)
+            if not inv then return end
+            local have = inv:GetNumItems(p.item)
+            if taken >= have then
+                require("persist").destroy(p.actor)
+            else
+                inv:RemoveItem(p.item, taken, -1, true)
+                p.n = inv:GetNumItems(p.item)
+            end
+            log("hög %s: den andra tog %d, %d fanns här", id, taken, have)
+            return
+        end
+    end
+end
+
+-- Copies of the host's world loot lose the physics given in the tick they are made and stand
+-- frozen in the water, in the way of the boat. Given it later they sank 44 m in 3 s, without
+-- the buoyancy the host's have (bench 2026-12-22, frusenlos.lua): they stay where they are,
+-- to be aimed at and picked up, but the boat passes through.
+local worldLate = {}
+local function clearWorldLoot()
+    for i = #worldLate, 1, -1 do
+        local w = worldLate[i]
+        if now() - w.at >= MACHINE_GAP then
+            table.remove(worldLate, i)
+            local a = StaticFindObject(w.path)
+            local root = a and a:IsValid() and a.RootComponent
+            if root and root:IsValid() and not root:IsSimulatingPhysics(FName("None")) then
+                local pa = root:GetAttachParent()
+                if not (pa and pa:IsValid()) then
+                    root:SetCollisionEnabled(1)
+                end
+            end
+        end
+    end
 end
 local WAIT_FOR_REST = FOLLOW_SECONDS + 10
 
@@ -320,16 +423,6 @@ local function putDownOrphans()
     end
 end
 
--- Machine output queued to fall stood frozen and unattached in the world while the
--- boat drove on: the hull hit it, pitched 20 degrees and stuck until the output was
--- picked up (user 2026-11-27, Zanek31 2026-11-24). Under way it is fastened instead.
-local MOVING_SPEED = 50
-local function boatMoving(b)
-    if not (b and b:IsValid()) then return false end
-    local v = b:GetVelocity()
-    return v.X * v.X + v.Y * v.Y > MOVING_SPEED * MOVING_SPEED
-end
-
 -- Returns true when the actor is the copy of a peer drop.
 local function claimForPeer(actor, item, loc)
     for i, p in ipairs(pendingPeer) do
@@ -349,18 +442,20 @@ local function claimForPeer(actor, item, loc)
             -- Ocean trash the host found is never the boat's: floating under the hull
             -- it was welded into it and threw the boat over (2026-11-19).
             local root = actor.RootComponent
+            local queued = false
             if p.world then
                 pcall(function() root:SetSimulatePhysics(true) end)
-            elseif p.machineOut and boatMoving(p.boat) and props.fastenOnBoat(root, p.boat) then
-                -- The other game shows its copy only once told where this one lies.
-                props.sendProp(p.peerId, root)
-                net.send("rest", p.peerId)
-            elseif p.machineOut and props.onBoat(p.loc) and props.ownsPhysicsAt(p.loc) then
+                worldLate[#worldLate + 1] = { path = pathOf(actor), at = now() }
+            elseif p.machineOut and (p.boat and p.boat:IsValid() and props.ownsBoat(p.boat)
+                or props.onBoat(p.loc) and props.ownsPhysicsAt(p.loc)) then
                 -- Falls here like this game's own machine output; streamed until it rests.
                 -- One at a time: arriving in a burst, five copies at the outlet at once
                 -- got physics together and flew apart (2026-11-19).
                 pcall(function() root:SetSimulatePhysics(false) end)
-                machineQueue[#machineQueue + 1] = { path = pathOf(actor), id = p.peerId }
+                -- No collision until then: the boat drove into the waiting copies and
+                -- stopped (user, bench 2026-12-22).
+                queued = true
+                machineQueue[#machineQueue + 1] = { path = pathOf(actor), id = p.peerId, at = now(), boat = p.boat, rel = p.rel }
             elseif p.frozen and props.onBoat(p.loc) then
                 -- The game freezes a drop on a boat and welds it where it lies; spawned
                 -- with physics on the boat this game drives, several dropped at one spot
@@ -375,6 +470,7 @@ local function claimForPeer(actor, item, loc)
                 pcall(function() root:SetSimulatePhysics(false) end)
                 waiting[#waiting + 1] = { path = pathOf(actor), untilT = now() + WAIT_FOR_REST }
             end
+            if p.machineOut and not queued then actor:SetActorEnableCollision(true) end
             if p.state ~= "" or p.map ~= "" then
                 local okA, n = pcall(applyState, actor, p.state, p.flags, p.map)
                 log("släpp från andra: tillstånd %s", okA and (n .. " byte") or tostring(n))
@@ -386,6 +482,7 @@ local function claimForPeer(actor, item, loc)
             end
             log("släpp från andra: %s som %s (id %s = deras %s), antal %d av %d%s", p.item, actor:GetFullName(),
                 tostring(id), p.peerId, countOf(actor, item), p.count, p.machineOut and ", maskinutmatning" or "")
+            if not p.world then trackPile(actor, item, p.peerId) end
             pcall(props.claimed, p.peerId)
             return true
         end
@@ -418,9 +515,24 @@ local function farFromEverything(loc)
     return true
 end
 
+-- What the wait for the player's own crafting is not for: the other player's copies and
+-- materials (never made by the player's fabricator). With a queue standing still for lack
+-- of materials, what the other threw down for it came 3 s late in each game (user 2026-12-22).
+local function notCrafted(actor)
+    if not (actor and actor:IsValid() and isDynamic(actor)) then return false end
+    local item = itemOf(actor)
+    if not item then return false end
+    if item:GetFName():ToString():find("DA_Material_", 1, true) then return true end
+    local loc, path = actor:K2_GetActorLocation(), pathOf(item)
+    for _, p in ipairs(pendingPeer) do
+        if p.item == path and dist(loc, p.loc) < MATCH_RADIUS then return true end
+    end
+    return false
+end
+
 local function examine(entry)
     if entry.crafted then
-        if now() - entry.crafted < CRAFT_WAIT then return "retry" end
+        if now() - entry.crafted < CRAFT_WAIT and not notCrafted(entry.actor) then return "retry" end
         entry.crafted = nil
         entry.t = now()
     end
@@ -539,6 +651,7 @@ local function examine(entry)
     else
         following[#following + 1] = { comp = actor.RootComponent, id = id, untilT = now() + FOLLOW_SECONDS, still = 0 }
     end
+    trackPile(actor, item, id)
     log("släppte %s (id %s = %s, %.0f cm från mig, antal %d%s)", pathOf(item), rawId, id, d, countOf(actor, item), entry.frozen and ", fryst på båten" or "")
 end
 
@@ -685,6 +798,10 @@ function M.tick()
     end
     local okM, errM = pcall(releaseMachineOutput)
     if not okM then log("släpp-fel (maskin): %s", tostring(errM)) end
+    local okP, errP = pcall(watchPiles)
+    if not okP then log("släpp-fel (hög): %s", tostring(errP)) end
+    local okW, errW = pcall(clearWorldLoot)
+    if not okW then log("släpp-fel (värld): %s", tostring(errW)) end
     local okO, errO = pcall(putDownOrphans)
     if not okO then log("släpp-fel (väntande): %s", tostring(errO)) end
     for i = #pendingPeer, 1, -1 do
@@ -735,6 +852,10 @@ local function spawnForPeer(msg)
 end
 
 function M.handle(msg)
+    if msg[1] == "pile" then
+        takeFromPile(msg[3], tonumber(msg[4]) or 0)
+        return true
+    end
     if msg[1] ~= "drop" then return false end
     spawnForPeer(msg)
     return true
@@ -744,7 +865,8 @@ end
 function M.reset()
     loaded, held = false, false
     worldSince, lastCrafting, lastMachineDrop = nil, -100, -100
-    queue, pendingPeer, following, waiting, machineQueue = {}, {}, {}, {}, {}
+    queue, pendingPeer, following, waiting, machineQueue, worldLate = {}, {}, {}, {}, {}, {}
+    piles, nextPile = {}, 1
 end
 
 return M

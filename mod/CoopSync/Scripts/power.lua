@@ -293,6 +293,7 @@ end
 
 local CABLE_POLL_SECONDS = 1
 local copies = {}           -- local save ids of cables summoned as copies
+M.copyOf = {}               -- cable key -> { id, path } of the copy made last
 M.copyLen = {}              -- cable key -> length of a copy while plugged at both ends
 local shapeLast = {}        -- key -> the other game's last cable shape, given again to a remade copy
 local lastPoll = 0
@@ -969,7 +970,7 @@ local spawnCopy
 local props_goneHook
 local follow = {}           -- key -> { path, side }: copy ends held by the other player
 
-local givenAway = {}        -- key -> until time; late messages about it are ignored
+local givenAway = {}        -- key -> until time; messages about it wait until then
 
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
 
@@ -2048,7 +2049,12 @@ local function handleCable(msg)
             pos = x and y and z and { X = x, Y = y, Z = z } or nil }
         if not looseInfo[key].held and not looseInfo[key].pos then looseInfo[key].held = true end
     end
-    if (givenAway[key] or 0) > now() then return end
+    -- Kept, not dropped: the other plugged the cable in again 2 s after taking it over,
+    -- and it was never seen here (user 2026-12-22).
+    if (givenAway[key] or 0) > now() then
+        limited[key] = { msg = msg, at = givenAway[key], quiet = true }
+        return
+    end
     if blockedForGuest(key, sockA) or blockedForGuest(key, sockB) then dropForGuest(key) return end
     -- An end in something the other just built (a cable extender laid on land) comes a
     -- second before the build: the copy was made with one end, made again when the
@@ -2116,6 +2122,17 @@ local function adoptPending()
             local pc = c:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
             local id = pc and pc:IsValid() and pc.PersistentUniqueId
             if id and id ~= 0 then
+                -- Never two of one cable: they read as plugged and unplugged by turns.
+                local old = M.copyOf[p.key]
+                if old and old.id ~= tostring(id) and copies[old.id] then
+                    local o = StaticFindObject(old.path)
+                    if o and o:IsValid() then
+                        props.suppressGone(old.id)
+                        o:K2_DestroyActor()
+                        log("kabel %s: förra kopian fanns kvar, borttagen", p.key)
+                    end
+                end
+                M.copyOf[p.key] = { id = tostring(id), path = pathOf(c) }
                 props.alias(p.key:sub(2), tostring(id), pc)
                 copies[tostring(id)] = true
             else
@@ -2215,6 +2232,7 @@ function M.init(netModule, logFn, localPCFn, nowFn, propsModule, consoleFn, host
     -- charging cable, the game reeled it in at once): the copy then hung at
     -- the puppet in the host's game (2026-11-16).
     props.missingGoneHook = function(id)
+        limited["i" .. id] = nil
         local path = M.unsaved["i" .. id]
         local c = path and StaticFindObject(path)
         M.unsaved["i" .. id] = nil
@@ -2554,6 +2572,34 @@ function HOLD.release()
     HOLD.boat = {}
 end
 
+-- A copy still simulates on a boat this game only moves: a hop of the hull left cables
+-- lying inside the deck, and a shape equal to the last one was never written again
+-- (user 2026-12-22). The other sends its shape every SHAPE_AGAIN s; then it is looked at.
+FZ.STRAYED = 40
+FZ.rest, FZ.rewritten = {}, {}   -- key -> cm a copy hangs off by itself; key -> written again, not looked at since
+function FZ.strayed(c, pts)
+    local here = pointsOf(c)
+    if pts.boat then
+        local hull = require("boat").find(pts.boat)
+        if not hull then return 0 end
+        here = FZ.toFrame(here, hull, true)
+    end
+    local worst = 0
+    for _, p in ipairs(here) do
+        local near = math.huge
+        for i = 1, #pts - 1 do
+            local a, b = pts[i], pts[i + 1]
+            local ux, uy, uz = b.X - a.X, b.Y - a.Y, b.Z - a.Z
+            local vx, vy, vz = p.X - a.X, p.Y - a.Y, p.Z - a.Z
+            local n = ux * ux + uy * uy + uz * uz
+            local f = n > 0 and math.max(0, math.min(1, (vx * ux + vy * uy + vz * uz) / n)) or 0
+            near = math.min(near, (vx - ux * f) ^ 2 + (vy - uy * f) ^ 2 + (vz - uz * f) ^ 2)
+        end
+        worst = math.max(worst, near)
+    end
+    return math.sqrt(worst)
+end
+
 local function applyShape(key, pts)
     local c = resolve(key)
     if not c then return false end
@@ -2564,7 +2610,19 @@ local function applyShape(key, pts)
     -- shape (built along the other's shape it never stayed plugged in, bench 2026-11-27).
     if a:sub(1, 1) == "@" or b:sub(1, 1) == "@" then return true end
     if follow[key] then return true end
-    if type(shapeBuilt[key]) == "table" and not moved(pts, shapeBuilt[key]) then return true end
+    if type(shapeBuilt[key]) == "table" and not moved(pts, shapeBuilt[key]) then
+        local off = FZ.strayed(c, pts)
+        local again = FZ.rewritten[key]
+        FZ.rewritten[key] = nil
+        if off <= FZ.STRAYED or off <= (FZ.rest[key] or 0) + 20 then return true end
+        -- Off again after being written: it hangs like that here, and was written
+        -- every 30 s for nothing (bench 2026-12-22).
+        if again then FZ.rest[key] = off return true end
+        FZ.rewritten[key] = true
+        log("kabel %s: låg %.0f cm fel mot den andras form, skrivs om", key, off)
+    else
+        FZ.rest[key], FZ.rewritten[key] = nil, nil
+    end
     local asSent = pts
     if pts.boat then
         local hull = require("boat").find(pts.boat)
@@ -2768,7 +2826,21 @@ function FZ.followEnds()
         if not okF then follow[key] = nil end
     end
 end
+-- Twice a second was too seldom for a line into a creature: the driving guest's boat
+-- drew it tight in between, was tugged and leaned 17-25 degrees (user, bench 2026-12-22).
+M.COPY_SLACK = 400
+function M.slackIntoCopies()
+    for path in pairs(mooringCopies) do
+        local c = StaticFindObject(path)
+        if c and c:IsValid() and M.intoCopy(c) then
+            local a, b = c.SphereA:K2_GetComponentLocation(), c.SphereB:K2_GetComponentLocation()
+            c.Cable.CableLength = math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2) + M.COPY_SLACK
+        end
+    end
+end
+
 function M.frame()
+    if next(mooringCopies) then pcall(M.slackIntoCopies) end
     FZ.followAt = now()
     FZ.followEnds()
 end
@@ -2946,7 +3018,7 @@ function M.reset()
     mooringCopies, mooringPlugged, emptiedAt, returned, lastMooringCheck = {}, {}, {}, {}, 0
     follow, givenAway, lastCharge, chargeSent, typesOf, agreed = {}, {}, -100, {}, {}, {}
     M.HAND.at, M.HAND.done, M.HAND.tryAt, M.HAND.left = {}, {}, -100, nil
-    FZ.list, M.copyLen = {}, {}
+    FZ.list, M.copyLen, M.copyOf, FZ.rest, FZ.rewritten = {}, {}, {}, {}, {}
     goneEarly, consumedOf, looseInfo, retries, dirStates, chargeMiss = {}, {}, {}, {}, {}, {}
     spawnLog, skippedMooring, blockedEnds, deferred, limited, missingSince = {}, {}, {}, {}, {}, {}
     lastShapeRound, shapeQueue, shapeSent, shapeWanted, shapeLast, shapeLogged, shapeBuilt, shapeSkip = -100, {}, {}, {}, {}, {}, {}, {}

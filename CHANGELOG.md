@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.87 — 2026-12-23
+
+Crafting no longer removes the same kind of item for the other player, the guest can fight creatures properly, and cables and hoses stay in sync when both players handle them. Still a beta for 2 players; feedback is very welcome.
+
+- Fix: crafting an item could remove a finished one of the same kind on the boat in the other player's game, for example diesel engine cylinders
+- Fix: the guest's shots now hurt creatures, creatures shoot at the guest too, and the guest can take dead ones apart
+- Fix: a cable or hose laid by one player and moved by the other could turn into several, be impossible to pull out, or be missing for one of you
+- Fix: mounted cables laid by one player could be missing for the other
+- Fix: cables could lie inside the deck for the guest
+- Fix: with the guest driving, the boat could stop when a machine put out an item or when it hit floating materials, and loose things and carried items slid off
+- Fix: materials one player drops on the ground can be used at once for the other player's crafting, and the rest of the pile stays the same for both
+- Fix: the recycler's rollers now turn for both players
+- Fix: the host's game stuttered every 5 seconds after the guest had looted far away
+- Known: the boat can still make a sudden jump for the guest, and it can lean when the guest tows a dead shark or whale. Please send a report if you see it
+
 ## 0.2.86 — 2026-12-22
 
 The host's cable extenders and their cables no longer disappear when the guest takes away one of their own, and machines no longer flip between two states. Still a beta for 2 players; feedback is very welcome.

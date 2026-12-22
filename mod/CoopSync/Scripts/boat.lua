@@ -575,6 +575,9 @@ local function fitLine(buf, renderT)
     end
     if #pts < 3 then return nil end
     local base = pts[#pts]
+    -- A few states close together, read outside their span: a centimetre became metres
+    -- (the boat jumped 28 m for the guest when its last line went, 2026-12-22).
+    if pts[1].st - base.st < 0.15 or renderT < base.st then return nil end
     local n, st, stt = #pts, 0, 0
     local sx, sy, syaw, stx, sty, styaw = 0, 0, 0, 0, 0, 0
     for _, p in ipairs(pts) do
@@ -670,7 +673,11 @@ function M.rawSample(key, buf, renderT)
     if n >= 2 and renderT > last.st then
         -- Late packets: carry on along the last motion for a moment.
         local prev = buf[n - 1]
-        local t = 1 + math.min(renderT - last.st, 0.3) / math.max(last.st - prev.st, 0.001)
+        for i = n - 1, 1, -1 do
+            prev = buf[i]
+            if last.st - prev.st >= 0.04 then break end
+        end
+        local t = 1 + math.min(renderT - last.st, 0.3) / math.max(last.st - prev.st, 0.04)
         return { x = lerp(prev.x, last.x, t), y = lerp(prev.y, last.y, t), z = lerp(prev.z, last.z, t),
             pitch = last.pitch, yaw = lerpAngle(prev.yaw, last.yaw, t), roll = last.roll }
     end
@@ -892,6 +899,11 @@ local function follow(key, actor, s)
             if step > BOAT_JUMP_CM then
                 lastJump = now()
                 log("båt %s: hopp %.0f cm, kablarna hålls stilla", key, step)
+                local e = {}
+                for i = math.max(1, #buf - 5), #buf do
+                    e[#e + 1] = string.format("%.3f:%.0f,%.0f,%.0f", buf[i].st - renderT, buf[i].x - was.x, buf[i].y - was.y, buf[i].z - was.z)
+                end
+                log("båt %s: till %.0f,%.0f,%.0f, senaste lägena (s från nu:x,y,z från förra) %s", key, p.x - was.x, p.y - was.y, p.z - was.z, table.concat(e, " "))
                 if M.onJump then pcall(M.onJump) end
             end
         end

@@ -215,7 +215,17 @@ local function findById(id)
     -- Save ids are mostly large negative numbers.
     local tag, rest = id:match("^([hg])(%-?%d+)$")
     if tag then
-        if tag == myTag() then return findLocal(rest) end
+        -- Made here, taken over by the other player and given back as a copy: it keeps our
+        -- id on the wire. Not found, a charging cable was copied a second time beside the
+        -- first and plugged itself in again each second (user 2026-12-22). Our removed
+        -- original answers IsValid for over 40 s; only its owner is gone (dodkomp.lua).
+        if tag == myTag() then
+            for _, pc in ipairs({ aliased[id] or false, findLocal(rest) or false }) do
+                local owner = pc and pc:IsValid() and pc:GetOwner()
+                if owner and owner:IsValid() then return pc end
+            end
+            return nil
+        end
         local paired = aliased[id]
         if paired and paired:IsValid() then return paired end
         return nil
@@ -408,6 +418,11 @@ function M.placedBlueprint(item)
     if short then blueprintAt[short] = now() end
 end
 
+-- Also a player's own fabricator, which is no machine to measure from.
+local craftedAt = {}   -- short item name -> when it was queued in a fabricator here
+M.CRAFT_KEEP = 3600   -- s: a long queue starts the last of it late
+function M.queuedCraft(item) craftedAt[tostring(item)] = now() end
+
 -- What the game itself destroyed in play (meigrafd's fork 0fefc02, his
 -- report 20261221-005049): a crate thrown into the recycler spilled 74
 -- stacks that the recycler took in at once, 40 and 64 a tick, and over 25
@@ -431,6 +446,27 @@ function PLAYED.listen()
         PLAYED.said = true
         log("props: spelets borttagningar hörs inte (inga DLL-krokar): fler än 25 i ett tick skickas inte")
     end
+end
+
+-- A fabricator shows what it makes as a thing without a save id and destroys it when
+-- done: sent, it took the nearest like thing within 15 m in the other game, and saved
+-- engine cylinders on the boat went, other ones in each game (user 2026-12-22).
+M.FAB_REACH = 600
+function M.fabricatorNear(place)
+    local x, y, z = (place or ""):match("|(%-?%d+)|(%-?%d+)|(%-?%d+)$")
+    x, y, z = tonumber(x), tonumber(y), tonumber(z)
+    if not x then return nil end
+    local best
+    for _, comp in ipairs(FindAllOf("VoyageFabricatorComponent") or {}) do
+        pcall(function()
+            local a = alive.of(comp) and comp:GetOwner()
+            if not alive.of(a) or a:IsA(StaticFindObject("/Script/Engine.Character")) then return end
+            local l = a:K2_GetActorLocation()
+            local d = math.sqrt((l.X - x) ^ 2 + (l.Y - y) ^ 2 + (l.Z - z) ^ 2)
+            if not best or d < best then best = d end
+        end)
+    end
+    return best and best <= M.FAB_REACH and best or nil
 end
 
 local function flushGone()
@@ -507,7 +543,12 @@ local function flushGone()
             if t and now() - t < 3 then
                 log("borta: förhandsvisningen av %s skickas inte (%s)", item, g.name)
             else
-                q[#q + 1] = g
+                local made = item and craftedAt[item]
+                if (made and now() - made < M.CRAFT_KEEP) or M.fabricatorNear(g.place) then
+                    log("borta: %s utan spar-id, tillverkarens visning, skickas inte (%s)", tostring(item), g.name)
+                else
+                    q[#q + 1] = g
+                end
             end
         end
         zeroHold = {}
@@ -1160,6 +1201,7 @@ end
 -- guest's frozen drop until it rests and is welded.
 function M.onBoat(l) return boatAt(l) ~= nil end
 M.boatAt = boatAt
+function M.heldComp() return held end
 function M.watch(id, comp, own)
     watching[id] = { comp = comp, untilT = now() + WATCH_SECONDS, still = 0, own = own }
 end
@@ -1894,7 +1936,7 @@ end
 -- its save even after a restart (user 2026-12-17: whatever one player does must reach
 -- the other wherever it is).
 local pendingGone = {}       -- { id, f = { msg[4..7] }, misses, tries }
-local pendingAt, pendingFor = -100, nil
+local pendingNext, pendingFor = 0, nil
 local PENDING_EVERY = 5
 local PENDING_LOADED = 15000  -- cm: farther than this the place is not loaded here
 local PENDING_NEAR = 3000     -- cm: this close, a miss means it is not here at all
@@ -1989,14 +2031,19 @@ function ensureLoaded()
 end
 
 function retryPending()
-    if now() - pendingAt < PENDING_EVERY then return end
-    pendingAt = now()
     ensureLoaded()
     if #pendingGone == 0 then return end
+    -- One a tick: 25 of them at once took 100 ms every 5 s (user 2026-12-22, the
+    -- guest had looted scrap the host had not loaded).
+    pendingNext = pendingNext > 1 and pendingNext - 1 or #pendingGone
+    local due = pendingGone[pendingNext]
+    if not due then pendingNext = 0 return end
+    if now() - (due.at or -100) < PENDING_EVERY then return end
+    due.at = now()
     local okP, me = pcall(function() return localPC().Pawn:K2_GetActorLocation() end)
     if not (okP and me) then return end
     local changed = false
-    for i = #pendingGone, 1, -1 do
+    for i = pendingNext, pendingNext do
         local e = pendingGone[i]
         local x, y, z = placeOf(e)
         local d = x and math.sqrt((me.X - x) ^ 2 + (me.Y - y) ^ 2 + (me.Z - z) ^ 2)

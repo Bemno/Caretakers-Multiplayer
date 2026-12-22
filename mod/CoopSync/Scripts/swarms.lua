@@ -54,7 +54,11 @@ local function breeds(path) return path and path:find("Growth", 1, true) ~= nil 
 -- refilled right around the guest, out of reach of the spawner-place check:
 -- each refill went to the host as the guest's doing and became one more real
 -- creature, without end (2026-11-18). Only the host's own spawner makes them.
-local function hostOnly(path) return breeds(path) or (path and path:find("Night", 1, true) ~= nil) end
+-- The laser ball spits out its own: the guest's copy fires too (npc.lua) and its young came
+-- on top of the host's (user, bench 2026-12-22).
+local function hostOnly(path)
+    return breeds(path) or (path and (path:find("Night", 1, true) or path:find("Laserbob", 1, true)) ~= nil)
+end
 
 local net, log, localPC, now, isHost, puppetFn
 local lastScan, startedAt = -100, nil

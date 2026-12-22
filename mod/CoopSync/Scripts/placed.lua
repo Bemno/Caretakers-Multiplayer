@@ -512,8 +512,9 @@ local function classOf(path)
     local n = loadTried[path] or 0
     if n >= LOAD_TRIES then return nil, "failed" end
     loadTried[path] = n + 1
-    local pkg = path:match("^([^%.]+)")
-    pcall(LoadAsset, pkg)
+    -- Package and name: the package alone loaded nothing, and no mounted cable reached a
+    -- game where none of its kind was loaded yet (bench 2026-12-22, klassladda.lua).
+    pcall(LoadAsset, (path:gsub("_C$", "")))
     c = StaticFindObject(path)
     if c and c:IsValid() then return c end
     return nil

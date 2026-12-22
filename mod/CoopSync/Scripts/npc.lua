@@ -75,7 +75,10 @@ local function scan()
         end)
     end
     for key in pairs(fresh) do
-        if not npcs[key] then log("npc: %s (%s) aktiv", key, fresh[key]:GetClass():GetFName():ToString()) end
+        if not npcs[key] then
+            log("npc: %s (%s) aktiv", key, fresh[key]:GetClass():GetFName():ToString())
+            if isHost then pcall(M.hookFire, fresh[key]) end
+        end
     end
     npcs = fresh
 end
@@ -187,6 +190,73 @@ local function targetOf(c)
     if okT and t and t:IsValid() then return t end
 end
 
+-- Aim and fire: the host tells whom a creature is after and when its ranged weapon goes on
+-- and off; the guest's copy gets the same target and fires its own weapon, whose shots
+-- show and hurt there (a copy fires with its AI off, bench 2026-12-22, monsterskott.lua).
+M.fireHooked, M.fireSent, M.aimSent = {}, {}, {}
+function M.aimOf(a)
+    local c = a.Controller
+    local t = c and c:IsValid() and targetOf(c)
+    if not t then return "-" end
+    local doll, me = M.peer and M.peer(), localPC().Pawn
+    if doll and doll:IsValid() and t:GetAddress() == doll:GetAddress() then return "g" end
+    if me and me:IsValid() and t:GetAddress() == me:GetAddress() then return "h" end
+    return "-"
+end
+
+function M.hookFire(a)
+    local function hook(fn)
+        if M.fireHooked[fn] ~= nil then return end
+        local f = StaticFindObject(fn)
+        if not (f and f:IsValid()) then M.fireHooked[fn] = false return end
+        local ok = pcall(RegisterHook, fn, function(ctx, act)
+            pcall(function()
+                local x, on = ctx:get(), act:get() and true or false
+                if not isHost or not x:IsValid() then return end
+                local key = keyOf(x)
+                local s = M.fireSent[key]
+                if s and s.on == on and now() - s.at < 0.05 then return end
+                M.fireSent[key] = { on = on, at = now() }
+                net.send("npcfire", key, on and "1" or "0", M.aimOf(x))
+                if not s then log("npc: %s avfyrar (mål %s)", key, M.aimOf(x)) end
+            end)
+        end)
+        M.fireHooked[fn] = ok
+        log("npc: skottkrok %s %s", fn:match("[^%.]+$"), ok and "ok" or "gick inte")
+    end
+    hook("/Script/Voyage.VoyageNPCSimpleBaseCharacter:ActivateRangedAbility")
+    hook("/Script/Voyage.VoyageNPCSimpleBaseCharacter:ActivateRangedAbilityInternal")
+    hook(pathOf(a:GetClass()) .. ":ActivateRangedAbilityInternal")
+end
+
+M.firing = {}                -- guest: key -> time the copy's weapon went on
+function M.aimCopy(key, who, on)
+    local a = localFor(key)
+    if not a or not tamed[a:GetAddress()] or deadKeys[key] then return end
+    local doll = M.peer and M.peer()
+    local t = who == "g" and localPC().Pawn or who == "h" and doll or nil
+    local c = a.Controller
+    if t and t:IsValid() and c and c:IsValid() then c:SetCurrentTarget(t) end
+    if on == nil then return end
+    a:ActivateRangedAbilityInternal(on)
+    if on and not M.firing[key] then log("npc: kopian av %s skjuter (mål %s)", key, who) end
+    M.firing[key] = on and now() or nil
+end
+
+-- The off message lost, or the creature shot down while firing.
+function M.stopFire()
+    for key, at in pairs(M.firing) do
+        if deadKeys[key] or now() - at > 15 then
+            M.firing[key] = nil
+            local a = localFor(key)
+            if a then pcall(function() a:ActivateRangedAbilityInternal(false) end) end
+        end
+    end
+end
+
+-- Both players about as near made a creature turn between them every second or two (bench 2026-12-22).
+local TURN_MARGIN = 0.8
+
 local function hunt()
     if now() - lastHunt < HUNT_EVERY then return end
     lastHunt = now()
@@ -203,7 +273,14 @@ local function hunt()
             if not a:IsValid() then return end
             local al = a:K2_GetActorLocation()
             local c = a.Controller
-            local aquatic = al.Z <= WATER_Z
+            local aim = M.aimOf(a)
+            if M.aimSent[key] ~= aim then
+                M.aimSent[key] = aim
+                net.send("npcaim", key, aim)
+            end
+            -- The laser shark shoots at whoever is on deck too, and counted as a land and
+            -- a water creature by turns as it broke the surface (bench 2026-12-22).
+            local aquatic = al.Z <= WATER_Z and not a:GetClass():GetFName():ToString():find("Shark_Laser", 1, true)
             -- The flying creatures keep 80-130 m up and 140 m off (bench 2026-11-27);
             -- neither they nor the rolling enemy have a melee ability.
             local melee = a.EnableMeleeAbility
@@ -219,7 +296,7 @@ local function hunt()
                 -- The host in the water and nearer: the shark's own choice stands.
                 wanted = provoked and not (ml and dist(al, ml) < d)
             elseif wanted then
-                local nearer = not meAt or dist(al, meAt) > d
+                local nearer = not meAt or dist(al, meAt) > (lastBite[key] and d * TURN_MARGIN or d / TURN_MARGIN)
                 local onDoll = c and c:IsValid() and targetOf(c)
                 onDoll = onDoll and onDoll:GetAddress() == doll:GetAddress()
                 wanted = (provoked or onHost or onDoll) and (nearer or provoked)
@@ -334,6 +411,18 @@ function M.aloneKills()
     end
 end
 
+-- Query only, so it never pushes the boat. A wreck answers everything but the world and
+-- physics bodies, for the dismantle tool.
+function M.openCopy(a, wreck)
+    a:SetActorEnableCollision(true)
+    for _, c in ipairs({ a.CapsuleComponent, a.Mesh }) do
+        c:SetCollisionEnabled(1)
+        c:SetCollisionResponseToAllChannels(wreck and 2 or 0)
+        for _, ch in ipairs(wreck and { 0, 1, 5, 6, 7 } or { 3, 23, 24 }) do c:SetCollisionResponseToChannel(ch, wreck and 0 or 2) end
+    end
+    a.bCanBeDamaged = true
+end
+
 -- The copy is moved by the mod: no AI, no movement of its own.
 local function tame(a, key)
     local addr = a:GetAddress()
@@ -375,13 +464,15 @@ local function tame(a, key)
             for _, ch in ipairs({ 0, 1, 5, 6, 7 }) do c:SetCollisionResponseToChannel(ch, 0) end
         end)
     end
-    -- A summoned copy has no NPC component and no health (0 of 0); damage on
-    -- it crashed the game (2026-11-16), so nothing may hit it.
+    -- A copy without health (0 of 0): damage on it crashed the game (2026-11-16) and it had
+    -- no collision, so the guest's shots went through it (user 2026-12-22). Made with
+    -- SpawnAIFromClass it takes a hit, which hookDamage sends on and sets to 0
+    -- (bench 2026-12-22, kopiatraff.lua): only the weapons' channels meet it.
     local h, m = {}, {}
     local okH, has = pcall(function() return a:GetHealth(h, m) and (m.MaxHealth or 0) > 0 end)
     if not (okH and has) then
-        pcall(function() a:SetActorEnableCollision(false) end)
-        parts[#parts + 1] = "utan liv: ingen kollision"
+        pcall(function() M.openCopy(a, false) end)
+        parts[#parts + 1] = "utan liv: tar bara träffar"
     end
     log("npc: %s styrs av värden (%s)", key, table.concat(parts, ", "))
 end
@@ -448,6 +539,25 @@ local function spawnAtHost(key, r)
 end
 
 -- A copy the game has destroyed is still valid to IsValid for a long time.
+M.cut, M.wrecks = {}, {}     -- guest: wrecks taken apart here / key -> path of a wreck
+function M.checkWrecks()
+    for key, path in pairs(M.wrecks) do
+        local a = StaticFindObject(path)
+        local root = a and a:IsValid() and a.RootComponent
+        if not (root and root:IsValid()) then
+            M.wrecks[key] = nil
+            local r = remote[key]
+            local at = r and r.buf[#r.buf]
+            local p = localPC().Pawn:K2_GetActorLocation()
+            if at and hostList and hostList[key] and (p.X - at.x) ^ 2 + (p.Y - at.y) ^ 2 + (p.Z - at.z) ^ 2 < 1500 ^ 2 then
+                M.cut[key], copies[key] = true, nil
+                net.send("npccut", key)
+                log("npc: vraket %s isärtaget här, tas bort hos värden", key)
+            end
+        end
+    end
+end
+
 local function dropDestroyed(key)
     local a = copies[key] and StaticFindObject(copies[key])
     if not (a and a:IsValid()) then return end
@@ -495,7 +605,7 @@ local function mirror()
         if a then
             if iOwn(key) then untame(a, key) else tame(a, key) end
             wanted[a:GetAddress()] = true
-        elseif r and not pending and not made and now() - (madeAt[key] or -100) > 5 then
+        elseif r and not M.cut[key] and not pending and not made and now() - (madeAt[key] or -100) > 5 then
             madeAt[key], made = now(), true
             local className = r.class:match("%.([^%.]+)$") or r.class
             local before = {}
@@ -663,6 +773,8 @@ local function hookDamage()
             if isHost then return end
             local key = keyOfCopy(pathOf(a))
             if not key then return end
+            -- Another copy's shot: the host's own creatures settle that among themselves.
+            if tamed[a:GetAddress()] and not hitByMe(instigatedBy, causer) then damage:set(0) return end
             net.send("npchit", key, f1(d))
             -- The copy killed by the guest's own hits was removed by the game within 0.2 s,
             -- while the host's dead shark lies there (bench 2026-12-21): the host deals it.
@@ -703,6 +815,14 @@ local function followHealth(key, a, h)
         if not deadKeys[key] then
             deadKeys[key] = true
             pcall(function() a.Mesh.bPauseAnims = true end)
+            -- With life left the copy counted as alive and the dismantle tool left it (user,
+            -- bench 2026-12-22, vraknoll.lua). Dying gives its mesh physics; the host's place is followed.
+            pcall(function()
+                a:GetComponentByClass(StaticFindObject("/Script/Voyage.VoyageSurvivalComponent")):SetAttributeValue(HEALTH_ATTR, 0, true)
+                a.Mesh:SetSimulatePhysics(false)
+            end)
+            pcall(M.openCopy, a, true)
+            if not isHost then M.wrecks[key] = pathOf(a) end
             log("npc: %s dog hos ägaren, ligger kvar som vrak", key)
         end
         return
@@ -822,8 +942,18 @@ function M.reset()
     owner, lastSwitch, healthSeen, deadKeys, madeAt = {}, {}, {}, {}, {}
     clearedAt, clearSince = nil, nil
     M.stoppedSpawners = {}
+    M.fireSent, M.aimSent, M.firing, M.cut, M.wrecks = {}, {}, {}, {}, {}
     M.hostSpent = {}
     M.aloneSp, M.aloneConsumed, M.aloneOwn = {}, {}, {}
+end
+
+-- Host: the dead creatures' meshes (deckcarry.lua).
+function M.eachWreck(fn)
+    if not isHost then return end
+    for key, a in pairs(npcs) do
+        local s = healthSeen[key]
+        if s and s.h and s.h <= 0 and a:IsValid() then pcall(fn, a.Mesh) end
+    end
 end
 
 local lastMirror = -100
@@ -863,8 +993,10 @@ function M.tick()
     else
         if now() - lastMirror >= 1 then
             lastMirror = now()
+            pcall(M.checkWrecks)
             mirror()
             hookDamage()
+            M.stopFire()
         end
         -- Owned here: position and health go to the host.
         for key, who in pairs(owner) do
@@ -936,6 +1068,20 @@ function M.handle(msg)
         if h then
             local a = actorFor(key)
             if a then followHealth(key, a, h) end
+        end
+        return true
+    elseif kind == "npcaim" or kind == "npcfire" then
+        if isHost then return true end
+        local fire = kind == "npcfire"
+        local ok, err = pcall(M.aimCopy, msg[3], msg[fire and 5 or 4], fire and msg[4] == "1" or (not fire and nil))
+        if not ok then log("npc: sikte-fel: %s", tostring(err)) end
+        return true
+    elseif kind == "npccut" then
+        local a = isHost and npcs[msg[3]]
+        if a and a:IsValid() and (healthOf(a) or 1) <= 0 then
+            npcs[msg[3]] = nil
+            require("persist").destroy(a)
+            log("npc: vraket %s isärtaget av gästen, borttaget", msg[3])
         end
         return true
     elseif kind == "npchit" then
