@@ -426,6 +426,37 @@ localFor = function(key)
     if a and a:IsValid() then return a end
 end
 
+-- The console's summon puts the creature in front of the player and gives a destroyed
+-- actor when it does not fit there: IsValid stays true, but it has no components and
+-- stands at 0,0,0. The guest then saw no shark at all (bench 2026-12-22, player log
+-- 20261222-172918). Made where the host's is instead, with no collision check.
+local madeAt = {}            -- host key -> time its copy was last made
+local function spawnAtHost(key, r)
+    local cls = StaticFindObject(r.class)
+    local at = r.buf[#r.buf]
+    if not (cls and cls:IsValid() and at) then return false end
+    local ok, a = pcall(function()
+        return StaticFindObject("/Script/AIModule.Default__AIBlueprintHelperLibrary"):SpawnAIFromClass(localPC():GetWorld(), cls, nil,
+            { X = at.x, Y = at.y, Z = at.z }, Rot(at.pitch, at.yaw, at.roll), true, nil)
+    end)
+    if not (ok and a and a:IsValid()) then return false end
+    copies[key], deadKeys[key] = pathOf(a), nil
+    tame(a, key)
+    pcall(function() a:SetLifeSpan(0) end)
+    log("npc: kopia av %s skapad vid värdens läge: %s", key, copies[key])
+    return true
+end
+
+-- A copy the game has destroyed is still valid to IsValid for a long time.
+local function dropDestroyed(key)
+    local a = copies[key] and StaticFindObject(copies[key])
+    if not (a and a:IsValid()) then return end
+    local root = a.RootComponent
+    if root and root:IsValid() then return end
+    log("npc: kopian av %s är förstörd av spelet, görs om", key)
+    copies[key] = nil
+end
+
 local function adoptSummon()
     local p = pending
     if not p or now() - p.t < 0.5 then return end
@@ -456,22 +487,27 @@ local function mirror()
     end
     adoptSummon()
     if not hostList then return end
-    local wanted = {}
+    local wanted, made = {}, false
     for key in pairs(hostList) do
         local r = remote[key]
+        pcall(dropDestroyed, key)
         local a = localFor(key)
         if a then
             if iOwn(key) then untame(a, key) else tame(a, key) end
             wanted[a:GetAddress()] = true
-        elseif r and not pending then
+        elseif r and not pending and not made and now() - (madeAt[key] or -100) > 5 then
+            madeAt[key], made = now(), true
             local className = r.class:match("%.([^%.]+)$") or r.class
             local before = {}
             local ok, found = pcall(FindObjects, 0, className, "", 0, 0x10, false)
             for _, x in ipairs((ok and found) or {}) do before[x:GetAddress()] = true end
-            if not StaticFindObject(r.class) then pcall(LoadAsset, (r.class:gsub("_C$", ""))) end
-            pending = { key = key, className = className, before = before, t = now() }
-            console("summon " .. className)
-            log("npc: skapar kopia av värdens %s (%s)", key, className)
+            local cls = StaticFindObject(r.class)
+            if not (cls and cls:IsValid()) then pcall(LoadAsset, (r.class:gsub("_C$", ""))) end
+            if not spawnAtHost(key, r) then
+                pending = { key = key, className = className, before = before, t = now() }
+                console("summon " .. className)
+                log("npc: skapar kopia av värdens %s (%s)", key, className)
+            end
         end
     end
     for key, a in pairs(npcs) do
@@ -533,6 +569,19 @@ local function keyOfCopy(path)
     for key, a in pairs(npcs) do
         local ok, hit = pcall(function() return a:IsValid() and pathOf(a) == path end)
         if ok and hit and hostList and hostList[key] then return key end
+    end
+end
+
+-- A mooring line can be hooked into a creature (players tow dead sharks): the copy has a
+-- save id of its own, so the line's end is named by the host's id (power.lua).
+function M.actorOf(id)
+    if isHost then return nil end
+    return localFor("id" .. id)
+end
+function M.idOfCopy(path)
+    if isHost then return nil end
+    for key, p in pairs(copies) do
+        if p == path then return key:match("^id(.+)$") end
     end
 end
 
@@ -770,7 +819,7 @@ end
 function M.reset()
     npcs, lastScan, lastList, remote, hostList, hostListAt = {}, -100, -100, {}, nil, nil
     copies, tamed, hidden, pending, clockOffset = {}, {}, {}, nil, {}
-    owner, lastSwitch, healthSeen, deadKeys = {}, {}, {}, {}
+    owner, lastSwitch, healthSeen, deadKeys, madeAt = {}, {}, {}, {}, {}
     clearedAt, clearSince = nil, nil
     M.stoppedSpawners = {}
     M.hostSpent = {}

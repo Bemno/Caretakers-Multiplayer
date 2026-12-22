@@ -63,6 +63,7 @@ local copies = {}             -- guest: host key -> local key
 local hostOf = {}             -- guest: local key -> host key
 local pending = {}            -- guest: host key -> { tpl, loc, vel, rot, sleeping, t }
 local sentOwn = {}            -- guest: local key -> time sent to the host
+local doomed = {}             -- guest: local key -> time the host said it is gone
 local myKills = {}            -- guest: host keys of copies this player killed, to send
 local selfKilling = false     -- guest: the mod's own KillParticle is running
 local deathHooked = false
@@ -128,6 +129,15 @@ local function keysAround(h, places, radius)
         end
     end
     return set
+end
+
+-- The keys alive now, read once per message and per scan. The game's KillParticle checks
+-- nothing: a key that is gone is read outside the particles or written to a queue that is
+-- not there, and the game dies (player crash 2026-12-22, the guest's kill of key 2118).
+local alive
+local function isAlive(h, k)
+    alive = alive or keysAround(h, centres(), GUEST_RADIUS)
+    return alive[k] == true
 end
 
 local function particleFields(h, k)
@@ -237,6 +247,7 @@ end
 
 -- The mod removing a copy fires the death event too; it is never a kill.
 local function killLocal(h, k)
+    if not isAlive(h, k) then return end
     selfKilling = true
     pcall(function() h:KillParticle(k) end)
     selfKilling = false
@@ -388,8 +399,15 @@ local function guestScan(h)
     -- Own particles: at load the game's (removed); later the guest's doing
     -- (sent to the host once, adopted when it answers).
     local baseline = now() - startedAt < BASELINE_SECONDS
+    for k, t in pairs(doomed) do
+        if now() - t > 2 then doomed[k] = nil end
+    end
     for k in pairs(alone and {} or around) do
-        if not hostOf[k] and not sentOwn[k] then
+        if doomed[k] and not hostOf[k] then
+            -- Made and gone within a frame or two: too new to be killed at once, and
+            -- never this player's doing.
+            killLocal(h, k)
+        elseif not hostOf[k] and not sentOwn[k] then
             local ok, fields = pcall(particleFields, h, k)
             local caused = false
             if not baseline and ok and fields and not hostOnly(fields[1]) and me then
@@ -418,6 +436,7 @@ end
 function M.reset()
     lastScan, startedAt, known, copies, hostOf, pending = -100, nil, {}, {}, {}, {}
     sentOwn, myKills, spawnersStopped, handlerPath = {}, {}, {}, nil
+    doomed, alive = {}, nil
     eggHits = {}
     spawnerPlaces = {}
     meta, killedAt, remadeAt, lastAround = {}, {}, {}, {}
@@ -430,11 +449,13 @@ function M.tick()
     local h = handler()
     if not h then return end
     hookBurst()
+    alive = nil
     if isHost then hostScan(h) else guestScan(h) end
 end
 
 function M.handle(msg)
     local kind = msg[1]
+    if kind:sub(1, 2) == "sw" then alive = nil end
     if kind == "swn" then
         if isHost then return true end
         local hk = msg[3]
@@ -453,7 +474,7 @@ function M.handle(msg)
         if k then
             copies[hk], hostOf[k] = nil, nil
             local h = handler()
-            if h then killLocal(h, k) end
+            if h and isAlive(h, k) then killLocal(h, k) else doomed[k] = now() end
         end
         return true
     elseif kind == "swp" then
@@ -467,7 +488,7 @@ function M.handle(msg)
                 local want = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
                 local k = copies[hk]
                 local off = math.huge
-                if k and not lastAround[k] then
+                if k and not (lastAround[k] and isAlive(h, k)) then
                     -- Not seen alive yet (made since the last scan, or gone):
                     -- left alone until a scan has seen it.
                     off = 0
@@ -509,7 +530,7 @@ function M.handle(msg)
         if k then
             copies[hk], hostOf[k], sentOwn[k] = k, hk, nil
             local h = handler()
-            if h and lastAround[k] then pcall(function()
+            if h and isAlive(h, k) then pcall(function()
                 local q = h:GetParticle(k)
                 meta[hk] = { tpl = pathOf(q.SwarmTemplate), vel = { X = 0, Y = 0, Z = 0 },
                     rot = { X = q.Rotation.X, Y = q.Rotation.Y, Z = q.Rotation.Z, W = q.Rotation.W }, sleeping = q.bSleeping, t = now() }
@@ -541,8 +562,12 @@ function M.handle(msg)
         local h = handler()
         if k and h then
             known[k] = nil
-            pcall(function() h:KillParticle(k) end)
-            log("svärm: djur %d dödat av den andra", k)
+            if isAlive(h, k) then
+                pcall(function() h:KillParticle(k) end)
+                log("svärm: djur %d dödat av den andra", k)
+            else
+                log("svärm: djur %d dödat av den andra, redan borta här", k)
+            end
         end
         return true
     end

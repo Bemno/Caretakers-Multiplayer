@@ -1029,10 +1029,11 @@ end
 
 function ML.onVehicle(owner)
     local vc = StaticFindObject("/Script/Voyage.VoyageVehiclePawn")
-    if not (vc and vc:IsValid()) then return false end
+    local nc = StaticFindObject("/Script/Voyage.VoyageNPCBaseCharacter")
+    if not (vc and vc:IsValid() and nc and nc:IsValid()) then return false end
     for _ = 1, 6 do
         if not (owner and owner:IsValid()) then return false end
-        if owner:IsA(vc) then return true end
+        if owner:IsA(vc) or owner:IsA(nc) then return true end
         owner = owner:GetAttachParentActor()
     end
     return false
@@ -1040,7 +1041,8 @@ end
 
 -- A line from the boat to a jet ski, gyro or another boat is a tow, not a mooring:
 -- counted as one, the barge got angular damping 20 and would not turn with the
--- jet ski tied on (Zanek 2026-12-20).
+-- jet ski tied on (Zanek 2026-12-20). A shark on the line locked the boat the same way
+-- (player log 2026-12-22).
 function ML.lineBoat(path)
     local c = StaticFindObject(path)
     if not (c and c:IsValid()) then return nil end

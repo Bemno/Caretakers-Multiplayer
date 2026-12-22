@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.85 — 2026-12-22
+
+The host no longer crashes when the guest kills a swarm creature that is already gone, and the guest sees the host's sharks where they are. Still a beta for 2 players; feedback is very welcome.
+
+- Fix: the host's game could crash when the guest killed a swarm creature that had already died for the host
+- Fix: the host's sharks and other creatures could be missing for the guest, because the copy was destroyed as soon as it was made; it is now made where the host's creature is
+- Fix: a mooring line hooked into a dead shark now shows up for the guest too
+- Fix: towing a dead shark no longer makes the mod treat the boat as moored
+
 ## 0.2.84 — 2026-12-22
 
 A pile of materials in the boat's hold no longer rolls the boat onto its side. Still a beta for 2 players; feedback is very welcome.

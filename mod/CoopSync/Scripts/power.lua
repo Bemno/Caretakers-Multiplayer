@@ -33,6 +33,8 @@ local function keyOf(actor)
     -- be shared (three quay solar panels had one id, 2026-11-16).
     local path = pathOf(actor)
     if path and path:find("_UAID_", 1, true) then return "p" .. stablePath(path) end
+    local creature = path and path:find("BP_NPC_", 1, true) and require("npc").idOfCopy(path)
+    if creature then return "i" .. creature end
     local pc = actor:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
     if pc and pc:IsValid() then
         local id = pc.PersistentUniqueId
@@ -102,6 +104,8 @@ local function resolve(key)
     local pc = props.findById(rest)
     local owner = pc and pc:GetOwner()
     if owner and owner:IsValid() then return owner end
+    local creature = require("npc").actorOf(rest)
+    if creature then return creature end
     local path = M.unsaved[key]
     local a = path and StaticFindObject(path)
     if a and a:IsValid() then return a end
@@ -454,8 +458,19 @@ local function weMoveBoat()
     return isHost
 end
 
+-- A line into the guest's copy of a creature: the copy is put where the host's lies, a
+-- fixed point to a taut line. The host's own line tows it.
+function M.intoCopy(c)
+    for _, conn in ipairs({ c.ConnectorMeshA, c.ConnectorMeshB }) do
+        local s = c:GetSocket(conn)
+        local o = s and s:IsValid() and s:GetOwner()
+        if o and o:IsValid() and require("npc").idOfCopy(pathOf(o)) then return true end
+    end
+    return false
+end
+
 local function mooringLength(c, len)
-    if weMoveBoat() then c.Cable.CableLength = len return end
+    if weMoveBoat() and not M.intoCopy(c) then c.Cable.CableLength = len return end
     local a, b = c.SphereA:K2_GetComponentLocation(), c.SphereB:K2_GetComponentLocation()
     local span = math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2)
     c.Cable.CableLength = math.max(len, span + MOORING_SLACK)
