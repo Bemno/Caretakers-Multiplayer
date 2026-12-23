@@ -62,6 +62,18 @@ function M.keepWhole(a)
     return ok, err
 end
 
+function M.allowRecycle(a)
+    return pcall(function()
+        local rest = {}
+        a.Tags:ForEach(function(_, e)
+            local t = e:get():ToString()
+            if t ~= M.NO_RECYCLE then rest[#rest + 1] = t end
+        end)
+        a.Tags:Empty()
+        for i, t in ipairs(rest) do a.Tags[i] = FName(t) end
+    end)
+end
+
 function M.detach(child)
     local ps = sub()
     return ps ~= nil and pcall(function() ps:DetachActor(child, false) end)

@@ -40,6 +40,9 @@ M.CFG = CFG
 local log = require("log")
 local net, lobby
 local known             -- key -> the shared flags as last read or set here; nil: not read in this world
+-- Two places can share a key (a player's portals) with different flags: each is
+-- compared with itself, or the same mark is sent on every round.
+local seen = {}         -- address of a place -> its flags as last read or set here
 local off = false
 local soon, walkAt, cursor = false, -100, 0
 local hookedAt, hookDone, hookTry = {}, false, -100
@@ -79,16 +82,25 @@ local function flagsOf(s, l)
     return f
 end
 
+local function note(key, b, on)
+    known[key] = on and (known[key] or 0) | b or (known[key] or 0) & ~b
+end
+
 -- One place as it is now against what is known of it: what changed is sent.
-local function see(s, l)
+local function see(s, l, first)
     if not valid(l) then return end
     local key = keyOf(l)
     if not okKey(key) then return end
-    local now, was = flagsOf(s, l), known[key]
-    known[key] = now
-    if was == nil or was == now then return end
+    local addr = l:GetAddress()
+    local now, was = flagsOf(s, l), seen[addr]
+    seen[addr] = now
+    if first or known[key] == nil then known[key] = (known[key] or 0) | now return end
+    -- Not read before (loaded since, or a second one of the key): only what it adds.
+    if was == nil then was = known[key] now = now | was end
+    if was == now then return end
     for _, b in ipairs(FLAGS) do
         local on = (now & b) ~= 0
+        if on ~= ((was & b) ~= 0) then note(key, b, on) end
         if on ~= ((was & b) ~= 0) and (on or CFG.SHARE[b]) then
             log("map mark: %s %s here (flag %d), sent", key, on and "set" or "taken back", b)
             net.send("mapmark", key, b, on and 1 or 0)
@@ -105,7 +117,8 @@ end
 local function look(s, all)
     local list = places()
     -- The first time in a world everything is only noted (see: nothing known of a place, nothing sent).
-    if known == nil then known, all = {}, true end
+    local first = known == nil
+    if first then known, seen, all = {}, {}, true end
     local from, to = 1, #list
     if not all then
         if cursor >= #list then cursor = 0 end
@@ -114,7 +127,7 @@ local function look(s, all)
     end
     for i = from, to do
         local l = list[i]
-        local ok, err = pcall(see, s, l)
+        local ok, err = pcall(see, s, l, first)
         if not ok then return fail("reading a place", err) end
     end
 end
@@ -124,11 +137,13 @@ local function set(s, key, b, on)
     if not valid(l) then return "not here" end
     local has = s:TestLocatorFlag(l, b) == true
     if has == on then
-        known[key] = flagsOf(s, l)
+        note(key, b, on)
         return "already so"
     end
     if on then s:SetLocatorFlag(l, b) else s:ClearLocatorFlag(l, b) end
-    known[key] = flagsOf(s, l)
+    note(key, b, on)
+    local addr = l:GetAddress()
+    if seen[addr] then seen[addr] = on and seen[addr] | b or seen[addr] & ~b end
     return on and "set here" or "taken back here"
 end
 
@@ -243,7 +258,7 @@ function M.reset()
     if heard.click > 0 or heard.updated > 0 then
         log("map marks: heard in this world: %d clicks on places, %d updates of places", heard.click, heard.updated)
     end
-    known, off, soon, walkAt, cursor = nil, false, false, -100, 0
+    known, seen, off, soon, walkAt, cursor = nil, {}, false, false, -100, 0
     hookDone, hookTry, asked, askAt = false, -100, false, -100
     heard = { click = 0, updated = 0 }
 end

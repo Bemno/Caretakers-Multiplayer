@@ -388,6 +388,9 @@ local function onEndPlay(ctx, reason)
     if cls == "BP_Boat_Barge_PlaceHolder_C" then return end
     if BY_PLACE[cls] then
         local l = actor:K2_GetActorLocation()
+        -- What a recycler makes of a thing for a moment while grinding it exists in this
+        -- game only; matched by place it could take the other player's own (drops.lua).
+        if M.groundAt and now() - M.groundAt < 2 and require("machines").nearMachine(l, 400) then return end
         g.place = string.format("%s|%.0f|%.0f|%.0f", cls, l.X, l.Y, l.Z)
     elseif wireId:match("^%-?%d+$") then
         local okI, fp = pcall(identOf, actor)

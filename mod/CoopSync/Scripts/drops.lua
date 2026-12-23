@@ -117,6 +117,26 @@ end
 -- a second time (2026-11-21).
 local loaded, held = false, false
 function M.pause() loaded, held = false, true end
+local function itemOf(actor)
+    local ok, item = pcall(function() return actor.CurrentVisualizeItem end)
+    if ok and item and item:IsValid() then return item end
+    local utils = StaticFindObject(UTILS)
+    ok, item = pcall(function() return utils:FindItemForActor(actor) end)
+    if ok and item and item:IsValid() then return item end
+end
+
+-- Whether a thing at this machine is what the machine handed out: a recycler gives
+-- materials only, anything else beside it was thrown in.
+local function handedOutBy(machine, item)
+    if not (machine and M.machines.runsJob(machine)) then return false end
+    return not machine.recycler or not item or item:GetFName():ToString():find("DA_Material_", 1, true) ~= nil
+end
+
+-- Begun here beside a recycler and not told to the other game yet (actor path -> true).
+-- Ground before that, its "gone" went out with the bare save id, which in the other
+-- game was another of the pieces thrown in there: 3 of 10 vanished (bench 2026-12-23).
+local unsent = {}
+
 local function onBeginPlay(ctx)
     if not armed or not loaded then return end
     local actor = ctx:get()
@@ -129,6 +149,11 @@ local function onBeginPlay(ctx)
         module = true
     end
     local entry = { path = pathOf(actor), module = module, actor = actor }
+    local okU, atRecycler = pcall(function()
+        local m = M.machines and M.machines.nearMachine(actor:K2_GetActorLocation(), MACHINE_RADIUS)
+        return m ~= nil and m.recycler
+    end)
+    if okU and atRecycler then unsent[entry.path] = true end
     if now() - lastCrafting < 1.5 then
         entry.crafted = now()
         queue[#queue + 1] = entry
@@ -149,7 +174,7 @@ local function onBeginPlay(ctx)
             local machine = M.machines and M.machines.nearMachine(l, MACHINE_RADIUS)
             near = near or machine ~= nil
             if near and props.deckBoat(l, actor) and not props.ownsPhysicsAt(l) then
-                if machine and M.machines.runsJob(machine) then
+                if handedOutBy(machine, itemOf(actor)) then
                     entry.hide = true
                     props.hideOutput(actor)
                 end
@@ -158,6 +183,10 @@ local function onBeginPlay(ctx)
                 local okF, floor = pcall(onFloor, actor, l)
                 if okF and floor and floor.Z < l.Z then l = floor end
                 entry.frozen = { loc = { X = l.X, Y = l.Y, Z = l.Z }, rot = Rot(RotP(r) or 0, r.Yaw or 0, r.Roll or 0) }
+                -- Down on the belt at once: held where it was let go the recycler never got it.
+                if machine and machine.recycler and not entry.hide then
+                    actor:K2_SetActorLocationAndRotation(entry.frozen.loc, entry.frozen.rot, false, {}, true)
+                end
             end
         end)
     end
@@ -181,14 +210,6 @@ local function onBeginPlay(ctx)
         end
     end
     queue[#queue + 1] = entry
-end
-
-local function itemOf(actor)
-    local ok, item = pcall(function() return actor.CurrentVisualizeItem end)
-    if ok and item and item:IsValid() then return item end
-    local utils = StaticFindObject(UTILS)
-    ok, item = pcall(function() return utils:FindItemForActor(actor) end)
-    if ok and item and item:IsValid() then return item end
 end
 
 local function saveId(actor)
@@ -423,6 +444,43 @@ local function putDownOrphans()
     end
 end
 
+-- Each game's recycler hands out what it ground (machines.lua), so a thing thrown in
+-- must be ground in one game only: the one who threw it. The other's fresh copy is
+-- left alone by the recycler until the "gone" message has had time to come.
+local GUARD_SECONDS, GUARD_RADIUS, INTAKE_WAIT = 10, 600, 1
+local guarded = {}          -- { path, untilT }
+M.worldCopies = {}          -- actor path -> true: the guest's copies of the host's ocean loot
+
+local function nearRecycler(loc, radius)
+    local m = M.machines and M.machines.nearMachine(loc, radius)
+    return m ~= nil and m.recycler == true
+end
+
+local function grindGuard(actor, loc)
+    if not nearRecycler(loc, GUARD_RADIUS) then return end
+    if require("persist").keepWhole(actor) then
+        guarded[#guarded + 1] = { path = pathOf(actor), untilT = now() + GUARD_SECONDS }
+    end
+end
+
+local function releaseGuarded()
+    local comp = props.heldComp()
+    local okH, holding = pcall(function()
+        local o = comp and comp:IsValid() and comp:GetOwner()
+        return o and o:IsValid() and pathOf(o)
+    end)
+    -- Carried by the guest it is the guest's to throw in.
+    if okH and holding then M.worldCopies[holding] = nil end
+    for i = #guarded, 1, -1 do
+        local g = guarded[i]
+        if now() > g.untilT or (okH and holding == g.path) then
+            table.remove(guarded, i)
+            local a = StaticFindObject(g.path)
+            if a and a:IsValid() then require("persist").allowRecycle(a) end
+        end
+    end
+end
+
 -- Returns true when the actor is the copy of a peer drop.
 local function claimForPeer(actor, item, loc)
     for i, p in ipairs(pendingPeer) do
@@ -436,7 +494,10 @@ local function claimForPeer(actor, item, loc)
             end
             actor:K2_SetActorLocationAndRotation(p.loc, p.rot, false, {}, true)
             if id then props.alias(p.peerId, id, pc) end
+            grindGuard(actor, p.loc)
+            if p.world then M.worldCopies[pathOf(actor)] = true end
             props.claimedPaths[pathOf(actor)] = true
+            unsent[pathOf(actor)] = nil
             -- This game moves the boat: the other froze its drop; this copy
             -- falls and is streamed back until it rests, then welded there.
             -- Ocean trash the host found is never the boat's: floating under the hull
@@ -544,7 +605,7 @@ local function examine(entry)
     if not (actor and actor:IsValid()) then return end
     entry.t = entry.t or now()
     if not (actor and actor:IsValid() and (entry.module or isDynamic(actor))) then return end
-    if not entry.frozen and farFromEverything(actor:K2_GetActorLocation()) then return end
+    if not entry.frozen and not entry.near and farFromEverything(actor:K2_GetActorLocation()) then return end
     local item = itemOf(actor)
     -- An egg sack spawned for the host's never gets CurrentVisualizeItem, so
     -- it was never linked and the guest removed it as its own (2026-11-17).
@@ -596,8 +657,18 @@ local function examine(entry)
     -- Machines: only the game that runs the job hands anything out
     -- (machines.lua), and its output is sent wherever that player is.
     local machine = M.machines and M.machines.nearMachine(loc, MACHINE_RADIUS)
-    local mine = machine and M.machines.runsJob(machine)
-    if d > DROP_RADIUS and not mine then return end
+    local mine = handedOutBy(machine, item)
+    -- Thrown in, the recycler takes it within a second; sent before that it was ground in
+    -- both games, or fastened to the boat out of the recycler's reach (GitHub #23).
+    if machine and machine.recycler and not mine and now() - entry.t < INTAKE_WAIT then
+        entry.near = entry.near or d <= DROP_RADIUS
+        return "retry"
+    end
+    -- Rolled out of reach during that wait it is still what this player dropped.
+    if d > DROP_RADIUS and not mine and not entry.near then
+        if machine then log("släpp vid %s, %.0f cm från mig: inte min maskins, skickas inte: %s", machine.actor:match("[^%.]+$"), d, item:GetFName():ToString()) end
+        return
+    end
     local id, ownPc = saveId(actor)
     if not id then
         -- The save id may be assigned a moment after BeginPlay.
@@ -620,6 +691,7 @@ local function examine(entry)
     -- games, grinder output hung in the air there (2026-11-19).
     local kind = entry.frozen and (mine and "m" or "f") or ""
     props.sentDrops[id] = true
+    unsent[pathOf(actor)] = nil
     pcall(props.registerOwn, id, ownPc)
     local rawId = id
     id = props.wire(id)
@@ -729,6 +801,24 @@ local function pickUpInstead(ctx)
     local name = item and item:GetFName():ToString() or "?"
     log("skrotas: %s (%s)", actor:GetFName():ToString(), name)
     if not item then return end
+    local id = saveId(actor)
+    if nearRecycler(actor:K2_GetActorLocation(), 400) then
+        props.groundAt = now()
+        if unsent[pathOf(actor)] or (id and props.sentDrops[id]) then
+            M.machines.fedHere(M.machines.nearMachine(actor:K2_GetActorLocation(), 400))
+        end
+    end
+    if unsent[pathOf(actor)] then
+        if id then props.suppressGone(id) end
+        unsent[pathOf(actor)] = nil
+    end
+    -- Ocean loot that drifts into the recycler in both games is the host's.
+    if M.worldCopies[pathOf(actor)] and not props.isHost and nearRecycler(actor:K2_GetActorLocation(), 400) then
+        local inv = inventoryOf(actor)
+        if inv then inv:ClearItems(true) end
+        log("kvarnen: %s är värdens havsskräp, mals där", name)
+        return
+    end
     local weapon = name:find("DA_Weapon_", 1, true) ~= nil
     -- Loose copies were broken too (the host's crafted parts arrived loose at
     -- the guest, 2026-11-30), so only rubbish and loot are left to the game.
@@ -798,6 +888,8 @@ function M.tick()
     end
     local okM, errM = pcall(releaseMachineOutput)
     if not okM then log("släpp-fel (maskin): %s", tostring(errM)) end
+    local okGr, errGr = pcall(releaseGuarded)
+    if not okGr then log("släpp-fel (kvarnspärr): %s", tostring(errGr)) end
     local okP, errP = pcall(watchPiles)
     if not okP then log("släpp-fel (hög): %s", tostring(errP)) end
     local okW, errW = pcall(clearWorldLoot)
@@ -867,6 +959,7 @@ function M.reset()
     worldSince, lastCrafting, lastMachineDrop = nil, -100, -100
     queue, pendingPeer, following, waiting, machineQueue, worldLate = {}, {}, {}, {}, {}, {}
     piles, nextPile = {}, 1
+    guarded, M.worldCopies, unsent = {}, {}, {}
 end
 
 return M

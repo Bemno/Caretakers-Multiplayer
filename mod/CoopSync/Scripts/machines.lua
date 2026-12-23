@@ -12,10 +12,13 @@
 -- so the mirror puts back exactly what was taken (and lends what was missing
 -- for the queue to be accepted). Cancelling is mirrored the same way (fabx).
 --
--- Recyclers: the one who puts something in runs it (recin tells the other,
--- whose copy then hands nothing out). Contents are not sent: both games sent
--- the whole input on every start and added what came, so it doubled each
--- round, to billions of scraps and fabric pouring out (2026-11-16). A
+-- Recyclers: each game hands out what its own copy ground. One owner for the
+-- whole machine lost material: the guest fed it, the host stood closer and took
+-- it over, and the guest's output was emptied (GitHub #23, 10 scraps gave 4).
+-- That a thing is ground in one game only is settled at the intake (drops.lua
+-- grindGuard). recin only decides whose rollers show. Contents are not sent: both
+-- games sent the whole input on every start and added what came, so it doubled
+-- each round, to billions of scraps and fabric pouring out (2026-11-16). A
 -- recycler working with no player near (its intake took something floating
 -- by) belongs to the host's world; the guest's copy empties its intake.
 local M = {}
@@ -42,6 +45,8 @@ local jobOwner = {}         -- machine actor path -> "me" | "peer"
 local kept = {}
 local PEER_CLAIM_FRESH, CLAIM_RESEND = 10, 4
 local peerDist, claimSent = {}, {}   -- recycler path -> { at, d } / last recin sent
+local HANDED_FRESH, STARTED_NEAR = 5, 2
+local handedOut, nearAt = {}, {}     -- recycler path -> last output here / last round of a job begun near me
 
 local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
@@ -53,6 +58,10 @@ local function runsJobAt(actorPath)
     return isHost
 end
 
+local function isRecycler(actor)
+    return actor:GetClass():GetFName():ToString():find("Recycler", 1, true) ~= nil
+end
+
 local function setOwner(actor, who)
     if not (actor and actor:IsValid()) then return end
     local p = pathOf(actor)
@@ -60,7 +69,7 @@ local function setOwner(actor, who)
         log("maskiner: %s körs nu hos %s", actor:GetFName():ToString(), who == "me" and "mig" or "den andra")
         if who == "me" then
             kept[p] = nil
-        elseif runsJobAt(p) then
+        elseif runsJobAt(p) and not isRecycler(actor) then
             local out = actor.OutputInventoryNew
             if out and out:IsValid() and out:GetTotalNumItems() > 0 then
                 kept[p] = boxes.counts(out)
@@ -284,11 +293,11 @@ local function arm()
             local p, l = localPC().Pawn:K2_GetActorLocation(), owner:K2_GetActorLocation()
             dist = math.sqrt((p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2)
         end)
+        local path = pathOf(owner)
         if dist < NEAR_RECYCLER then
-            local path = pathOf(owner)
+            nearAt[path], handedOut[path] = now(), now()
             -- Both players near: each game's copy runs the hook every round, and
-            -- the claim went back and forth twice a second, so the output came
-            -- from both (2026-12-20). The one standing closer keeps it.
+            -- the claim went back and forth twice a second (2026-12-20). The one standing closer keeps it.
             local pd = peerDist[path]
             if jobOwner[path] == "peer" and pd and now() - pd.at < PEER_CLAIM_FRESH
                 and (pd.d < dist or (pd.d == dist and not isHost)) then
@@ -301,12 +310,20 @@ local function arm()
             end
             setOwner(owner, "me")
         elseif not isHost then
+            -- A job begun beside me, or with what I threw in, is ground to the end.
+            if now() - (nearAt[path] or -100) < STARTED_NEAR then
+                nearAt[path], handedOut[path] = now(), now()
+                return
+            end
             inv:ClearItems(true)
+        else
+            handedOut[path] = now()
         end
     end }
     hooks[#hooks + 1] = { OUTPUT .. ":DropItem", function(ctx)
         local owner = ctx:get():GetOwner()
-        if not isMachine(owner) or runsJobAt(pathOf(owner)) then return end
+        if not isMachine(owner) then return end
+        if isRecycler(owner) or runsJobAt(pathOf(owner)) then return end
         local out = owner.OutputInventoryNew
         if out and out:IsValid() and out:GetTotalNumItems() > 0 then
             local what = trimOutput(pathOf(owner), out)
@@ -358,9 +375,12 @@ local function scan()
     end
 end
 
-function M.runsJob(m) return runsJobAt(m.actor) end
+-- Whether what appears at this machine now is this game's own output.
+function M.runsJob(m)
+    if m.recycler then return now() - (handedOut[m.actor] or -100) < HANDED_FRESH end
+    return runsJobAt(m.actor)
+end
 
--- The machine within radius of a location.
 -- Where the machines stand, for a quick distance check of many items at once.
 function M.positions()
     if now() - lastScan >= SCAN_EVERY then scan() end
@@ -372,25 +392,34 @@ function M.positions()
     return out
 end
 
+-- Something this player threw in is being ground: the job is ours however far off we stand.
+function M.fedHere(m) nearAt[m.actor] = now() end
+
+-- The machine nearest to a location, within radius.
 function M.nearMachine(loc, radius)
     if now() - lastScan >= SCAN_EVERY then scan() end
+    -- The nearest: the first within reach could be the machine beside it.
+    local best, bestD = nil, radius * radius
     for _, m in ipairs(machines) do
         local a = StaticFindObject(m.actor)
         if a and a:IsValid() then
             local l = a:K2_GetActorLocation()
             local dx, dy, dz = l.X - loc.X, l.Y - loc.Y, l.Z - loc.Z
-            if dx * dx + dy * dy + dz * dz < radius * radius then
-                return m
-            end
+            local d = dx * dx + dy * dy + dz * dz
+            if d < bestD then best, bestD = m, d end
         end
     end
+    return best
 end
 
 -- A machine whose job runs in the other game never hands anything out here.
 local function emptyOutputs()
     if now() - lastScan >= SCAN_EVERY then scan() end
     for _, m in ipairs(machines) do
-        if m.out and not runsJobAt(m.actor) then
+        if m.recycler then
+            local out = m.out and StaticFindObject(m.out)
+            if out and out:IsValid() and out:GetTotalNumItems() > 0 then handedOut[m.actor] = now() end
+        elseif m.out and not runsJobAt(m.actor) then
             local out = StaticFindObject(m.out)
             if out and out:IsValid() and out:GetTotalNumItems() > 0 then
                 local what = trimOutput(m.actor, out)
@@ -414,7 +443,7 @@ function M.init(netModule, logFn, localPCFn, nowFn, propsModule, boxesModule, ho
     net, log, localPC, now, props, boxes, isHost = netModule, logFn, localPCFn, nowFn, propsModule, boxesModule, host
 end
 
-function M.reset() M.spin, M.spinSent, M.belt = {}, {}, {} machinePaths, machines, lastScan, jobOwner, kept, peerDist, claimSent = {}, {}, -100, {}, {}, {}, {} end
+function M.reset() M.spin, M.spinSent, M.belt = {}, {}, {} machinePaths, machines, lastScan, jobOwner, kept, peerDist, claimSent, handedOut, nearAt = {}, {}, -100, {}, {}, {}, {}, {}, {} end
 
 -- The recycler's rollers turned only for the player running it (user 2026-11-21): its speed
 -- is sent, and the other game turns its own by it. IsMoving stays false while it grinds, and

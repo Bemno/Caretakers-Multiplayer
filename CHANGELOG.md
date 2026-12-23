@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.88 — 2026-12-23
+
+The recycler gives back everything you put in, also for the guest and with both players using it at once. Still a beta for 2 players; feedback is very welcome.
+
+- Fix: the recycler could give too little or nothing when the guest used it with the host nearby
+- Fix: with both players using the recycler at the same time, some of the scrap or material could disappear
+- Fix: reinstalling the mod from UE4SS's own mod list while playing crashed the game. With a guest connected it can still close the host's game, so do it before you host
+- Fix: a map mark could be sent to the other player again and again
+
 ## 0.2.87 — 2026-12-23
 
 Crafting no longer removes the same kind of item for the other player, the guest can fight creatures properly, and cables and hoses stay in sync when both players handle them. Still a beta for 2 players; feedback is very welcome.

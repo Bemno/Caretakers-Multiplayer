@@ -268,6 +268,16 @@ namespace
         return 1;
     }
 
+    // "Reinstall" in UE4SS' mod list (and RestartMod) lets go of the DLL while
+    // the Lua mod still holds its functions: the next call went into freed
+    // memory (crash 2026-12-22). Held here, the code stays until the game ends.
+    bool stay_loaded()
+    {
+        HMODULE self{};
+        return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                                  reinterpret_cast<LPCWSTR>(&stay_loaded), &self) != 0;
+    }
+
     class CoopSyncNative final : public RC::CppUserModBase
     {
       public:
@@ -280,6 +290,8 @@ namespace
 
         ~CoopSyncNative() override
         {
+            // Lua goes on with what it asked for: hooks, listeners and the ring stay.
+            if (m_stays) return;
             // The game would call a listener of an unloaded DLL.
             coopsync::hooks::stop();
             coopsync::gate::stop();
@@ -325,6 +337,9 @@ namespace
             coopsync::gate::reset();
             coopsync::gate::register_all(lua);
         }
+
+      private:
+        const bool m_stays = stay_loaded();
     };
 } // namespace
 
