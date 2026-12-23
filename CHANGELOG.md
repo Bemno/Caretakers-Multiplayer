@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.90 — 2026-12-23
+
+Fixes the mod starting its connection program several times during a long session. Still a beta for 2 players; feedback is very welcome.
+
+- Fix: in long sessions the mod could start coopnet, the program that connects the two games, again and again although it was already running. Now there is only one per game
+- Fix: because of that, a bug report could be sent many times or say that it failed
+
 ## 0.2.89 — 2026-12-23
 
 The guest gets the starting Torch, and the Mods page only lists mods you added yourself. Still a beta for 2 players; feedback is very welcome.

@@ -6,6 +6,7 @@ other side writes into the save folder and announces with `savefile|<path>`.
 """
 import argparse
 import errno
+import hashlib
 import os
 import socket
 import sys
@@ -87,6 +88,39 @@ def process_alive(pid):
     k.GetExitCodeProcess(h, ctypes.byref(code))
     k.CloseHandle(h)
     return code.value == 259  # STILL_ACTIVE
+
+
+def claim_dir(io_dir):
+    """A named mutex for the io folder, or None when another coopnet has it: the mod
+    started 18 for one game, and each of them sent every message and bug report
+    (report 20261223-125106-5ca6). Windows drops it when the process ends."""
+    import ctypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateMutexW.restype = ctypes.c_void_p
+    key = hashlib.sha256(os.path.normcase(os.path.abspath(io_dir)).encode("utf-8")).hexdigest()[:32]
+    h = k.CreateMutexW(None, False, f"Local\\CaretakersCoopnet-{key}")
+    if h and ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        release_dir(h)
+        return None
+    return h or 0
+
+
+def release_dir(handle):
+    import ctypes
+    if handle:
+        ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+
+def write_pulse(path):
+    """Written over in place, always ten digits: opened with "w" the file was empty for
+    a moment, and the mod read that as no coopnet and started another."""
+    beat = str(int(time.time())).encode()
+    try:
+        f = open(path, "r+b", buffering=0)
+    except FileNotFoundError:
+        f = open(path, "wb", buffering=0)
+    with f:
+        f.write(beat)
 
 
 def open_game(pid=None):
@@ -701,6 +735,9 @@ def main():
         args.dll = os.path.abspath(args.dll)
 
     os.makedirs(args.dir, exist_ok=True)
+    claim = claim_dir(args.dir)
+    if claim is None:
+        return  # before the log is touched: it belongs to the one that runs
     if not args.udp:
         # Started with start /B its output went nowhere; the bench redirects it itself.
         log_path = os.path.join(args.dir, "coopnet.log")
@@ -762,8 +799,7 @@ def main():
         now = time.monotonic()
         if now - last_alive > 3:
             last_alive = now
-            with open(os.path.join(args.dir, "coopnet.alive"), "w") as f:
-                f.write(str(int(time.time())))
+            write_pulse(os.path.join(args.dir, "coopnet.alive"))
             gone = (args.gamepid and not process_alive(args.gamepid)) or (args.watchgame and not game_alive())
             if gone:
                 code = game_exit_code(game) if game else None
@@ -775,6 +811,8 @@ def main():
                 except OSError as e:
                     print(f"coopnet: sessionen gick inte att spara: {e}", flush=True)
                 bridge.saves.recover_leftover()
+                # A game started again meanwhile needs a coopnet of its own.
+                release_dir(claim)
                 r.wait(60)
                 print("coopnet: spelet har stängts, avslutar", flush=True)
                 bridge.updater.install()

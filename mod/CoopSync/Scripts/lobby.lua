@@ -393,12 +393,16 @@ end
 local COOPNET = [[ue4ss\Mods\CoopSync\coopnet\coopnet.exe]]
 local STEAM_DLL = [[..\..\..\Engine\Binaries\ThirdParty\Steamworks\Steamv164\Win64\steam_api64.dll]]
 
+-- A read that finds the file empty or held keeps the last heartbeat: one such read
+-- used to count as a dead coopnet, and a guest got 18 of them (report 20261223-125106-5ca6).
+local lastBeat
 local function coopnetAlive(within)
     local f = io.open(ioDir .. "coopnet.alive", "r")
-    if not f then return false end
-    local t = tonumber(f:read("*l") or "")
-    f:close()
-    return t ~= nil and os.time() - t < (within or 10)
+    if f then
+        lastBeat = tonumber(f:read("*l") or "") or lastBeat
+        f:close()
+    end
+    return lastBeat ~= nil and os.time() - lastBeat < (within or 10)
 end
 
 -- A normal start (no test bench) runs coopnet.exe next to the mod; it quits
