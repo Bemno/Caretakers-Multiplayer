@@ -213,6 +213,20 @@ def test_set_enabled_flips_marker_and_mods_txt(tmp_path):
     assert modpack.set_enabled(str(mods), ["B"]) == []
 
 
+def test_mods_that_come_with_ours_are_not_listed_and_keep_their_state(tmp_path):
+    mods = tmp_path / "Mods"
+    mods.mkdir()
+    shipped = ["BPModLoaderMod : 1", "ConsoleEnablerMod : 1", "LineTraceMod : 0", "Keybinds : 1"]
+    for line in shipped:
+        (mods / line.split(" ")[0]).mkdir()
+    (mods / "mods.txt").write_text("\n".join(shipped) + "\n", encoding="utf-8")
+    assert modpack.catalog(str(mods)) == []
+    _mod(mods, "Added")
+    assert [n for n, _on, _v in modpack.catalog(str(mods))] == ["Added"]
+    assert modpack.set_enabled(str(mods), []) == ["Added"]
+    assert (mods / "mods.txt").read_text(encoding="utf-8").splitlines() == shipped
+
+
 def _game(tmp_path):
     """A game folder like the real one: <project>/Binaries/Win64/ue4ss/Mods and Content/Paks/~mods."""
     proj = tmp_path / "Voyage"
@@ -276,9 +290,7 @@ def test_catalog_line_carries_mod_site_address(tmp_path):
     (mods / "Linked" / "README.txt").write_text("Linked v2.1.0 - a mod\nhttps://www.nexusmods.com/thelastcaretaker/mods/12.\n", encoding="utf-8")
     _mod(mods, "Hooked")
     (mods / "Hooked" / "README.md").write_text("post to https://discord.com/api/webhooks/1/abc\n", encoding="utf-8")
-    _mod(mods, "ConsoleCommandsMod")
     line = modpack.encode_catalog(modpack.catalog(str(mods)), str(mods))
     assert "Linked=1:2.1.0@https://www.nexusmods.com/thelastcaretaker/mods/12" in line.split(";")
     assert "Hooked=1:" in line.split(";")
-    assert "ConsoleCommandsMod=1:@https://github.com/UE4SS-RE/RE-UE4SS" in line.split(";")
     assert modpack.encode_catalog([("A", True, "1")]) == "A=1:1"

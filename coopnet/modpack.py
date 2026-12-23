@@ -15,7 +15,10 @@ import zipfile
 SKIP = {"CoopSync", "shared"}      # ours, and UE4SS's own library
 MARKER = "enabled.txt"             # UE4SS loads a mod folder that has one
 MARKER_OFF = MARKER + ".av"        # the way mods are switched off here (and by hand)
-HIDDEN = {"Keybinds"}              # UE4SS built-in the hotkeys need: not for the menu
+# Come with our installer (UE4SS's own) or are our test tool: the menu lists only what the
+# player added (user 2026-12-23), and what it does not list keeps its state in mods.txt.
+HIDDEN = {"BPML_GenericFunctions", "BPModLoaderMod", "CheatManagerEnablerMod", "ConsoleCommandsMod",
+          "ConsoleEnablerMod", "CoopProbe", "Keybinds", "LineTraceMod", "SplitScreenMod", "jsbLuaProfilerMod"}
 MANAGER = "mods.txt"               # older UE4SS: "Name : 1" turns a mod on
 MAX_PACKED = 64 << 20              # a pack over this is refused, before sending
 MAX_UNPACKED = 256 << 20           # and after unpacking
@@ -299,10 +302,6 @@ def _head(path, size=16384):
         return ""
 
 
-# Shipped with UE4SS itself.
-UE4SS_MODS = {"BPML_GenericFunctions", "BPModLoaderMod", "CheatManagerEnablerMod", "ConsoleCommandsMod",
-              "ConsoleEnablerMod", "LineTraceMod", "SplitScreenMod", "jsbLuaProfilerMod"}
-UE4SS_URL = "https://github.com/UE4SS-RE/RE-UE4SS"
 # Only mod sites, so a webhook or API address in a script never shows up in the menu.
 _URL = re.compile(r"https?://(?:www\.)?(?:github\.com|nexusmods\.com|thunderstore\.io|modworkshop\.net|"
                   r"gitlab\.com|codeberg\.org|curseforge\.com|mod\.io)/[A-Za-z0-9._~/%-]+")
@@ -311,8 +310,6 @@ _URL = re.compile(r"https?://(?:www\.)?(?:github\.com|nexusmods\.com|thunderstor
 def url_of(mods_dir, name):
     """Best effort, like version_of: the first mod-site address in the mod's readme,
     changelog or main script (user 2026-12-20); '' when there is none."""
-    if name in UE4SS_MODS:
-        return UE4SS_URL
     base = os.path.join(mods_dir, name)
     for fn in ("README.txt", "README.md", "CHANGELOG.md", "version.txt", os.path.join("Scripts", "main.lua")):
         m = _URL.search(_head(os.path.join(base, fn)))
@@ -440,7 +437,7 @@ def _set_extra(mods_dir, wanted):
 
 
 def catalog(mods_dir):
-    """Every mod folder here, loaded or not, then AssetBridge and the pak mods:
+    """Every mod folder the player added, loaded or not, then AssetBridge and the pak mods:
     [(name, on, version)]. The menu's list."""
     out = []
     try:

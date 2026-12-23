@@ -770,7 +770,9 @@ function M.tick()
         if level == MAP and statusSticky then M.status, statusSticky = "", false end
     end
     if role and level == MAP then wasInMp, ranAs = true, ranAs or role end
-    if level == MAP then travelingSince, travelSlot = nil, nil end
+    -- creatingUntil too: left standing, a world loaded soon after making a new one never told
+    -- the guest to follow, and it stayed behind and wrote its things under the new name (2026-12-23).
+    if level == MAP then travelingSince, travelSlot, creatingUntil = nil, nil, 0 end
     if travelSlot and travelingSince and level == "Empty" and not pendingLoad
         and travelRetries < TRAVEL_RETRIES and os.time() - travelingSince >= TRAVEL_RETRY_AFTER then
         travelRetries = travelRetries + 1

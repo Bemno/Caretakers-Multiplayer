@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.89 — 2026-12-23
+
+The guest gets the starting Torch, and the Mods page only lists mods you added yourself. Still a beta for 2 players; feedback is very welcome.
+
+- Guest: you now get the starting Torch in a new world (key 2, or hold T and pick it). Before, the key was there but the lamp was missing. Guests who already played without one get it at the next join
+- The light of the Nebula head lamp is now visible to the other player
+- The guest follows when the host makes a new world and loads another one right after; before, the guest stayed behind and its items could be saved for the wrong world
+- Multiplayer options > Mods only lists mods you added yourself, not the ones that come with UE4SS
+
 ## 0.2.88 — 2026-12-23
 
 The recycler gives back everything you put in, also for the guest and with both players using it at once. Still a beta for 2 players; feedback is very welcome.

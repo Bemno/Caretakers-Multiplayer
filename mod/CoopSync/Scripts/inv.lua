@@ -323,7 +323,7 @@ local function restore(path, clear)
                 log("inventarie: kunde inte lägga %s i %s: %s", itemPath, name, tostring(added))
                 packFailed[li] = true
             end
-        elseif line ~= "" then
+        elseif line ~= "" and line ~= "#start" then
             failed = failed + 1
             packFailed[li] = true
             log("inventarie: hoppar över %s", line:sub(1, 120))
@@ -359,6 +359,45 @@ local function restore(path, clear)
         for _, w in ipairs(wornItems) do log("inventarie: buren %s läggs på marken: %s", w.path:match("[^%.]+$") or w.path, okD and "ok" or tostring(errD)) end
     end
     log("inventarie: återställt %d platser (%d misslyckades) från %s", n, failed, path)
+end
+
+-- The game puts a head lamp on every new player (InitialEquipmentItems) and binds key 2 to
+-- it. The guest's things are emptied on its first join, so it had the key but no lamp
+-- (nioko 2026-12-23). Given once per file, marked #start: also to a guest whose file is from
+-- before this, but not again to one that has thrown its lamp away.
+local startGiven = false
+local function giveStart(path)
+    startGiven = false
+    local has = {}
+    local f = path and io.open(path, "r")
+    if f then
+        for line in f:lines() do
+            if line == "#start" then startGiven = true end
+            has[#has + 1] = line
+        end
+        f:close()
+    end
+    if startGiven then return end
+    local pack
+    for _, inv in ipairs(inventories()) do
+        if inv:GetFName():ToString() == "WeightInventory" then pack = inv end
+    end
+    localPC():GetWorld().AuthorityGameMode.InitialEquipmentItems:ForEach(function(k, v)
+        local slot, item = k:get(), v:get()
+        local itemPath = pathOf(item)
+        for _, line in ipairs(has) do
+            -- Any head lamp will do, but the armour one has no light.
+            local lit = line:find("HeadLight", 1, true) and not line:find("ArmorHeadLight", 1, true)
+            if line:find(itemPath, 1, true) or (itemPath:find("HeadLight", 1, true) and lit) then return end
+        end
+        local packSlot = pack:GetNextEmptySlot()
+        local added = pack:AddToSlot(item, packSlot, { ItemCount = 1, Flags = 3, Version = 30 }, true)
+        log("inventarie: startutrustning %s: %s", itemPath:match("[^%.]+$"), tostring(added))
+        if not (added and added > 0) then return end
+        pendingEquip = pendingEquip or { at = os.clock() + 1, items = {} }
+        table.insert(pendingEquip.items, { comp = "EquipmentComponent", slot = slot, packSlot = packSlot, count = 1, path = itemPath })
+    end)
+    startGiven = true
 end
 
 local INV_COMP = "/Script/Voyage.VoyageBaseInventoryComponent"
@@ -495,13 +534,17 @@ function M.tick(now)
         end
         local ok, err = pcall(restore, path, true)
         if not ok then log("inventarie-fel vid återställning: %s", tostring(err)) end
+        if ok then
+            local okG, errG = pcall(giveStart, path)
+            if not okG then log("inventarie: startutrustning: %s", tostring(errG)) end
+        end
         lastSave = now
         return
     end
     if now - lastSave >= SAVE_SECONDS then
         lastSave = now
         pcall(backupOnce, filePath())
-        local ok, err = pcall(save, filePath())
+        local ok, err = pcall(save, filePath(), startGiven and "#start" or nil)
         if not ok then log("inventarie-fel vid sparning: %s", tostring(err)) end
         local np = namePath()
         if ok and np then

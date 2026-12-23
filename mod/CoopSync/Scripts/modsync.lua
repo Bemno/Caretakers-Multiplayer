@@ -27,6 +27,10 @@ local verifyAt              -- guest: when the check after installing was asked 
 local missing, differ, extra = {}, {}, {}
 local ANSWER_SECONDS = 60  -- host: how long a guest may take to answer (someone is reading)
 local ASK_COOPNET = 2
+-- Not mods the player added: the same names as HIDDEN in coopnet/modpack.py.
+local HIDDEN = { BPML_GenericFunctions = true, BPModLoaderMod = true, CheatManagerEnablerMod = true,
+    ConsoleCommandsMod = true, ConsoleEnablerMod = true, CoopProbe = true, Keybinds = true,
+    LineTraceMod = true, SplitScreenMod = true, jsbLuaProfilerMod = true }
 
 -- name=hash:size;name=hash:size - coopnet's encoding, one line.
 local function parse(text)
@@ -347,7 +351,7 @@ function M.handle(msg)
         peerMan, notice = parse(msg[3]), nil
         hostMods = {}
         for name in pairs(peerMan) do
-            if name ~= "Keybinds" then hostMods[#hostMods + 1] = name end   -- UE4SS's own, not a mod
+            if not HIDDEN[name] then hostMods[#hostMods + 1] = name end
         end
         table.sort(hostMods, function(a, b) return a:lower() < b:lower() end)
         -- modsync ticks only in a world, so on the title screen our own list was never

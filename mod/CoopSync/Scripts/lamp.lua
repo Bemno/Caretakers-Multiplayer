@@ -1,5 +1,5 @@
 -- The head lamp. The game toggles it in C++ (no hookable function on the
--- key), so the own lamp's SpotLight is polled and its state sent (lamp); the
+-- key), so the own lamp's light is polled and its state sent (lamp); the
 -- other game shows a spot light on the puppet's head, with the lamp's own
 -- intensity, cone, reach and colour.
 local M = {}
@@ -14,13 +14,14 @@ local HEAD_UP, HEAD_AHEAD, PITCH = 160, 20, -10
 local net, log, localPC, now, console, puppetFn
 local lampPath, lastFind, lastPoll = nil, -100, -100
 local sentState
-local shown = { path = nil, pending = nil, on = false, params = nil }
+-- kind: "SpotLight", or "PointLight" for the Nebula lamp, which shines all around.
+local shown = { paths = {}, kind = "SpotLight", pending = nil, on = false, params = nil }
 
 local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
 end
 
--- The own lamp: a SpotLightComponent on a headlight actor fastened to the
+-- The own lamp: a SpotLightComponent (or PointLightComponent, its parent class) on a headlight actor fastened to the
 -- own pawn.
 local function onPawn(c, pawn)
     local o = c:GetOwner()
@@ -34,7 +35,7 @@ local function findLamp()
     lampPath = nil
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then return end
-    local ok, found = pcall(FindObjects, 0, "SpotLightComponent", "", 0, 0x10, false)
+    local ok, found = pcall(FindObjects, 0, "PointLightComponent", "", 0, 0x10, false)
     for _, c in ipairs((ok and found) or {}) do
         local okC, hit = pcall(function()
             if not c:IsValid() then return false end
@@ -68,7 +69,8 @@ local function poll()
             pcall(function()
                 local col = c.LightColor
                 params = { f2(c.Intensity), f2(c.OuterConeAngle), f2(c.InnerConeAngle), f2(c.AttenuationRadius),
-                    tostring(col.R or 255), tostring(col.G or 255), tostring(col.B or 255) }
+                    tostring(col.R or 255), tostring(col.G or 255), tostring(col.B or 255),
+                    c:GetClass():GetFName():ToString() == "PointLightComponent" and "PointLight" or "SpotLight" }
             end)
         end
     end
@@ -82,9 +84,9 @@ end
 
 -- The other player's lamp ----------------------------------------------------
 
-local function listSpots()
+local function listLights(kind)
     local set = {}
-    local ok, found = pcall(FindObjects, 0, "SpotLight", "", 0, 0x10, false)
+    local ok, found = pcall(FindObjects, 0, kind, "", 0, 0x10, false)
     for _, a in ipairs((ok and found) or {}) do pcall(function() set[a:GetAddress()] = a end) end
     return set
 end
@@ -92,21 +94,25 @@ end
 local function applyShown()
     local puppet = puppetFn()
     if not (puppet and puppet:IsValid()) then return end
-    local a = shown.path and StaticFindObject(shown.path)
+    for kind, path in pairs(shown.paths) do
+        local other = kind ~= shown.kind and StaticFindObject(path)
+        if other and other:IsValid() then other.LightComponent:SetVisibility(false, false) end
+    end
+    local a = shown.paths[shown.kind] and StaticFindObject(shown.paths[shown.kind])
     if not (a and a:IsValid()) then
         if not shown.on then return end
-        if shown.pending and now() - shown.pending.t < 3 then
-            for addr, s in pairs(listSpots()) do
+        if shown.pending and shown.pending.kind == shown.kind and now() - shown.pending.t < 3 then
+            for addr, s in pairs(listLights(shown.kind)) do
                 if not shown.pending.before[addr] and not s:GetFullName():find("Default__", 1, true) then
-                    shown.path, shown.pending = pathOf(s), nil
+                    shown.paths[shown.kind], shown.pending = pathOf(s), nil
                     a = s
                     break
                 end
             end
             if not a then return end
         else
-            shown.pending = { before = listSpots(), t = now() }
-            console("summon SpotLight")
+            shown.pending = { before = listLights(shown.kind), t = now(), kind = shown.kind }
+            console("summon " .. shown.kind)
             return
         end
     end
@@ -141,12 +147,12 @@ end
 
 function M.reset()
     lampPath, lastFind, lastPoll, sentState = nil, -100, -100, nil
-    shown = { path = nil, pending = nil, on = false, params = nil }
+    shown = { paths = {}, kind = "SpotLight", pending = nil, on = false, params = nil }
 end
 
 function M.tick()
     if now() - lastPoll >= POLL_EVERY then poll() end
-    if shown.dirty or shown.pending or (shown.on and not shown.path) then
+    if shown.dirty or shown.pending or (shown.on and not shown.paths[shown.kind]) then
         local ok, err = pcall(applyShown)
         if not ok then log("lampa-fel: %s", tostring(err)) shown.dirty = false end
     end
@@ -157,6 +163,7 @@ function M.handle(msg)
     shown.on = msg[3] == "1"
     if shown.on then
         shown.params = {}
+        shown.kind = msg[11] == "PointLight" and "PointLight" or "SpotLight"
         for i = 4, 10 do shown.params[#shown.params + 1] = tonumber(msg[i]) or 0 end
     end
     shown.dirty = true
