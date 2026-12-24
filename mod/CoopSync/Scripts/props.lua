@@ -314,6 +314,8 @@ function M.alias(peerId, localId, pc)
     if localId ~= peerId then pairedLocal[localId] = true end
 end
 
+function M.hasAlias(peerId) return aliased[peerId] ~= nil end
+
 -- The player character and what hangs on it (equipment, weapons, named after
 -- the character) carry the same save id in both games, since both load one
 -- save. The host leaving its world sent its character as gone, and the guest
@@ -401,7 +403,11 @@ local function onEndPlay(ctx, reason)
     -- (2 102 in a guest's evening, up to 35 a second), and each went as a gone that
     -- took the nearest like thing within 15 m in the other game (user 2026-12-17).
     -- Only one within reach of the player is sent; a burst is dropped in flushGone.
-    if zero and not (dist2 and dist2 <= M.ZERO_REACH * M.ZERO_REACH) then return end
+    -- Ground in a recycler it is sent from farther off: the other game's copy is not ground there.
+    if zero and not (dist2 and dist2 <= M.ZERO_REACH * M.ZERO_REACH) then
+        local okN, m = pcall(function() return require("machines").nearMachine(actor:K2_GetActorLocation(), 400) end)
+        if not (okN and m and m.recycler) then return end
+    end
     -- The boat's level instance (its crates, furniture, modules) loads again under a
     -- new name when the player comes back from far away, and its actors end play as
     -- Destroyed right beside the player: the host sent two of the boat's crates as
@@ -1209,6 +1215,13 @@ function M.watch(id, comp, own)
     watching[id] = { comp = comp, untilT = now() + WATCH_SECONDS, still = 0, own = own }
 end
 
+-- Things the other game moves right now (drops.lua keeps their copies out of the recycler).
+function M.eachPeerMoved(fn)
+    for _, rem in pairs(remote) do
+        pcall(function() if alive.of(rem.comp) then fn(rem.comp:GetOwner()) end end)
+    end
+end
+
 local THROWN_SPEED = 150  -- cm/s; slower is set down, not thrown
 
 -- The other player stopped carrying. On the host, a crate the guest let go
@@ -1229,6 +1242,7 @@ function M.takeOver(id)
     -- Shown RENDER_DELAY late; physics takes over from the newest pose.
     if rem.to then pcall(function() rem.buf, rem.from = nil, nil place(rem, now()) end) end
     if ownsPhysicsForKey(rem.boatKey) then
+        if M.oursHook then pcall(M.oursHook, owner) end
         -- A moored hull has no physics and the mooring pull teleports it: a 200 kg
         -- crate set down on it with physics fell through the deck to the sea floor
         -- while the boat was turned in to the quay (report 20261207-234054). Set down
@@ -1731,6 +1745,7 @@ function M.tick()
                 pcall(function() root:SetSimulatePhysics(false) end)
                 pcall(function() owner:SetActorEnableCollision(false) end)
                 remote[wire(heldId)] = { comp = root, lastUpdate = now() + FREEZE_GRACE }
+                if M.theirsHook then pcall(M.theirsHook, owner) end
             end
             net.send("letgo", wire(heldId), f1(v.X), f1(v.Y), f1(v.Z))
             sendLevels(held, wire(heldId))

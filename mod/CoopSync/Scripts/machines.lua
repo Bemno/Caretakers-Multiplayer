@@ -1,16 +1,17 @@
 -- Machines on the boat and in the world (not the player's own fabricator).
 --
--- Whoever starts a job runs it (the one who handles owns, arkiv.md pattern 4):
--- the machine in their game hands out the result, the other game mirrors the
--- job for the look and empties its output just before its DropItem (a
--- pre-hook) and in the tick. The owner's output reaches the other as a drop
--- (drops.lua sends drops next to a machine it runs whatever the distance).
--- A machine nobody has used yet belongs to the host.
+-- Every machine hands out in each game what that game's own copy made; the output
+-- reaches the other as a drop (drops.lua sends drops next to a machine it runs
+-- whatever the distance).
 --
--- Fabricators: whoever queues pays for it in their own game; the queue is
--- mirrored to the other (fabq), whose game takes the materials at queue time,
--- so the mirror puts back exactly what was taken (and lends what was missing
--- for the queue to be accepted). Cancelling is mirrored the same way (fabx).
+-- Fabricators: whoever queues crafts and pays, in their own game only. The queue was
+-- mirrored to the other until 0.2.90, but the game takes the material when each piece
+-- starts, not when it is queued: the copy spent the other player's material on pieces
+-- that were thrown away, stopped where that ran out, and went on with the rest of the
+-- queue as soon as the player came by with more (bench 2026-12-24: 8 iron and 8 plastic
+-- gone). Neither SetPaused (kept in the save) nor the component tick (off anyway) holds
+-- a copy, so the other game only shows the printing (fabshow). A queue that came with
+-- the host's world is taken out of the guest's copy.
 --
 -- Recyclers: each game hands out what its own copy ground. One owner for the
 -- whole machine lost material: the guest fed it, the host stood closer and took
@@ -30,19 +31,12 @@ local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
 local PAWN_CLASS = "/Script/Engine.Pawn"
 local SCAN_EVERY = 3
 local RECYCLER = "/Game/Blueprints/Modules/Utility/BP_Module_MasterRecycler.BP_Module_MasterRecycler_C"
-local OUTPUT = "/Game/Blueprints/Fabrication/BP_Physical_Inventory_Output.BP_Physical_Inventory_Output_C"
 local NEAR_RECYCLER = 800
 
 local net, log, localPC, now, props, boxes, isHost
-local applying = false
 local hooked = false
 local machinePaths, lastScan = {}, -100
 local jobOwner = {}         -- machine actor path -> "me" | "peer"
--- What this game's own jobs left in a machine's output when the other player took
--- the machine over (actor path -> counts). The output stays where nothing hands it
--- out (a built recycler without power keeps it until taken), and clearing the whole
--- output on the takeover deleted the first player's 18 materials (bench 2026-12-12).
-local kept = {}
 local PEER_CLAIM_FRESH, CLAIM_RESEND = 10, 4
 local peerDist, claimSent = {}, {}   -- recycler path -> { at, d } / last recin sent
 local HANDED_FRESH, STARTED_NEAR = 5, 2
@@ -50,12 +44,6 @@ local handedOut, nearAt = {}, {}     -- recycler path -> last output here / last
 
 local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
-end
-
-local function runsJobAt(actorPath)
-    local o = jobOwner[actorPath]
-    if o then return o == "me" end
-    return isHost
 end
 
 local function isRecycler(actor)
@@ -67,43 +55,9 @@ local function setOwner(actor, who)
     local p = pathOf(actor)
     if jobOwner[p] ~= who then
         log("maskiner: %s körs nu hos %s", actor:GetFName():ToString(), who == "me" and "mig" or "den andra")
-        if who == "me" then
-            kept[p] = nil
-        elseif runsJobAt(p) and not isRecycler(actor) then
-            local out = actor.OutputInventoryNew
-            if out and out:IsValid() and out:GetTotalNumItems() > 0 then
-                kept[p] = boxes.counts(out)
-                log("maskiner: mitt kvar i utdata behålls (%s)", boxes.encode(kept[p]))
-            end
-        end
     end
     jobOwner[p] = who
 end
-
--- Removes from the copy's output what the other game's job put there, and keeps
--- what this game's own earlier jobs left. Returns what was removed, or nil.
-local function trimOutput(actorPath, out)
-    local have = boxes.counts(out)
-    local keep = kept[actorPath]
-    if not keep then
-        out:ClearItems(true)
-        return boxes.encode(have)
-    end
-    local extra, any = {}, false
-    for item, n in pairs(have) do
-        local k = math.min(keep[item] or 0, n)
-        keep[item] = k
-        if n > k then extra[item] = k - n any = true end
-    end
-    for item in pairs(keep) do if not have[item] then keep[item] = nil end end
-    if next(keep) == nil then kept[actorPath] = nil end
-    if not any then return nil end
-    boxes.apply(out, extra)
-    local removed = {}
-    for item, n in pairs(extra) do removed[item] = -n end
-    return boxes.encode(removed)
-end
-
 
 -- Blueprints are build.lua's: as machines the copy's queue was sent back and
 -- the placer's queue went 1 -> 2 (petrol generator, 2026-11-20).
@@ -147,9 +101,7 @@ local function inventoriesFor(fab)
     for _, field in ipairs({ "CurrentInventories", "CurrentVaults" }) do
         -- One stale entry in one of these arrays threw "[push_weakobjectproperty]
         -- Error:" and ForEach stopped right there (2026-12-06, both games). Every
-        -- inventory behind it was missing from the snapshot below, so what a
-        -- mirrored queue took out of them was never put back: materials vanished in
-        -- the game that only mirrored the job. Read the array element by element as
+        -- inventory behind it was missing from the snapshot below. Read the array element by element as
         -- well; add() drops duplicates by address, so nothing is counted twice.
         local okF = pcall(function() fab[field]:ForEach(function(_, e) addEntry(e) end) end)
         if not okF then complete = false end
@@ -186,85 +138,17 @@ local function restore(list, before)
     return moved
 end
 
-local function entries(m)
-    local list = {}
-    local function add(k, v)
-        local okK, key = pcall(function() return k:get() end)
-        key = (okK and key) or k
-        local okV, val = pcall(function() return v:get() end)
-        val = (okV and val) or v
-        if key and tonumber(val) then list[#list + 1] = { item = key, n = tonumber(val) } end
-    end
-    if type(m) == "table" then
-        for k, v in pairs(m) do add(k, v) end
-    else
-        pcall(function() m:ForEach(add) end)
-    end
-    return list
-end
-
--- What the queue needs, lent to the player's inventory so the game accepts it.
-local function lend(fab, item, count)
-    local inv = localPC():GetInventoryComponent(1)
-    if not (inv and inv:IsValid()) then return end
-    local r = {}
-    fab:CalculateFabricationRequirements(item, r, count)
-    local res = r.Result or r
-    for _, field in ipairs({ "ItemsRequired", "MaterialsRequired" }) do
-        for _, e in ipairs(entries(res[field])) do
-            if e.n > 0 then inv:AddItems({ [e.item] = e.n }, true, false, 0) end
-        end
-    end
-end
-
-local function mirrorQueue(id, path, count)
-    local fab, owner = fabOf(id)
-    if not fab then log("maskiner: tillverkaren %s finns inte här", tostring(id)) return end
-    setOwner(owner, "peer")
-    local item = boxes.loadItem(path)
-    if not item then log("maskiner: hittar inte %s", path) return end
+-- The queue saved in the host's world, in the guest's copy: the host's game crafts it.
+local function dropLoadedQueue(fab, owner)
     local list = inventoriesFor(fab)
     local before = snapshot(list)
-    local q0 = fab:GetQueueLength()
-    applying = true
-    local ok, err = pcall(function()
-        fab:QueueItem(item, count)
-        if fab:GetQueueLength() <= q0 then
-            lend(fab, item, count)
-            fab:QueueItem(item, count)
-        end
-    end)
-    applying = false
-    local moved = restore(list, before)
-    log("maskiner: köade %s x%d i %s som den andra: %s, kö %d -> %d, %d föremål tillbaka", path:match("[^%.]+$") or path,
-        count, id, ok and "ok" or tostring(err), q0, fab:GetQueueLength(), moved)
-end
-
-local function mirrorCancel(id, what, index)
-    local fab = fabOf(id)
-    if not fab then return end
-    local list = inventoriesFor(fab)
-    local before = snapshot(list)
-    applying = true
-    local ok, err = pcall(function()
-        if what == "current" then fab:CancelCurrentItem()
-        elseif what == "all" then fab:RemoveAllFromQueue()
-        elseif what == "index" then fab:RemoveFromQueue(index) end
-    end)
-    applying = false
+    local n = fab:GetQueueLength()
+    if fab:IsFabricating() then fab:CancelCurrentItem() end
+    fab:RemoveAllFromQueue()
     restore(list, before)
-    log("maskiner: avbröt %s %s i %s som den andra: %s, kö %d", what, tostring(index or ""), id, ok and "ok" or tostring(err), fab:GetQueueLength())
-end
-
-local function sendFor(ctx, kind, ...)
-    if applying then return end
-    local fab = ctx:get()
-    local owner = fab:GetOwner()
-    if not isMachine(owner) then return end
-    local id = boxes.idOfActor(owner)
-    if not id then return end
-    if kind == "fabq" then setOwner(owner, "me") end
-    net.send(kind, props.wire(id), ...)
+    local out = owner.OutputInventoryNew
+    if out and out:IsValid() then out:ClearItems(true) end
+    log("maskiner: värdens kö i %s tas bort här (%d -> %d)", owner:GetFName():ToString(), n, fab:GetQueueLength())
 end
 
 local hookedNames, lastArm = {}, -100
@@ -274,14 +158,14 @@ local function arm()
     lastArm = now()
     local hooks = {
         { "QueueItem", function(ctx, item, count)
+            local owner = ctx:get():GetOwner()
+            if not isMachine(owner) then return end
+            M.queued[pathOf(owner)] = true
+            handedOut[pathOf(owner)] = now()
             local it = item:get()
-            sendFor(ctx, "fabq", pathOf(it), count:get())
             log("maskiner: köade %s x%d", it:GetFName():ToString(), count:get())
             require("props").queuedCraft(it:GetFName():ToString())
         end },
-        { "CancelCurrentItem", function(ctx) sendFor(ctx, "fabx", "current", 0) end },
-        { "RemoveAllFromQueue", function(ctx) sendFor(ctx, "fabx", "all", 0) end },
-        { "RemoveFromQueue", function(ctx, index) sendFor(ctx, "fabx", "index", index:get()) end },
     }
     hooks[#hooks + 1] = { RECYCLER .. ":RecycleFromInventory", function(ctx, inventory)
         local inv = inventory:get()
@@ -318,16 +202,6 @@ local function arm()
             inv:ClearItems(true)
         else
             handedOut[path] = now()
-        end
-    end }
-    hooks[#hooks + 1] = { OUTPUT .. ":DropItem", function(ctx)
-        local owner = ctx:get():GetOwner()
-        if not isMachine(owner) then return end
-        if isRecycler(owner) or runsJobAt(pathOf(owner)) then return end
-        local out = owner.OutputInventoryNew
-        if out and out:IsValid() and out:GetTotalNumItems() > 0 then
-            local what = trimOutput(pathOf(owner), out)
-            if what then log("maskiner: min kopia av %s släpper inte %s (den andras kommer)", owner:GetFName():ToString(), what) end
         end
     end }
     local left = 0
@@ -376,10 +250,7 @@ local function scan()
 end
 
 -- Whether what appears at this machine now is this game's own output.
-function M.runsJob(m)
-    if m.recycler then return now() - (handedOut[m.actor] or -100) < HANDED_FRESH end
-    return runsJobAt(m.actor)
-end
+function M.runsJob(m) return now() - (handedOut[m.actor] or -100) < HANDED_FRESH end
 
 -- Where the machines stand, for a quick distance check of many items at once.
 function M.positions()
@@ -412,21 +283,71 @@ function M.nearMachine(loc, radius)
     return best
 end
 
--- A machine whose job runs in the other game never hands anything out here.
-local function emptyOutputs()
-    if now() - lastScan >= SCAN_EVERY then scan() end
+-- Fabricators: notes that this game's copy is at work, and tells the other game what is
+-- being printed, for how long, and when it stops.
+local function watchFabricator(m)
+    local fab, owner = StaticFindObject(m.fab), StaticFindObject(m.actor)
+    if not (fab and fab:IsValid() and owner and owner:IsValid()) then return end
+    local queue = fab:GetQueueLength()
+    if queue > 0 and not isHost and not M.queued[m.actor] then dropLoadedQueue(fab, owner) return end
+    M.queued[m.actor] = true
+    if queue == 0 and not M.printing[m.actor] then return end
+    local printing = queue > 0 and fab:IsFabricating()
+    if printing then handedOut[m.actor] = now() end
+    local job = printing and fab.CurrentFabricationId or nil
+    if job == M.printing[m.actor] then return end
+    local item, secs = "", 0
+    if printing then
+        if not (owner.FabItem and owner.FabItem:IsValid()) then return end
+        item, secs = pathOf(owner.FabItem), fab.ProgressTimerRemaining
+    end
+    M.printing[m.actor] = job
+    net.send("fabshow", props.wire(boxes.idOfActor(owner)), item, string.format("%.1f", secs))
+end
+
+-- Guest, while the world settles: the copy got through 4 pieces of the host's queue in
+-- those 15 s, and the guest had them twice (bench 2026-12-24).
+function M.beforeSettle()
+    if now() - lastScan < 0.5 then return end
+    local pawn = localPC().Pawn
+    if not (pawn and pawn:IsValid()) then return end
+    scan()
     for _, m in ipairs(machines) do
-        if m.recycler then
-            local out = m.out and StaticFindObject(m.out)
-            if out and out:IsValid() and out:GetTotalNumItems() > 0 then handedOut[m.actor] = now() end
-        elseif m.out and not runsJobAt(m.actor) then
-            local out = StaticFindObject(m.out)
-            if out and out:IsValid() and out:GetTotalNumItems() > 0 then
-                local what = trimOutput(m.actor, out)
-                if what then log("maskiner: tömde min kopias utdata (%s), den andras kommer som släpp", what) end
-            end
+        if m.fab then
+            local ok, err = pcall(function()
+                local fab, owner = StaticFindObject(m.fab), StaticFindObject(m.actor)
+                if not M.queued[m.actor] and fab:GetQueueLength() > 0 then dropLoadedQueue(fab, owner) end
+            end)
+            if not ok then log("maskiner: tillverkaren %s: %s", m.actor:match("[^%.]+$"), tostring(err)) end
         end
     end
+end
+
+local function watchOutputs()
+    if now() - lastScan >= SCAN_EVERY then scan() end
+    for _, m in ipairs(machines) do
+        local out = m.out and StaticFindObject(m.out)
+        if out and out:IsValid() and out:GetTotalNumItems() > 0 then handedOut[m.actor] = now() end
+        if m.fab then
+            local ok, err = pcall(watchFabricator, m)
+            if not ok then log("maskiner: tillverkaren %s: %s", m.actor:match("[^%.]+$"), tostring(err)) end
+        end
+    end
+end
+
+-- The other player's print, on this game's copy: only the look.
+local function showPrint(id, path, secs)
+    local fab, owner = fabOf(id)
+    if not fab or fab:IsFabricating() then return end
+    local at = pathOf(owner)
+    if path == "" then
+        if M.shown[at] then M.shown[at] = nil owner:StopFabVisualization() end
+        return
+    end
+    local item = boxes.loadItem(path)
+    if not item then return end
+    owner:StartFabVisualization(item)
+    M.shown[at] = { t = now(), secs = math.max(secs, 0.1) }
 end
 
 -- The other player started this recycler: its output comes from their game.
@@ -443,7 +364,16 @@ function M.init(netModule, logFn, localPCFn, nowFn, propsModule, boxesModule, ho
     net, log, localPC, now, props, boxes, isHost = netModule, logFn, localPCFn, nowFn, propsModule, boxesModule, host
 end
 
-function M.reset() M.spin, M.spinSent, M.belt = {}, {}, {} machinePaths, machines, lastScan, jobOwner, kept, peerDist, claimSent, handedOut, nearAt = {}, {}, -100, {}, {}, {}, {}, {}, {} end
+-- Host: the guest gets the world and starts over, running no machine.
+function M.peerJoined()
+    for path, who in pairs(jobOwner) do if who == "peer" then jobOwner[path] = nil end end
+    peerDist, M.printing = {}, {}
+end
+
+-- queued: fabricators whose queue is this game's; printing: the piece last told of;
+-- shown: the other player's print on this copy.
+function M.reset() M.spin, M.spinSent, M.belt, M.queued, M.printing, M.shown = {}, {}, {}, {}, {}, {} machinePaths, machines, lastScan, jobOwner, peerDist, claimSent, handedOut, nearAt = {}, {}, -100, {}, {}, {}, {}, {} end
+M.queued, M.printing, M.shown = {}, {}, {}
 
 -- The recycler's rollers turned only for the player running it (user 2026-11-21): its speed
 -- is sent, and the other game turns its own by it. IsMoving stays false while it grinds, and
@@ -472,6 +402,13 @@ function M.frame()
     local t = now()
     local dt = math.min(t - (M.spunAt or t), 0.1)
     M.spunAt = t
+    for path, s in pairs(M.shown) do
+        local a = StaticFindObject(path)
+        local done = (t - s.t) / s.secs
+        if not (a and a:IsValid()) then M.shown[path] = nil
+        elseif t - s.t > s.secs + 3 then M.shown[path] = nil a:StopFabVisualization()
+        else a:UpdateProgress(math.min(done, 1)) end
+    end
     for path, s in pairs(M.spin) do
         local a = StaticFindObject(path)
         if not (a and a:IsValid()) or (s.v == 0 and t - s.at > 3) or jobOwner[path] == "me" then M.spin[path] = nil
@@ -484,7 +421,7 @@ end
 
 function M.tick()
     arm()
-    emptyOutputs()
+    watchOutputs()
     pcall(sendSpin)
 end
 
@@ -500,11 +437,8 @@ function M.handle(msg)
         if a and a:IsValid() then M.spin[pathOf(a)] = { v = tonumber(msg[4]) or 0, at = now() } end
         return true
     end
-    if kind == "fabq" then
-        mirrorQueue(msg[3], msg[4], tonumber(msg[5]) or 1)
-        return true
-    elseif kind == "fabx" then
-        mirrorCancel(msg[3], msg[4], tonumber(msg[5]))
+    if kind == "fabshow" then
+        showPrint(msg[3], msg[4], tonumber(msg[5]) or 0)
         return true
     end
     return false

@@ -606,6 +606,16 @@ end
 
 function M.reloadWorld() return M.loadWorld(world) end
 
+-- The game loaded a save over the running world by itself (main.lua): the host
+-- loads its multiplayer world again, the guest joins again.
+function M.worldRestarted()
+    if role == "host" then return M.reloadWorld() end
+    M.rejoinFromTitle()
+    status("joining")
+    pcall(function() require("props").pause() require("drops").pause() end)
+    pcall(function() UEHelpers.GetGameInstance():GotoInitialState() end)
+end
+
 -- Host: a new world from the Esc menu's empty slot, through the title screen
 -- like loadWorld; the guest follows (hostmove).
 function M.newWorldFromGame(name)
@@ -852,6 +862,8 @@ function M.tick()
         sendState, saveRequestedAt = "saving", os.time()
         lastSave = os.time()
         sendName = nextSaveName()
+        -- What happened before this moment is in the save the guest gets (main.lua).
+        net.send("worldsnap")
         requestSave(sub, sendName, " inför överföring")
     elseif sendState == "saving" and os.time() - saveRequestedAt >= 1 and not sub:HasPendingSaveGame() then
         hostSend()

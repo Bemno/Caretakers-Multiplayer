@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.91 — 2026-12-24
+
+The fabricator no longer loses materials or parts, the bug report box stays open while you type, and the boat no longer flies off when a dead guest's world reloads. Still a beta for 2 players; feedback is very welcome.
+
+- Fix: the fabricator spent materials for the other player too, could stop halfway through a queue and gave some parts twice. Now only the one who queued pays, and both get the same parts. The other player sees the printing, but not the queue
+- Fix: a guest who joined while the host was crafting or dropping things could have some of them twice
+- Fix: P and Backspace closed the bug report box
+- Fix: if the guest's game reloaded the world after dying, the boat could be thrown away. The guest now joins again by itself
+- Fix: after the guest joined again, both games could think the other one steered the boat
+- Fix: the recycler gave double material for a crate or scrap that was carried to it
+- Mounted cables show the flow for both players
+- A moored boat stays level over time
+- The other player stands on the floor in elevators and is visible on ladders
+
 ## 0.2.90 — 2026-12-23
 
 Fixes the mod starting its connection program several times during a long session. Still a beta for 2 players; feedback is very welcome.

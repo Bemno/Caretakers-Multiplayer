@@ -446,9 +446,12 @@ end
 
 -- Each game's recycler hands out what it ground (machines.lua), so a thing thrown in
 -- must be ground in one game only: the one who threw it. The other's fresh copy is
--- left alone by the recycler until the "gone" message has had time to come.
+-- left alone by the recycler until the "gone" message has had time to come. The same
+-- goes for a thing both games already had, for as long as the other game moves it: its
+-- copy followed into the intake and every crate gave double (user 2026-12-24).
 local GUARD_SECONDS, GUARD_RADIUS, INTAKE_WAIT = 10, 600, 1
-local guarded = {}          -- { path, untilT }
+local BELT_RADIUS = 300     -- cm: still on the belt the copy stays guarded, the machine may be off
+local guarded = {}          -- actor path -> until when
 M.worldCopies = {}          -- actor path -> true: the guest's copies of the host's ocean loot
 
 local function nearRecycler(loc, radius)
@@ -459,8 +462,23 @@ end
 local function grindGuard(actor, loc)
     if not nearRecycler(loc, GUARD_RADIUS) then return end
     if require("persist").keepWhole(actor) then
-        guarded[#guarded + 1] = { path = pathOf(actor), untilT = now() + GUARD_SECONDS }
+        guarded[pathOf(actor)] = now() + GUARD_SECONDS
     end
+end
+
+local function guardPeerMoved(actor)
+    if not (actor and actor:IsValid() and isDynamic(actor)) then return end
+    local path = pathOf(actor)
+    if path == M.heldPath then return end
+    if guarded[path] then guarded[path] = now() + GUARD_SECONDS return end
+    grindGuard(actor, actor:K2_GetActorLocation())
+    if guarded[path] then log("kvarnen: %s styrs av den andra, mals inte här", path:match("[^%.]+$")) end
+end
+
+local function unguard(path)
+    guarded[path] = nil
+    local a = StaticFindObject(path)
+    if a and a:IsValid() then require("persist").allowRecycle(a) end
 end
 
 local function releaseGuarded()
@@ -471,12 +489,18 @@ local function releaseGuarded()
     end)
     -- Carried by the guest it is the guest's to throw in.
     if okH and holding then M.worldCopies[holding] = nil end
-    for i = #guarded, 1, -1 do
-        local g = guarded[i]
-        if now() > g.untilT or (okH and holding == g.path) then
-            table.remove(guarded, i)
-            local a = StaticFindObject(g.path)
-            if a and a:IsValid() then require("persist").allowRecycle(a) end
+    M.heldPath = okH and holding or nil
+    props.eachPeerMoved(guardPeerMoved)
+    for path, untilT in pairs(guarded) do
+        if okH and holding == path then
+            unguard(path)
+        elseif now() > untilT then
+            local a = StaticFindObject(path)
+            if a and a:IsValid() and nearRecycler(a:K2_GetActorLocation(), BELT_RADIUS) then
+                guarded[path] = now() + 1
+            else
+                unguard(path)
+            end
         end
     end
 end
@@ -729,6 +753,11 @@ end
 
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule)
     net, log, localPC, now, props = netModule, logFn, localPCFn, nowFn, propsModule
+    props.theirsHook = guardPeerMoved
+    props.oursHook = function(actor)
+        local path = pathOf(actor)
+        if guarded[path] then unguard(path) end
+    end
 end
 
 -- Registered only once the world has settled: during loading BeginPlay runs

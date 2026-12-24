@@ -614,6 +614,13 @@ function FC.update()
     if not (FC.gs and FC.gs:IsValid() and pc and pc:IsValid()) then return end
     local ok, rt = pcall(function() return FC.gs:GetRealTimeSeconds(pc) end)
     if not ok or type(rt) ~= "number" then return end
+    -- The same map loaded again without the title screen in between (the game's own
+    -- "continue from last save"): nothing was reset, and the guest's boat from its old
+    -- save, 1.4 km away, went to the host (player report 2026-12-23).
+    -- Only against a time read in the world itself: the title screen's clock runs too,
+    -- and against that every normal load looked like a second one (bench 2026-12-24).
+    if FC.rtInWorld and rt < FC.rt - 1 then M.restarted = true end
+    FC.rtInWorld = M.inWorld
     local c = now()
     local gap = c - rt
     -- The game's real time starts again with each world; a long hitch is a jump anyway.
@@ -1466,7 +1473,9 @@ local function updateHold(key, actor, driving)
     if M.gameMoors then
         local okC, errC = pcall(M.calmHull, key, actor, moored)
         if not okC then log("båt %s: lugnet: %s", key, tostring(errC)) end
-        if moored and now() - (firstRuleAt[key] or -1000) < LOAD_DECIDE then
+        if not moored then
+            M.resetLevel(key)
+        elseif not driving then
             local okL, errL = pcall(M.levelLoaded, key, actor)
             if not okL then log("båt %s: upprätningen: %s", key, tostring(errL)) end
         end
@@ -1602,28 +1611,31 @@ end
 -- of roll: neither a longer line nor no damping changed it, and the same line did not
 -- plug in again. Levelled once with the line in, it lay level, and the cargo came along
 -- in small steps (bench 2026-12-21/22). Only a steady list, not a swing in a storm.
-local LEVEL = { MIN = 2, STEADY = 3, WINDOW = 60, STEP = 0.1, DONE = 0.2 }
-local level = {}            -- key -> { from, since, sign, going, n } or false when done
+-- Lines taken during the session pull it askew too (6 degrees, user 2026-12-24), and a
+-- levelled boat was back at 3 degrees within a minute (bench), so it goes on while moored.
+local LEVEL = { MIN = 2, STEADY = 3, WINDOW = 60, STEADY_LATE = 8, STEP = 0.1, DONE = 0.2 }
+local level = {}            -- key -> { from, since, sign, going, n, times }
 
-function M.resetLevel() level = {} end
+function M.resetLevel(key) if key then level[key] = nil else level = {} end end
 
 function M.levelLoaded(key, actor)
     local s = level[key]
-    if s == false then return end
-    if not s then s = { from = now() } level[key] = s end
+    if not s then s = { from = now(), times = 0 } level[key] = s end
     local r = actor:K2_GetActorRotation()
     local roll = r.Roll or 0
     if not s.going then
-        if now() - s.from > LEVEL.WINDOW then level[key] = false return end
         local sign = roll > 0 and 1 or -1
         if math.abs(roll) < LEVEL.MIN or s.sign ~= sign then s.sign, s.since = sign, now() return end
-        if now() - s.since < LEVEL.STEADY then return end
+        if now() - s.since < (now() - s.from > LEVEL.WINDOW and LEVEL.STEADY_LATE or LEVEL.STEADY) then return end
         s.going, s.n = roll, 0
     end
     s.n = s.n + 1
     if math.abs(roll) <= LEVEL.DONE or s.n > 100 then
-        level[key] = false
-        log("båt %s: låg snett efter laddning (%.1f grader), upprätad till %.1f på %d steg", key, s.going, roll, s.n)
+        s.times = s.times + 1
+        if s.times <= 3 or s.times % 20 == 0 then
+            log("båt %s: låg snett förtöjd (%.1f grader), upprätad till %.1f på %d steg (gång %d)", key, s.going, roll, s.n, s.times)
+        end
+        s.going, s.sign = nil, nil
         return
     end
     local step = math.min(LEVEL.STEP, math.abs(roll))
@@ -2028,6 +2040,7 @@ local function onFrame(fromHook)
     local dt = t - lastFrame
     lastFrame = t
     pcall(FC.update)
+    if M.restarted then return end
     local c0 = os.clock()
     if M.measure then pcall(measureFrame, t) end
     local c1 = os.clock()
@@ -2315,6 +2328,7 @@ function M.tick()
             elseif remote[key] and now() - remote[key].t > 1.0 then
                 log("båt %s: inga uppdateringar, släpper", key)
                 remote[key] = nil
+                stillBody(actor)
             end
         end
     end
@@ -2407,6 +2421,12 @@ function M.handle(msg)
     if last and math.abs(n[4]) < 500 and math.abs(n[5]) < 500 and (last.x - n[4]) ^ 2 + (last.y - n[5]) ^ 2 > 2000 * 2000 then
         return true
     end
+    -- A move this long is not sailed: played back from the old place, the boat (and
+    -- all aboard) went through everything in between.
+    if last and (last.x - n[4]) ^ 2 + (last.y - n[5]) ^ 2 > 2000 * 2000 then
+        log("båt %s: den andras båt flyttades %.0f m, följs från det nya läget", key, math.sqrt((last.x - n[4]) ^ 2 + (last.y - n[5]) ^ 2) / 100)
+        buf = {}
+    end
     buf[#buf + 1] = { st = st, off = off, x = n[4], y = n[5], z = n[6], pitch = n[7] or 0, yaw = n[8], roll = n[9] or 0 }
     while #buf > 30 do table.remove(buf, 1) end
     remote[key] = {
@@ -2422,11 +2442,23 @@ function M.handle(msg)
     return true
 end
 
+-- Host: the guest gets the world and starts over, steering nothing. Kept as "the
+-- other steers" here, neither game sent the boat after a rejoin (bench 2026-12-24).
+function M.peerJoined()
+    for key, peer in pairs(peerAuthority) do
+        if peer then
+            peerAuthority[key], remote[key] = nil, nil
+            log("båt %s: gästen börjar om, jag styr", key)
+        end
+    end
+end
+
 -- A new world in the same game run (host reload, guest following). Defined
 -- last so every per-world table above is in scope: the anchors of the old
 -- world were kept after a reload, and the host's boat tick took 140 ms
 -- from then on (2026-11-21).
 function M.reset()
+    M.restarted, FC.rtInWorld = nil, nil
     M.resetCreep()
     M.resetLevel()
     lastPlaced, tickMyKey = {}, nil

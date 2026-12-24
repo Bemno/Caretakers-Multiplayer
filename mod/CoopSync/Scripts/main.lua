@@ -686,7 +686,9 @@ local function placePuppet()
     -- Something else lifted a standing puppet about 4 m/s (bench 2026-12-17, cause not
     -- found: not its attached actors, mantle, buoyancy, AI or physical animation):
     -- skipped only while it is still where it was put.
-    if q and math.abs(q.x - s.x) < 0.3 and math.abs(q.y - s.y) < 0.3 and math.abs(q.z - s.z) < 0.3
+    -- Still in an elevator the place is the same while the floor moves.
+    local inLift = s.boat and s.boat:sub(1, 5) == "lift:"
+    if q and not inLift and math.abs(q.x - s.x) < 0.3 and math.abs(q.y - s.y) < 0.3 and math.abs(q.z - s.z) < 0.3
         and math.abs(wrapYaw(q.yaw - s.yaw)) < 0.3 then
         local r, w = puppet.RootComponent.RelativeLocation, PP.rel
         local drift = w and math.max(math.abs(r.X - w.X), math.abs(r.Y - w.Y), math.abs(r.Z - w.Z)) or 0
@@ -700,7 +702,10 @@ local function placePuppet()
     -- The character stands where the other player's character stood (the capsule centre).
     local rot = Rot(0, s.yaw, 0)
     local loc = { X = s.x, Y = s.y, Z = s.z }
-    if s.boat then
+    local lift = s.boat and PP.liftPlace(s.boat)
+    if lift then
+        loc = { X = lift.X + s.x, Y = lift.Y + s.y, Z = lift.Z + s.z }
+    elseif s.boat then
         -- Placed in the world from the boat's pose (the attachment stays): the
         -- relative setter has a hit result out parameter that leaks in UE4SS.
         local b = boat.find(s.boat)
@@ -758,10 +763,30 @@ local function updatePuppet()
         puppet:K2_DetachFromActor(1, 1, 1)
         log("docka lossad från båten")
     end
-    local on = deck and target.boat or false
+    local on = (deck or PP.liftPlace(target.boat)) and target.boat or false
     if on ~= puppetOn then puppetOn, puppetPlaced = on, nil end
     placePuppet()
     if realTime() - lastAnimAt > 0.2 then animateFrame() end
+end
+
+-- In an elevator the place is sent from its platform: each game rides its own, and the
+-- world place, shown some 0.3 s late, hung 1.4 m under or over the floor (user 2026-12-24).
+function PP.liftOf(owner)
+    for _ = 1, 3 do
+        if not (owner and owner:IsValid()) then return nil end
+        if owner:GetClass():GetFName():ToString():find("MovingPlatform", 1, true) then
+            return "lift:" .. owner:GetFullName():match("%S+%s+(%S+)")
+        end
+        owner = owner:GetAttachParentActor()
+    end
+end
+
+function PP.liftPlace(key)
+    local path = key and key:match("^lift:(.+)$")
+    local a = path and StaticFindObject(path)
+    if not (a and a:IsValid()) then return nil end
+    local p = a.Platform
+    if p and p:IsValid() then return p:K2_GetComponentLocation() end
 end
 
 local lastPosSeq, lastPosLog = 0, 0
@@ -804,6 +829,12 @@ local function deckPosition(pawn)
     -- never seen and the bounds below decided alone (2026-11-16).
     local okB, base = pcall(function() return pawn.CharacterMovement:GetMovementBase() end)
     local owner = okB and base and base:IsValid() and base:GetOwner()
+    local okLi, lift = pcall(PP.liftOf, owner)
+    if okLi and lift then
+        PP.lift, PP.liftAt = lift, realTime()
+    elseif owner and owner:IsValid() or realTime() - (PP.liftAt or -100) > 1.5 then
+        PP.lift = nil
+    end
     local baseName = owner and owner:IsValid() and (owner:GetClass():GetFName():ToString() .. "/" .. base:GetFName():ToString()) or "-"
     -- The deck may be a module actor attached to the boat.
     for _ = 1, 5 do
@@ -884,7 +915,11 @@ local function measureDeck(old, based)
 end
 
 local function onDeckNow(pawn, l, r)
-    if not deckKey then return nil end
+    if not deckKey then
+        local p = PP.lift and PP.liftPlace(PP.lift)
+        if not p then return nil end
+        return { key = PP.lift, x = l.X - p.X, y = l.Y - p.Y, z = l.Z - p.Z, yaw = r.Yaw }
+    end
     if deckDriving then return onDeck end
     local b = boat.find(deckKey)
     if not b then return nil end
@@ -1060,6 +1095,15 @@ local function handle(msg)
     if msg[1] == "hostbye" then hostlost.hostBye() return end
     if bugreport.handle(msg) or menu.handle(msg) or friends.handle(msg) or lobby.handle(msg) or require("options").handle(msg) or require("modsync").handle(msg) then return end
     if not role then return end
+    -- The host saves the world for this guest now: what was kept from before is in it,
+    -- and drops from before came once more (bench 2026-12-24: 3 parts twice after a rejoin).
+    if msg[1] == "worldsnap" then
+        if role == "guest" then
+            log("gäst: %d meddelanden från före världens sparning slängs", #early)
+            early = {}
+        end
+        return
+    end
     if role == "guest" and not guestSettled() then
         if msg[1] ~= "pos" and #early < EARLY_MAX then early[#early + 1] = msg end
         return
@@ -1075,7 +1119,7 @@ local function handle(msg)
             local st = tonumber(msg[3])
             local t = { x = tonumber(msg[4]), y = tonumber(msg[5]), z = tonumber(msg[6]), yaw = tonumber(msg[7]) }
             local rel = { x = tonumber(msg[9]), y = tonumber(msg[10]), z = tonumber(msg[11]), yaw = tonumber(msg[12]) }
-            if msg[8] and msg[8] ~= "" and rel.x and rel.y and rel.z and rel.yaw and boat.find(msg[8]) then
+            if msg[8] and msg[8] ~= "" and rel.x and rel.y and rel.z and rel.yaw and (boat.find(msg[8]) or PP.liftPlace(msg[8])) then
                 rel.boat = msg[8]
                 t = rel
             end
@@ -1239,6 +1283,7 @@ local function tick()
     local okLevel, level = timed("nivånamn", levelName)
     level = okLevel and level or nil
     curLevel = level
+    boat.inWorld = level == "VoyageWorld2"
     timed("lobby", lobby.tick)
     timed("grafik", grafik.tick)
     timed("vänner", friends.tick)
@@ -1249,6 +1294,16 @@ local function tick()
         friends.setActive(false)
     end
     spy.tick()
+    -- Same map loaded again: every module still holds the old world, so nothing runs
+    -- or is sent until the title screen has reset them.
+    if role and boat.restarted and level ~= "Empty" then
+        if boat.restarted == true then
+            boat.restarted = "handled"
+            log("världen laddades om utan titelskärmen, går dit och börjar om")
+            lobby.worldRestarted()
+        end
+        return
+    end
     timed("nät", pumpNet)
     if not role then return end
     if level == "Empty" and worldSince then
@@ -1273,7 +1328,10 @@ local function tick()
         local okL, errL = timed("laddvy", loading.tick, realTime(), ready)
         if not okL then log("laddvy-fel: %s", tostring(errL)) end
     end
-    if not settledAt then return end
+    if not settledAt then
+        if role == "guest" and level == "VoyageWorld2" then machines.beforeSettle() end
+        return
+    end
     timed("värdkoll", hostlost.tick, true)
     if #early > 0 then
         log("gäst: %d meddelanden från laddningen hanteras nu", #early)
@@ -1390,7 +1448,7 @@ require("modsync").onDone = function() pcall(lobby.cancelJoin) end
 -- Back on the title screen after a session: the sync stops (a guest role left
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
 lobby.onLeave = function() role = nil grafik.leave() mods.setRole(nil) require("options").forgetHost() require("modsync").forget() end
-lobby.onSendWorld = function() props.peerJoined() power.reset() end
+lobby.onSendWorld = function() props.peerJoined() power.reset() boat.peerJoined() machines.peerJoined() end
 -- A boat jump drags every cable on it: they are held still for a moment.
 boat.onJump = function() pcall(power.boatJump) end
 friends.init(net, log, lobby, ioName)

@@ -211,12 +211,28 @@ local function writeControl(x)
     x["Control Rotation"] = ctrlRot
     x.ControlTransform = ctrlTr
 end
+-- On a ladder the blueprint hangs the body on CurrentAttachmentTransform, which only the
+-- player's own character gets: the puppet's body was drawn at the world's origin and the
+-- other player was not seen on ladders (user 2026-12-24, stegklattra.lua). The offsets are
+-- the climber's own values, measured from the character.
+local ladderTr, attachTr
+local function fromPuppet(l, yaw, ahead, down, turn)
+    local r, h = math.rad(yaw), math.rad(yaw + turn) / 2
+    return { Rotation = { X = 0, Y = 0, Z = math.sin(h), W = math.cos(h) },
+        Translation = { X = l.X + math.cos(r) * ahead, Y = l.Y + math.sin(r) * ahead, Z = l.Z - down },
+        Scale3D = { X = 1, Y = 1, Z = 1 } }
+end
+local function setLadder(puppet)
+    local l, yaw = puppet:K2_GetActorLocation(), puppet:K2_GetActorRotation().Yaw
+    ladderTr, attachTr = fromPuppet(l, yaw, 81, 62, -180), fromPuppet(l, yaw, 80, 582, -270)
+end
 local function writeOverride(ctx)
     if not (pawnAi and override) then return end
     pcall(function()
         local x = ctx:get()
         if x:GetAddress() ~= pawnAi then return end
         for k, v in pairs(override) do x[k] = v end
+        if ladderTr then x.CurrentLadderTransform, x.CurrentAttachmentTransform = ladderTr, attachTr end
         if want and want.pitch then x.pitch = want.pitch end
         pcall(writeControl, x)
     end)
@@ -319,6 +335,7 @@ function M.applyPawn(puppet, vel, delay)
     cm.Velocity = world
     cm.Acceleration = world
     puppet.RootComponent.ComponentVelocity = world
+    if want and has("L") then setLadder(puppet) else ladderTr = nil end
     if not want then override, overrideKey = nil, nil return end
     local seated = M.seated()
     -- This runs every frame, so the table is only built when the states change:
@@ -357,6 +374,7 @@ function M.applyPawn(puppet, vel, delay)
 end
 
 function M.resetPawn()
+    ladderTr = nil
     pawnAi, override, overrideKey, seatedPlaying, action, equipLinked = nil, nil, nil, false, nil, false
     ctrlRot, ctrlTr = nil, nil
 end

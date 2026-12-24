@@ -1099,6 +1099,13 @@ local function resetModuleStates()
 end
 resetModuleStates()
 
+-- A fabricator goes between standby (1) and on (2) by itself for every piece. Set on the other
+-- copy mid-queue that one stopped for good, with the rest of the queue left in it (bench
+-- 2026-12-24: 5 of 10): for a fabricator only off and not off are synced.
+function MS.ownChoice(a, was, st)
+    return was ~= 0 and st ~= 0 and a:GetClass():GetFName():ToString():find("Fabricator", 1, true) ~= nil
+end
+
 local function listModuleStates()
     if not MS.slice then
         if now() - MS.lastList < MS.LIST_SECONDS then return end
@@ -1160,7 +1167,7 @@ local function pollModuleStates()
             local st = m:GetDesiredModuleState()
             local was = MS.seen[e.key]
             MS.seen[e.key] = st
-            if was == nil or was == st then return end
+            if was == nil or was == st or MS.ownChoice(m:GetOwner(), was, st) then return end
             -- Some machines pick their own state in each game: sent back, the two games
             -- switched one over and over for minutes (player log 2026-12-22).
             if now() - (MS.setAt[e.key] or -100) < MS.SETTLE then return end
@@ -1183,7 +1190,9 @@ local function handleModuleState(msg)
     end
     MS.pending[key] = nil
     MS.seen[key] = st
-    if m:GetDesiredModuleState() == st then return end
+    local cur = m:GetDesiredModuleState()
+    if cur == st then return end
+    if MS.ownChoice(a, cur, st) then MS.seen[key] = cur return end
     MS.setAt[key] = now()
     m:SetDesiredModuleState(st)
     log("maskin %s satt till läge %d (nu %s)", key, st, tostring(m:GetDesiredModuleState()))
@@ -2727,14 +2736,62 @@ end
 -- second scanned every saved object and the guest lagged 300 ms (2026-12-01).
 local FLOW = { SECONDS = 1, HOLD = 1.6, MIN = 0.02, last = -100, forced = {}, hooked = false, miss = {} }
 
+-- The mounted cables of Update 8 (VoyageMountedCable, no ModulesConnectCable) have no
+-- FlowStrength: the game writes flow and moving phase into the custom data of their tube.
+-- Never sent before 2026-12-24, so they had no colour in the game where nothing ran.
+-- The game writes its own flow back last in every frame, so the other's is shown on a
+-- second tube of ours in the same place, and the real one is hidden meanwhile.
+FLOW.STRENGTH, FLOW.PHASE = 4, 5     -- custom data index, from 0
+function FLOW.mounted(c)
+    local d = c.BakedTube.CustomPrimitiveDataInternal.Data
+    if #d <= FLOW.PHASE then return 0, 0 end
+    return d[FLOW.STRENGTH + 1], d[FLOW.PHASE + 1]
+end
+
+function FLOW.hideMounted(f)
+    pcall(function()
+        local c = StaticFindObject(f.path)
+        if not (c and c:IsValid()) then return end
+        c.BakedTube:SetVisibility(true, false)
+        local k = f.tube and StaticFindObject(f.tube)
+        if k and k:IsValid() then k:K2_DestroyComponent(c) end
+    end)
+    f.tube = nil
+end
+
+function FLOW.makeMounted(c, f)
+    local t = c.BakedTube
+    local k = c:AddComponentByClass(t:GetClass(), false, t:GetRelativeTransform(), false)
+    if not (k and k:IsValid()) then return end
+    f.tube, f.mesh = pathOf(k), t.StaticMesh:GetAddress()
+    k:SetStaticMesh(t.StaticMesh)
+    k:SetMaterial(0, t:GetMaterial(0))
+    k:SetCollisionEnabled(0)
+    local d = t.CustomPrimitiveDataInternal.Data
+    for i = 1, FLOW.STRENGTH do k:SetCustomPrimitiveDataFloat(i - 1, d[i]) end
+    t:SetVisibility(false, false)
+end
+
+function FLOW.showMounted(f, t)
+    local k = f.tube and StaticFindObject(f.tube)
+    if not (k and k:IsValid()) then return end
+    f.phase = f.phase + (f.s < 0 and -1 or 1) * math.min(t - (f.at or t), 0.1)
+    f.at = t
+    if f.shown ~= f.s then f.shown = f.s k:SetCustomPrimitiveDataFloat(FLOW.STRENGTH, f.s) end
+    k:SetCustomPrimitiveDataFloat(FLOW.PHASE, f.phase)
+end
+
 function FLOW.frame()
     local t = now()
     for key, f in pairs(FLOW.forced) do
         if t > f.untilT then
             FLOW.forced[key] = nil
+            if f.mounted then FLOW.hideMounted(f) end
         else
             local c = StaticFindObject(f.path)
-            if c and c:IsValid() then
+            if c and c:IsValid() and f.mounted then
+                pcall(FLOW.showMounted, f, t)
+            elseif c and c:IsValid() then
                 c.FlowStrength = f.s
                 c.FlowDirection = f.d
             else
@@ -2755,11 +2812,10 @@ function FLOW.send()
     local pawn, puppet = localPC().Pawn, puppetOf()
     if pawn and pawn:IsValid() then centres[#centres + 1] = pawn:K2_GetActorLocation() end
     if puppet and puppet:IsValid() then centres[#centres + 1] = puppet:K2_GetActorLocation() end
-    for _, c in ipairs(allCables()) do
+    local function add(c, st, d, l)
         pcall(function()
-            local st = c.FlowStrength
             if not st or math.abs(st) < FLOW.MIN then return end
-            local l, near = c.SphereA:K2_GetComponentLocation(), false
+            local near = false
             for _, p in ipairs(centres) do
                 if (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2 < MS.RADIUS ^ 2 then near = true break end
             end
@@ -2767,8 +2823,15 @@ function FLOW.send()
             local key = keyOf(c)
             if FLOW.forced[key] then return end
             -- FlowDirection is not always a whole number; %d threw on it (player log 2026-12-05).
-            parts[#parts + 1] = string.format("%s=%.2f=%d", key, st, math.floor((tonumber(c.FlowDirection) or 0) + 0.5))
+            parts[#parts + 1] = string.format("%s=%.2f=%d", key, st, math.floor((tonumber(d) or 0) + 0.5))
         end)
+    end
+    for _, c in ipairs(allCables()) do
+        pcall(function() add(c, c.FlowStrength, c.FlowDirection, c.SphereA:K2_GetComponentLocation()) end)
+    end
+    local okM, mounted = pcall(require("native").all, "VoyageMountedCable", 0x30)
+    for _, c in ipairs(okM and mounted or {}) do
+        pcall(function() if c:IsValid() then add(c, (FLOW.mounted(c)), 0, c:K2_GetActorLocation()) end end)
     end
     if #parts > 0 then net.send("cflow", table.concat(parts, ";")) end
 end
@@ -2779,11 +2842,30 @@ function FLOW.receive(msg)
         pcall(function()
             local f = FLOW.forced[key]
             if not f then
-                if FLOW.miss[key] and t - FLOW.miss[key] < MISS_SECONDS then return end
+                -- A new cable's flow comes before its copy: tried again as soon as the copy is paired.
+                if FLOW.miss[key] and t - FLOW.miss[key] < MISS_SECONDS and not props.hasAlias(key:sub(2)) then return end
                 local c = resolve(key)
                 if not (c and c:IsValid()) then FLOW.miss[key] = t return end
                 FLOW.miss[key] = nil
-                f = { path = pathOf(c) }
+                f = { path = pathOf(c), mounted = c:IsA(StaticFindObject("/Script/Voyage.VoyageMountedCable")) }
+                if not f.mounted then FLOW.forced[key] = f end
+            end
+            if f.mounted then
+                local c = StaticFindObject(f.path)
+                if not (c and c:IsValid()) then FLOW.forced[key] = nil return end
+                local own, phase = FLOW.mounted(c)
+                -- Flow of its own here, or not built all the way: the game's tube is shown.
+                if math.abs(own) >= FLOW.MIN or not c:IsComplete() then
+                    if f.tube then FLOW.hideMounted(f) end
+                    FLOW.forced[key] = nil
+                    return
+                end
+                -- Laid anew it has another mesh.
+                if f.tube and f.mesh ~= c.BakedTube.StaticMesh:GetAddress() then FLOW.hideMounted(f) end
+                if not f.tube then
+                    f.phase, f.shown = phase, nil
+                    FLOW.makeMounted(c, f)
+                end
                 FLOW.forced[key] = f
             end
             f.s, f.d, f.untilT = tonumber(st), tonumber(d), t + FLOW.HOLD
@@ -2975,7 +3057,8 @@ function M.handle(msg)
                 local m = a and a:GetComponentByClass(StaticFindObject(MODULE_CLASS))
                 if not (m and m:IsValid()) then return end
                 MS.seen[key] = tonumber(st)
-                if m:GetDesiredModuleState() ~= tonumber(st) then
+                local cur = m:GetDesiredModuleState()
+                if cur ~= tonumber(st) and not MS.ownChoice(a, cur, tonumber(st)) then
                     m:SetDesiredModuleState(tonumber(st))
                     changed = changed + 1
                 end
@@ -3026,6 +3109,7 @@ function M.reset()
     pass, chargeSlice = nil, nil
     HOLD.boat, HOLD.untilT = {}, 0
     resetModuleStates()
+    for _, f in pairs(FLOW.forced) do if f.mounted then FLOW.hideMounted(f) end end
     FLOW.forced, FLOW.last, FLOW.miss = {}, -100, {}
     require("levelmade").reset()
     M.seenKeys = {}

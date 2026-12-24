@@ -336,34 +336,57 @@ end
 -- way (Zanek31 2026-12-08). They are ignored while the page is open; Escape still closes it.
 -- Every mapping context, not only those two: "båtstopp" closed the menu at its p while the
 -- two were blocked (the user 2026-12-20, 0.2.77). Only what was switched here is put back.
+-- Since Update 8 the player's own key profile adds every key of an action as long as one of
+-- the action's mappings follows the profile, whatever bShouldBeIgnored says: P and Backspace
+-- closed the page again through the Escape row (player report 2026-12-23). So every mapping of
+-- those actions is cut loose from the profile, and the three keys are taken out.
 local BLOCK_KEYS = { BackSpace = true, P = true, Enter = true }
+local IGNORE_PROFILE = 2   -- EPlayerMappableKeySettingBehaviors::IgnoreSettings
 local blocked = {}
 local function blockMenuKeys(on)
-    local n = 0
+    local n, contexts = 0, {}
     if on then
-        for _, ctx in ipairs(FindAllOf("InputMappingContext") or {}) do
-            if ctx:IsValid() then
-                pcall(function()
-                    local m = ctx.DefaultKeyMappings.Mappings
-                    for i = 1, #m do
-                        if BLOCK_KEYS[m[i].Key.KeyName:ToString()] and not m[i].bShouldBeIgnored then
-                            m[i].bShouldBeIgnored = true
-                            blocked[#blocked + 1] = { ctx = ctx, i = i }
-                            n = n + 1
-                        end
-                    end
-                end)
+        local function eachMapping(fn)
+            for _, ctx in ipairs(FindAllOf("InputMappingContext") or {}) do
+                if ctx:IsValid() then
+                    pcall(function()
+                        local m = ctx.DefaultKeyMappings.Mappings
+                        for i = 1, #m do fn(ctx, i, m[i], m[i].Key.KeyName:ToString()) end
+                    end)
+                end
             end
         end
+        local actions = {}
+        eachMapping(function(_, _, row, key)
+            if BLOCK_KEYS[key] then actions[row.Action:GetAddress()] = true end
+        end)
+        eachMapping(function(ctx, i, row, key)
+            if not actions[row.Action:GetAddress()] then return end
+            local path = ctx:GetFullName():match("%S+%s+(%S+)")
+            contexts[path] = true
+            blocked[#blocked + 1] = { path = path, i = i, key = key, behavior = row.SettingBehavior }
+            row.SettingBehavior = IGNORE_PROFILE
+            if BLOCK_KEYS[key] then row.Key.KeyName = FName("None") end
+            n = n + 1
+        end)
     else
         for _, b in ipairs(blocked) do
-            pcall(function() if b.ctx:IsValid() then b.ctx.DefaultKeyMappings.Mappings[b.i].bShouldBeIgnored = false end end)
-            n = n + 1
+            pcall(function()
+                contexts[b.path] = true
+                local m = StaticFindObject(b.path).DefaultKeyMappings.Mappings[b.i]
+                m.Key.KeyName = FName(b.key)
+                m.SettingBehavior = b.behavior
+                n = n + 1
+            end)
         end
         blocked = {}
     end
-    FindFirstOf("EnhancedInputLocalPlayerSubsystem"):RequestRebuildControlMappings(
-        { bIgnoreAllPressedKeysUntilRelease = false, bForceImmediately = true, bNotifyUserSettings = false }, 0)
+    -- The subsystem's own RequestRebuildControlMappings leaves the live list as it was
+    -- (bench 2026-12-24): P and Backspace stayed dead after the page closed.
+    local lib = StaticFindObject("/Script/EnhancedInput.Default__EnhancedInputLibrary")
+    for path in pairs(contexts) do
+        lib:RequestRebuildControlMappingsUsingContext(StaticFindObject(path), true)
+    end
     log("pausmeny: Backspace, P och Enter %s (%d)", on and "stänger inte menyn" or "tillbaka", n)
 end
 

@@ -304,6 +304,9 @@ local function addButtons(hud)
             buttons[btn:GetAddress()] = x[2]
         end
     end
+    -- Hidden they were still enabled, and loading a save here leaves the session.
+    pcall(function() hud.LoadGame:SetIsEnabled(false) end)
+    pcall(function() hud.ContinueFromLast:SetIsEnabled(false) end)
     hudAddr = hud:GetAddress()
     log("död: dödsskärmens knappar utbytta (%d val)", #list)
 end
