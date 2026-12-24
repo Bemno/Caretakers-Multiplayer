@@ -474,10 +474,22 @@ local function entries()
         local name = "Slot" .. slot
         local exists = slotWorld(slot) ~= nil
         add(T("host_start"), function()
-            if exists then lobby.host(slotWorld(slot).name, mode) else lobby.newWorld(name, mode) end
+            if not exists then return lobby.newWorld(name, mode) end
+            if lobby.newerAutosave(slotWorld(slot).name) then page = "newer" return end
+            lobby.host(slotWorld(slot).name, mode)
         end, "help_host_start")
         reportEntry("host")
         statusLine()
+    elseif page == "newer" then
+        -- The world was played after the slot was last saved (report 20261224-123811-e985).
+        local w = slotWorld(chosenSlot())
+        local auto = w and lobby.newerAutosave(w.name)
+        if not auto then page = "host" return entries() end
+        local mode = (lobby.noSteam or hostNet == 2) and "lan" or "online"
+        add(T("newer_question"), false, "help_newer")
+        add(T("newer_auto", stamp(auto.time)), function() page = "host" lobby.host(auto.name, mode) end, "help_newer")
+        add(T("newer_slot", stamp(w.time)), function() page = "host" lobby.host(w.name, mode) end, "help_newer")
+        cancel("host")
     elseif page == "saves" then
         -- Ten numbered slots like singleplayer (user 2026-11-20); a slot is the
         -- world named Slot<n>. Picking one returns to Host (user 2026-12-13).

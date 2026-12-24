@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.92 — 2026-12-24
+
+Leaving without saving no longer loses what you played, and cables that came loose after loading are plugged in again. Still a beta for 2 players; feedback is very welcome.
+
+- The host's world is saved as an autosave when you pick Exit Game or Exit to desktop, and before you load another world from the Esc menu
+- Start hosting asks which one to load when a world has an autosave newer than its slot
+- Fix: cables could have one end loose after every load. The host now plugs that end in again when its socket is there, also in worlds that already have the problem. An end you pulled out yourself stays out
+
 ## 0.2.91 — 2026-12-24
 
 The fabricator no longer loses materials or parts, the bug report box stays open while you type, and the boat no longer flies off when a dead guest's world reloads. Still a beta for 2 players; feedback is very welcome.

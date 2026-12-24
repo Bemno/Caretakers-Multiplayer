@@ -466,6 +466,35 @@ local function blockSlotLists()
     end
 end
 
+-- The game's own Exit asks first and says unsaved progress is lost: the host's world is
+-- saved while the question is up. Known by its title, which is the same text as in the
+-- menu's data for the two questions, in every language.
+local exitDialog, exitSaid, lastExitLook = nil, nil, 0
+local EXIT_TEXT = { saving = "leave_saving", saved = "leave_saved", failed = "leave_failed" }
+local function watchExit(menu)
+    if lobby.role() ~= "host" or os.clock() - lastExitLook < 0.2 then return end
+    lastExitLook = os.clock()
+    local ok, found = pcall(FindObjects, 0, "VoyageBaseDialogWidget", "", 0, RF_CLASS_DEFAULT, false)
+    local open
+    for _, d in ipairs((ok and found) or {}) do
+        pcall(function()
+            if not (d:IsValid() and d:IsVisible()) then return end
+            local title = d.TitleTB:GetText():ToString()
+            if title == menu.ExitGameDialogData.Title:ToString() or title == menu.ExitDesktopDialogData.Title:ToString() then open = d end
+        end)
+    end
+    if not open then exitDialog, exitSaid = nil, nil return end
+    if exitDialog ~= open:GetAddress() then
+        exitDialog, exitSaid = open:GetAddress(), nil
+        log("pausmeny: frågan om att avsluta visas, sparar: %s", tostring(lobby.leaveSave()))
+    end
+    local say = lobby.leaveResult
+    if say and say ~= exitSaid then
+        exitSaid = say
+        pcall(function() open.BodyRTB:SetText(FText(T(EXIT_TEXT[say]))) end)
+    end
+end
+
 -- Runs in the world while a multiplayer role is set.
 function M.tick()
     pcall(hideSaveNotices)
@@ -488,6 +517,7 @@ function M.tick()
         if menu.SaveBtn:GetVisibility() ~= COLLAPSED then menu.SaveBtn:SetVisibility(COLLAPSED) end
         if menu.LoadFromFileBtn:GetVisibility() ~= COLLAPSED then menu.LoadFromFileBtn:SetVisibility(COLLAPSED) end
     end)
+    pcall(watchExit, menu)
     local act = pending
     pending = nil
     if act == "save" or act == "load" or act == "autos" then
@@ -515,10 +545,10 @@ function M.tick()
         local key = act:sub(3)
         if lobby.role() == "host" or options.personal(key) then options.cycle(key) end
     elseif act and act:sub(1, 2) == "e:" then
-        lobby.newWorldFromGame("Slot" .. act:sub(3))
+        lobby.saveThen(function() lobby.newWorldFromGame("Slot" .. act:sub(3)) end)
     elseif act and act:sub(1, 2) == "w:" then
         log("pausmeny: laddar %s", act:sub(3))
-        lobby.loadWorld(act:sub(3))
+        lobby.saveThen(function() lobby.loadWorld(act:sub(3)) end)
     end
     -- The world list comes from coopnet a moment after it is asked for.
     if LISTS[page] and table.concat(LISTS[page](), "|") ~= listSig then

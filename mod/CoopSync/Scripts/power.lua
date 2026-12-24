@@ -713,6 +713,51 @@ function M.ofSave(c)
     return #c.CableParticles > 0 or (c.SocketIDA or 0) ~= 0 or (c.SocketIDB or 0) ~= 0
 end
 
+-- The game plugs a saved cable in once, on load. A socket not there yet (a building
+-- on land streams in later) or taken leaves that end loose for good, but the cable
+-- keeps the socket's number; an end a player pulled out is saved as 0 (report
+-- 20261224-123918-7270, bench 2026-12-24). The host plugs such an end in again when
+-- its socket is there. Only for a cable loose at first sight: numbers are written
+-- on save, so one pulled out since then still has its old one.
+M.LOST_EVERY, M.LOST_TRIES, M.LOST_REACH = 5, 12, 10000
+M.lost = {}             -- cable key -> { a, b, at, n }
+
+function M.lostSocket(id, module)
+    local ok, found = pcall(require("native").all, "ModuleSocketComponent", 0x30)
+    for _, s in ipairs(ok and found or {}) do
+        local okS, hit = pcall(function()
+            return s:IsValid() and s.SocketId == id and s.ModuleOwner:Get().ModuleAddressCached == module
+        end)
+        if okS and hit then return s end
+    end
+end
+
+-- True when the loose end was plugged in now.
+function M.plugLost(c, key, a, b)
+    local l = M.lost[key]
+    if not l then
+        if M.seenKeys[key] or (a == "-") == (b == "-") or c.bMooringCable == true then return false end
+        if (a == "-" and c.SocketIDA or c.SocketIDB) == 0 then return false end
+        M.lost[key] = { a = a, b = b, at = now() + M.LOST_EVERY, n = 0 }
+        return false
+    end
+    if a ~= l.a or b ~= l.b or looseEnd(c, a, b) == "1" then M.lost[key] = nil return false end
+    if now() < l.at or l.n >= M.LOST_TRIES or not endNearPlayer(c, M.LOST_REACH) then return false end
+    l.at, l.n = now() + M.LOST_EVERY, l.n + 1
+    local sock
+    if a == "-" then sock = M.lostSocket(c.SocketIDA, c.ModuleIDA) else sock = M.lostSocket(c.SocketIDB, c.ModuleIDB) end
+    local want = sock and M.socketKeyOf(sock)
+    if want and M.np.plugLoose(c, a == "-" and want or a, b == "-" and want or b, a, b) then
+        M.lost[key] = nil
+        log("kabel %s: änden spelet tappade vid laddningen inkopplad i %s", key, want)
+        return true
+    end
+    if l.n == M.LOST_TRIES then
+        log("kabel %s: änden spelet tappade vid laddningen går inte in (%s)", key, want or "uttaget saknas")
+    end
+    return false
+end
+
 local function pollCables()
     if #pendingCables > 0 then return end
     if not pass then
@@ -760,8 +805,15 @@ local function pollCables()
                 -- The length (in 50 cm steps) is part of the state so that a copy
                 -- shortens while the owner reels the cable in.
                 local okL, len = pcall(function() return c.Cable.CableLength end)
+                local okP, plugged = false, false
+                if isHost then okP, plugged = pcall(M.plugLost, c, key, a, b) end
+                if okP and plugged then a, b = plugsOf(c) end
                 local st = a .. "|" .. b .. "|" .. (okL and math.floor((len or 0) / 50) or 0)
                 states[key] = st
+                if okP and plugged then
+                    if cableStates then cableStates[key] = st end
+                    sendCable(key, c, a, b)
+                end
                 pollDir(c, key, a, b, first)
                 local prev = not first and cableStates[key]
                 -- Only a line back on its spool: the boat's own line came back plugged into
@@ -3113,6 +3165,7 @@ function M.reset()
     FLOW.forced, FLOW.last, FLOW.miss = {}, -100, {}
     require("levelmade").reset()
     M.seenKeys = {}
+    M.lost = {}
 end
 
 return M

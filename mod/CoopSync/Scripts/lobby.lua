@@ -23,6 +23,10 @@ local AUTOSAVES = 5
 -- written (user 2026-11-30, the player left the world 4 s later): every save is
 -- watched until the game says it is done, asked once more if not, and reported.
 local SAVE_CHECK_AFTER, SAVE_TRIES = 6, 2
+-- A host that played half an hour and left without Save lost it: the slot was older than
+-- the autosaves and nothing said so (report 20261224-123811-e985). Leaving saves first.
+local LEAVE_SAVE_GAP, LEAVE_SAVE_WAIT = 30, 8
+local NEWER_BY = 60              -- s an autosave must be newer than its slot to be offered
 local SESSION_AUTOSAVE = 15
 local NEVER_AUTOSAVE = 1440      -- the game's own interval while the option says never (minutes)
 local HELLO_EVERY = 3
@@ -36,6 +40,7 @@ local role, world
 local home                       -- the world the autosaves belong to (the slot it came from)
 local firstSave = false          -- a new world: its first save fills its own slot
 local saveWatch                  -- the save asked for last, until the game has written it
+local afterSave                  -- what waits for the save before leaving: { fn, at }
 local inWorldSince, lastSave = nil, 0
 local hostSaved = false          -- guest: the host saved (hsaved), save too
 -- The guest's copy of the host's world, "<host name>-<world>", saved each time the host
@@ -163,6 +168,18 @@ function M.autosaves()
     for _, w in ipairs(M.worlds) do if M.isAuto(w.name) then out[#out + 1] = w end end
     table.sort(out, function(a, b) return (a.time or 0) > (b.time or 0) end)
     return out
+end
+
+-- The newest autosave of a slot's world, when it holds more than the slot does.
+function M.newerAutosave(name)
+    local slot
+    for _, w in ipairs(M.worlds) do if w.name == name then slot = w end end
+    if not slot or M.isAuto(name) then return nil end
+    for _, w in ipairs(M.autosaves()) do
+        if originOf(w.name):lower() == name:lower() then
+            return (w.time or 0) - (slot.time or 0) >= NEWER_BY and w or nil
+        end
+    end
 end
 
 -- The bench's own world keeps saving into itself.
@@ -546,6 +563,37 @@ function M.saveNow(name)
     return true
 end
 
+-- Host: an autosave before the world is left, unless one was just made or the player
+-- turned autosaves off. leaveResult: "saving", then "saved" or "failed".
+function M.leaveSave()
+    M.leaveResult = nil
+    if role ~= "host" or not world or pendingLoad or pendingNew or levelName() ~= MAP then return false end
+    if options.get("autosave", false) == 0 or not inWorldSince or os.time() - inWorldSince <= 60 then return false end
+    if saveWatch then
+        saveWatch.leave = true
+        M.leaveResult = "saving"
+        return true
+    end
+    if os.time() - lastSave < LEAVE_SAVE_GAP then return false end
+    local sub = subsystem()
+    if not sub then return false end
+    lastSave = os.time()
+    if not requestSave(sub, nextSaveName(), " innan världen lämnas") then
+        M.leaveResult = "failed"
+        return false
+    end
+    saveWatch.leave = true
+    M.leaveResult = "saving"
+    net.send("hsaved", M.playerName or "", home or "")
+    return true
+end
+
+-- Leaving through the mod's own Esc menu: fn runs once the save is written.
+function M.saveThen(fn)
+    if afterSave then return end
+    if M.leaveSave() then afterSave = { fn = fn, at = os.clock() } else fn() end
+end
+
 -- Done when the game has no save pending and has saved since the request;
 -- otherwise asked again, and in the end reported as failed.
 local function checkSave(sub)
@@ -558,6 +606,7 @@ local function checkSave(sub)
         saveWatch = nil
         log("sparat %s efter %.1f s", w.slot, waited - since)
         if w.menu then M.saveResult = "saved" end
+        if w.leave then M.leaveResult = "saved" end
         if M.isAuto(w.name) then net.send("save", "prune", AUTOSAVES) end
         M.refresh()
         return
@@ -572,6 +621,7 @@ local function checkSave(sub)
     saveWatch = nil
     log("sparningen av %s skrevs aldrig", w.slot)
     if w.menu then M.saveResult = "failed" end
+    if w.leave then M.leaveResult = "failed" end
 end
 
 function M.import(index)
@@ -712,7 +762,7 @@ local function leave()
     net.send("save", "guard", "off")
     net.send("steam", "leave")
     role, world, home, hostWorld, joinPeer, M.peerName, M.hostMode, hostCopy = nil, nil, nil, nil, nil, nil, nil, nil
-    firstSave, saveWatch, M.saveResult = false, nil, nil
+    firstSave, saveWatch, M.saveResult, afterSave, M.leaveResult = false, nil, nil, nil, nil
     guestWaiting, sendState, wasInMp, onTitleSince, sentName, sentSinceHello = false, nil, false, nil, nil, false
     followHost = false
     if M.onLeave then M.onLeave() end
@@ -856,6 +906,12 @@ function M.tick()
     if not sub then return end
     holdAutosave(true)
     checkSave(sub)
+    if afterSave and (not saveWatch or os.clock() - afterSave.at > LEAVE_SAVE_WAIT) then
+        local fn = afterSave.fn
+        afterSave = nil
+        fn()
+        return
+    end
 
     if role == "host" and guestWaiting and not sendState then
         guestWaiting = false
