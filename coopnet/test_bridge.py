@@ -16,12 +16,12 @@ class LossyLink(coopnet.UdpLink):
             super().send(data, reliable)
 
 
-def _pair(tmp_path, loss=0.0):
+def _pair(tmp_path, loss=0.0, port=47101):
     a_dir, b_dir = tmp_path / "a", tmp_path / "b"
     a_dir.mkdir()
     b_dir.mkdir()
-    a = coopnet.Bridge(str(a_dir), LossyLink(47101, "127.0.0.1:47102", loss), str(tmp_path / "save_a"))
-    b = coopnet.Bridge(str(b_dir), LossyLink(47102, "127.0.0.1:47101", loss), str(tmp_path / "save_b"))
+    a = coopnet.Bridge(str(a_dir), LossyLink(port, f"127.0.0.1:{port + 1}", loss), str(tmp_path / "save_a"))
+    b = coopnet.Bridge(str(b_dir), LossyLink(port + 1, f"127.0.0.1:{port}", loss), str(tmp_path / "save_b"))
     return a, b
 
 

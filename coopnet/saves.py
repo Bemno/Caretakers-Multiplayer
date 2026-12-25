@@ -22,6 +22,8 @@ CLIENT = "_klient"
 VAULT = ".vakt"
 TRASH = ".borttagna"
 BACKUPS = ".kopior"
+INDEX = "varldar.json"      # worlds.py
+INCOMING = ".kopia"         # copies.py
 STORE = "CoopWorlds"
 # The mod's periodic saves: Auto-<world>-<yyyymmdd>-<hhmmss> (lobby.lua).
 AUTO = re.compile(r"Auto-.+-\d{8}-\d{6}$")
@@ -207,7 +209,7 @@ class Saves:
         else:
             self.guard_check()
         # The client copy is not moved in: the guest has just received a new one.
-        _move_all(self.store, self.coop, skip=(VAULT, TRASH, BACKUPS, CLIENT + ".sav"))
+        _move_all(self.store, self.coop, skip=(VAULT, TRASH, BACKUPS, INDEX, INCOMING, CLIENT + ".sav"))
         self.in_session = True
 
     def _set_aside(self, path):

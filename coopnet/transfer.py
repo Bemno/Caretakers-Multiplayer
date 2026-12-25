@@ -10,7 +10,11 @@ RAW_CHUNK = 900
 
 
 def chunks(path, name):
-    data = open(path, "rb").read()
+    with open(path, "rb") as f:
+        return chunk_data(f.read(), name)
+
+
+def chunk_data(data, name):
     digest = hashlib.sha1(data).hexdigest()
     tid = uuid.uuid4().hex[:8]
     safe = os.path.basename(name.replace("\\", "/"))

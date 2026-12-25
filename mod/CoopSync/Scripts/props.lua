@@ -1215,6 +1215,13 @@ function M.watch(id, comp, own)
     watching[id] = { comp = comp, untilT = now() + WATCH_SECONDS, still = 0, own = own }
 end
 
+-- Carried by something other than the player (bear.lua): streamed for as long as this is called.
+function M.keepWatch(id, comp)
+    local w = watching[id]
+    if not w then return M.watch(id, comp, true) end
+    w.still, w.untilT = 0, now() + WATCH_SECONDS
+end
+
 -- Things the other game moves right now (drops.lua keeps their copies out of the recycler).
 function M.eachPeerMoved(fn)
     for _, rem in pairs(remote) do
@@ -2309,6 +2316,7 @@ function M.handle(msg)
         log("låda %s av den andras rygg, kopian syns igen", id)
     end
     local rem = remote[id]
+    if rem and not alive.of(rem.comp) then rem, remote[id] = nil, nil end
     if not rem and goneAt[id] and now() - goneAt[id] < 10 then return true end
     if not rem then
         local pc = findById(id)

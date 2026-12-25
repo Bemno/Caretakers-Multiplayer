@@ -69,6 +69,7 @@ local function scan()
     for _, a in ipairs((ok and found) or {}) do
         pcall(function()
             if not a:IsValid() or a:GetFullName():find("Default__", 1, true) then return end
+            if require("bear").isCompanion(a) then return end
             local addr = a:GetAddress()
             local active = tamed[addr] or (a:IsActorTickEnabled() and a.Controller and a.Controller:IsValid())
             if active and not hidden[addr] then fresh[keyOf(a)] = a end

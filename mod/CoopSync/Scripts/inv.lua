@@ -34,6 +34,27 @@ local function hostFilePath()
     return world and ("ue4ss/Mods/CoopSync/io/" .. ioName .. "/spelare_" .. world .. ".txt")
 end
 
+-- Our own player in this world whichever of us hosts it: written as guest and as host.
+local function personPath()
+    local id = lobby.worldId()
+    return id and ("ue4ss/Mods/CoopSync/io/" .. ioName .. "/person_" .. id .. ".txt")
+end
+
+local function copyFile(from, to, firstLine)
+    local src = io.open(from, "r")
+    local data = src and src:read("*a")
+    if src then src:close() end
+    if not data or data == "" then return end
+    local dst = io.open(to, "w")
+    if dst then dst:write(firstLine or "", data) dst:close() end
+end
+
+local function exists(path)
+    local f = path and io.open(path, "r")
+    if f then f:close() end
+    return f ~= nil
+end
+
 local includeVault = false
 local HOST_RESTORE_DELAY = 20
 local hostSeen, hostBroken
@@ -468,6 +489,21 @@ local function hostTick(now, p)
         if now - hostSeen < HOST_RESTORE_DELAY then return end
         restored = true
         lastSave = now
+        if lobby.foreign() then
+            includeVault = false
+            local own = personPath()
+            log("spelare: världen är den andras sparning, egna saker från %s", tostring(own))
+            local ok, err = pcall(restore, own, true)
+            if ok then
+                local okG, errG = pcall(giveStart, own)
+                if not okG then log("inventarie: startutrustning: %s", tostring(errG)) end
+                lobby.ownPlayer()
+            else
+                hostBroken = true
+                log("spelare-fel vid återställning, sparar inte över filen: %s", tostring(err))
+            end
+            return
+        end
         -- Without the vault: prog.lua refills it from the skills at load, so with it
         -- the count was never 0 and an emptied player was never put back (player
         -- reports 2026-12-07); 20 s later the empty player overwrote the copy.
@@ -496,6 +532,7 @@ local function hostTick(now, p)
     if not okD or dead then return end
     local ok, err = pcall(save, path, function() return bodyLine(p) end)
     if not ok then log("spelare-fel vid sparning: %s", tostring(err)) end
+    if ok and personPath() then copyFile(path, personPath(), "#start\n") end
 end
 
 -- Called on the mod tick once the world has settled (main.lua waits 30 s).
@@ -516,16 +553,17 @@ function M.tick(now)
     if not restored then
         restored = true
         local path = filePath()
+        if exists(personPath()) then path = personPath() end
         -- Joined another way than last time (LAN instead of Steam, a new address): the
         -- same host's file by its name (issue #4 point 2, 2026-12-05).
-        if not hasLines(path) and hasLines(namePath()) then
+        if path ~= personPath() and not hasLines(path) and hasLines(namePath()) then
             log("inventarie: inget sparat för %s, tar %s (samma värd och värld)", tostring(path), namePath())
             path = namePath()
         end
         -- Back as the guest in a copy of a world it hosted itself: its things are in
         -- its own host file for that world (user 2026-12-05, swapping host).
         local origin = lobby.ownOrigin()
-        if origin and not hasLines(path) then
+        if origin and path ~= personPath() and not hasLines(path) then
             local own = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/spelare_" .. origin .. ".txt"
             if hasLines(own) then
                 log("inventarie: förra värdens egna saker från %s", own)
@@ -546,16 +584,8 @@ function M.tick(now)
         pcall(backupOnce, filePath())
         local ok, err = pcall(save, filePath(), startGiven and "#start" or nil)
         if not ok then log("inventarie-fel vid sparning: %s", tostring(err)) end
-        local np = namePath()
-        if ok and np then
-            local src = io.open(filePath(), "r")
-            local data = src and src:read("*a")
-            if src then src:close() end
-            if data and data ~= "" then
-                local dst = io.open(np, "w")
-                if dst then dst:write(data) dst:close() end
-            end
-        end
+        if ok and namePath() then copyFile(filePath(), namePath()) end
+        if ok and personPath() then copyFile(filePath(), personPath()) end
     end
 end
 

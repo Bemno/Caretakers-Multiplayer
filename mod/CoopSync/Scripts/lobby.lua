@@ -49,6 +49,11 @@ local hostSaved = false          -- guest: the host saved (hsaved), save too
 local hostCopy
 local function namePart(n) return ((n or ""):gsub("[%c\\/:*?\"<>|%.%s]", "_")) end
 local function copyPrefix(n) local p = namePart(n) return (p ~= "" and p or "Host") .. "-" end
+-- The world's id (coopnet/worlds.py), the same on both computers whatever the slot is
+-- called there. foreign: the loaded save is the host's own file, so the player in it is
+-- the other one until inv.lua has put our things back. freshSlot: a slot that held
+-- something else until this world was saved there.
+local worldId, foreign, freshSlot = nil, false, nil
 local guestWaiting, sendState = false, nil   -- host: nil | "saving" | "sending"
 local sentSinceHello = false   -- host: the guest that said hello already has a world
 local saveRequestedAt = 0
@@ -77,7 +82,7 @@ local wasInMp, onTitleSince = false, nil
 -- host's next world comes over the usual join. Loading it inside the old
 -- world crashed the guest (2026-11-17), so the way goes through the title.
 local moveSent = false          -- host: told the guest about this departure
-local followHost = false        -- guest: the host left, follow once settled
+local followHost = false        -- guest: the host left, follow once settled ("exit": to the menu, not back in)
 local FOLLOW_AFTER = 10         -- s in the world before the guest leaves it
 -- A world being loaded from the title screen: the title shows ("Empty") for
 -- the whole load, and the session must not count as over meanwhile.
@@ -160,6 +165,11 @@ function M.displayName(name)
     local d, t = name:match("(%d%d%d%d%d%d%d%d)%-(%d%d%d%d%d%d)$")
     local when = string.format("%s-%s-%s %s:%s", d:sub(1, 4), d:sub(5, 6), d:sub(7, 8), t:sub(1, 2), t:sub(3, 4))
     return T("autosave_entry", M.displayName(originOf(name)), when)
+end
+
+-- "2026-12-25 10:11 · Host": when a world was saved, and by which role here.
+function M.savedLine(w)
+    return os.date("%Y-%m-%d %H:%M", w.time or 0) .. "  ·  " .. T(w.role == "guest" and "role_guest" or "role_host")
 end
 
 -- Newest first, from coopnet's list.
@@ -284,9 +294,14 @@ end
 -- without the guard and not found (2026-11-30). The question is repeated.
 local GUARD_WAIT, GUARD_ASK_AGAIN = 30, 3
 local guardReady, guardAskedAt, guardLastAsk = false, nil, 0
-local function askGuard()
-    guardReady, guardAskedAt, guardLastAsk = false, os.time(), os.time()
+local function sendGuard()
+    guardLastAsk = os.time()
+    M.refresh()          -- whose save the world is must be known when it loads
     net.send("save", "guard", "on")
+end
+local function askGuard()
+    guardReady, guardAskedAt = false, os.time()
+    sendGuard()
 end
 
 -- The other role in the same game run crashed the game as soon as the new guest's
@@ -395,6 +410,9 @@ function M.ownOrigin()
     if hostWorld:sub(1, #p) == p and #hostWorld > #p then return hostWorld:sub(#p + 1) end
 end
 function M.hostCopy() return hostCopy end
+function M.worldId() return worldId end
+function M.foreign() return foreign end
+function M.ownPlayer() foreign = false end
 -- The same host's world by its player name: the key above follows the way in (Steam
 -- id, LAN address, which changes), and a friend coming back another way started empty.
 function M.guestNameKey()
@@ -527,6 +545,7 @@ function M.newWorld(name, mode)
     end)
     log("ny värld %s: %s", name, tostring(res))
     if res then creatingUntil = os.time() + CREATE_SECONDS end
+    worldId, foreign, freshSlot = nil, false, name
     -- The first periodic save writes Coop/<name>.sav.
     lastSave = -SAVE_EVERY
     firstSave = true
@@ -539,6 +558,7 @@ local function requestSave(sub, name, why)
     local ok, res = pcall(function() return sub:RequestSaveGame(slot) end)
     log("sparar %s%s: %s", slot, why, tostring(res))
     if ok and res then
+        if originOf(name):lower() ~= home:lower() then freshSlot = originOf(name) end
         saveWatch = { slot = slot, name = name, at = os.clock(), tries = 1, menu = why == " (meny)", since = okT and since or 1e9 }
     end
     return ok and res
@@ -594,6 +614,13 @@ function M.saveThen(fn)
     if M.leaveSave() then afterSave = { fn = fn, at = os.clock() } else fn() end
 end
 
+-- coopnet notes which world the save holds and sends it to the guest.
+local function announce(name)
+    local fresh = freshSlot == originOf(name)
+    if fresh then freshSlot = nil end
+    net.send("save", "copy", name, foreign and 0 or 1, fresh and 1 or 0)
+end
+
 -- Done when the game has no save pending and has saved since the request;
 -- otherwise asked again, and in the end reported as failed.
 local function checkSave(sub)
@@ -605,6 +632,7 @@ local function checkSave(sub)
     if okP and not pending and okT and since < waited + 0.5 and since < w.since then
         saveWatch = nil
         log("sparat %s efter %.1f s", w.slot, waited - since)
+        announce(w.name)
         if w.menu then M.saveResult = "saved" end
         if w.leave then M.leaveResult = "saved" end
         if M.isAuto(w.name) then net.send("save", "prune", AUTOSAVES) end
@@ -707,6 +735,7 @@ function M.join(peer)
     -- On the test bench a friend's id is udp:<port>; the link is fixed there.
     if tostring(peer):match("^udp") then peer = "udp" end
     role = "guest"
+    worldId, foreign, freshSlot = nil, false, nil
     setWorld(CLIENT)
     setRole("guest")
     joining, lastHello, joinPeer = true, 0, peer
@@ -721,6 +750,7 @@ local function hostSend()
     -- guest's new world does not know (issue #4 point 5, 2026-12-05).
     if M.onSendWorld then pcall(M.onSendWorld) end
     net.send("worldname", home)
+    announce(sendName)
     net.send("sendfile", path, CLIENT .. ".sav")
     sendState, sentSinceHello = "sending", true
     log("skickar världen %s till gästen", path)
@@ -758,13 +788,17 @@ end
 local function leave()
     log("multiplayer slut: vakten av, roll %s nollställd", tostring(role))
     holdAutosave(false)
-    if role == "host" then net.send("hostbye") end
+    if role == "host" then
+        if saveWatch then announce(saveWatch.name) end
+        net.send("hostbye")
+    end
     net.send("save", "guard", "off")
     net.send("steam", "leave")
     role, world, home, hostWorld, joinPeer, M.peerName, M.hostMode, hostCopy = nil, nil, nil, nil, nil, nil, nil, nil
     firstSave, saveWatch, M.saveResult, afterSave, M.leaveResult = false, nil, nil, nil, nil
     guestWaiting, sendState, wasInMp, onTitleSince, sentName, sentSinceHello = false, nil, false, nil, nil, false
     followHost = false
+    worldId, foreign, freshSlot = nil, false, nil
     if M.onLeave then M.onLeave() end
     if rejoinPeer then
         local p = rejoinPeer
@@ -847,16 +881,23 @@ function M.tick()
     if level == MAP then
         moveSent = false
     elseif role == "host" and wasInMp and not moveSent and not traveling then
-        -- Left the world: the guest follows wherever the host goes next.
+        -- Another world picked in the Esc menu: the guest follows. Out to the menu: the
+        -- guest's session ends too (user 2026-12-25; it used to wait there for the host).
         moveSent = true
-        net.send("hostmove")
-        log("värden lämnar världen: gästen följer med")
+        local toWorld = pendingLoad or pendingNew
+        net.send(toWorld and "hostmove" or "hostexit")
+        log("värden lämnar världen: gästen %s", toWorld and "följer med" or "går till menyn")
     end
     if followHost and role == "guest" and level == MAP and inWorldSince and os.time() - inWorldSince > FOLLOW_AFTER then
+        if followHost == "exit" then
+            log("värden avslutade: till huvudmenyn")
+            status("host_lost_title")
+        else
+            log("följer värden: till titelskärmen och ansluter igen")
+            M.rejoinFromTitle()
+            status("joining")
+        end
         followHost = false
-        log("följer värden: till titelskärmen och ansluter igen")
-        M.rejoinFromTitle()
-        status("joining")
         pcall(function() require("props").pause() require("drops").pause() end)
         pcall(function() UEHelpers.GetGameInstance():GotoInitialState() end)
     end
@@ -869,8 +910,7 @@ function M.tick()
     local guardWait = pendingLoad and pendingLoad ~= "Coop/" .. CLIENT and not guardReady
         and guardAskedAt and os.time() - guardAskedAt < GUARD_WAIT
     if guardWait and os.time() - guardLastAsk >= GUARD_ASK_AGAIN then
-        guardLastAsk = os.time()
-        net.send("save", "guard", "on")
+        sendGuard()
     end
     if pendingNew and level == "Empty" then
         local name = pendingNew
@@ -881,7 +921,14 @@ function M.tick()
         if not guardReady and pendingLoad ~= "Coop/" .. CLIENT then log("vakten svarade inte, laddar ändå") end
         local slot = pendingLoad
         pendingLoad = nil
-        if role == "host" then setWorld(slot:match("^Coop/(.+)$") or world) end
+        if role == "host" then
+            setWorld(slot:match("^Coop/(.+)$") or world)
+            worldId, foreign, freshSlot = nil, false, nil
+            for _, w in ipairs(M.worlds) do
+                if w.name == world then worldId, foreign = w.id, w.role == "guest" end
+            end
+            log("värld %s: id %s, %s", tostring(world), tostring(worldId), foreign and "värdens kopia" or "egen")
+        end
         loadSlot(slot)
     end
     if level == MAP then
@@ -946,7 +993,8 @@ function M.tick()
             requestSave(sub, nextSaveName(), "")
             net.send("hsaved", M.playerName or "", home or "")
         else
-            local slot = hostCopy or CLIENT
+            -- A host that sends its own save needs no copy made here.
+            local slot = not worldId and hostCopy or CLIENT
             local ok, res = pcall(function() return sub:RequestSaveGame("Coop/" .. slot) end)
             log("sparar Coop/%s: %s", slot, ok and tostring(res) or tostring(res))
         end
@@ -989,6 +1037,12 @@ function M.handle(msg)
             log("värden byter värld")
         end
         return true
+    elseif kind == "hostexit" then
+        if role == "guest" and not joining then
+            followHost = "exit"
+            log("värden lämnade till menyn")
+        end
+        return true
     elseif kind == "pname" then
         M.peerName = msg[3] ~= "" and msg[3] or M.peerName
         return true
@@ -1023,7 +1077,18 @@ function M.handle(msg)
         return true
     elseif kind == "save" then
         local what = msg[3]
-        if what == "world" then M.worlds[#M.worlds + 1] = { name = msg[4], time = tonumber(msg[5]) }
+        if what == "world" then M.worlds[#M.worlds + 1] = { name = msg[4], time = tonumber(msg[5]), id = msg[6] ~= "" and msg[6] or nil, role = msg[7] }
+        elseif what == "worldid" then
+            if role and worldId ~= msg[4] then
+                worldId = msg[4]
+                log("världens id %s", worldId)
+            end
+        elseif what == "copied" then
+            local kept = msg[6] ~= "" and msg[6] or nil
+            log("värdens värld sparad här som %s (%s, undanlagd %s)", msg[4], msg[5], tostring(kept))
+            if kept then require("notice").worldKept(kept)
+            elseif msg[5] == "new" then require("notice").worldCopied(M.displayName(msg[4])) end
+            M.refresh()
         elseif what == "sp" then M.spSlots[#M.spSlots + 1] = { index = tonumber(msg[4]), time = tonumber(msg[5]) }
         elseif what == "imported" then
             status("imported", msg[4])

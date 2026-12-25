@@ -2035,6 +2035,8 @@ end
 
 local function onFrame(fromHook)
     if fromHook then frameHookAt = now() elseif now() - frameHookAt < 0.5 then return end
+    -- Without the hook the world may be gone before the tick has seen it and reset the modules.
+    if not fromHook and M.levelName() ~= "VoyageWorld2" then return end
     local t = now()
     if t == lastFrame then return end
     local dt = t - lastFrame

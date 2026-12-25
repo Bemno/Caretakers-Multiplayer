@@ -460,6 +460,19 @@ def test_dump_after_normal_close_is_not_a_crash(tmp_path):
     assert info["crashed"] is True and info["exit_crash"] is False
 
 
+def test_closed_from_outside_after_normal_close_is_not_a_crash(tmp_path):
+    p = _game(tmp_path, "one")
+    code = report.CLOSED_FROM_OUTSIDE
+    assert report.snapshot(p, p.last_dir, time.time() - 60, exit_code=code)["crashed"] is True
+    with open(p.ue4ss_log, "a") as f:
+        f.write("[..] Event loop end\n")
+    info = report.snapshot(p, p.last_dir, time.time() - 60, exit_code=code)
+    assert info["crashed"] is False and info["exit_code"] == code
+    assert report.snapshot(p, p.last_dir, time.time() - 60, exit_code=0xC0000005)["crashed"] is True
+    open(os.path.join(p.ue4ss_dir, "crash_close.dmp"), "w").write("x")
+    assert report.snapshot(p, p.last_dir, time.time() - 60, exit_code=code)["crashed"] is True
+
+
 def test_dump_without_normal_close_is_a_crash(tmp_path):
     p = _game(tmp_path, "one")
     _age(p.ue4ss_log, 2)

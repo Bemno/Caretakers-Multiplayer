@@ -203,6 +203,11 @@ function M.active() return ready and not broken end
 
 -- quests.lua: another player did a mission step the game keeps open here.
 function M.questStep(name) add("ntc_queststep", name) end
+-- lobby.lua: the host's world was saved on the guest's computer too. It comes while the
+-- guest still loads the world, so it waits until notes can show.
+local arrival
+function M.worldCopied(name) arrival = { "ntc_worldcopied", name } end
+function M.worldKept(name) arrival = { "ntc_worldkept", name } end
 
 
 -- Every tick. inWorld: settled in the world (main.lua); notes only then.
@@ -215,6 +220,10 @@ function M.tick(now, inWorld)
         if not ok then log.debug("notice: hide: %s", tostring(err)) end
     end
     if not ready then queue, waitSince, pendingSmall = {}, nil, nil return end
+    if arrival then
+        add(arrival[1], arrival[2])
+        arrival = nil
+    end
     -- A player note comes first: the small one gives way.
     if current and small and #queue > 0 then
         current, small = nil, false

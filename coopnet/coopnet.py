@@ -15,6 +15,7 @@ import zipfile
 
 from collections import deque
 
+import copies
 import keys
 import modpack
 import report
@@ -31,6 +32,7 @@ CHUNKS_PER_LOOP = 200
 # goes as fast as the acknowledgements come back, so Steam's higher send rate
 # (steam.SEND_RATE_MIN) does not flood a slow uplink (meigrafd's fork, 0.3.32).
 IN_FLIGHT = 128
+LEAVE_WAIT = 60.0       # s at most that the last copy of the world may hold the session open
 DISK_FULL = (112, 39)   # Windows: ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
 KEYS_EVERY = 0.01       # polling every key of the keyboard, not at the loop's 2 ms
 # The io files grew without end (40 MB in 15 minutes, GitHub #20). A reader
@@ -255,9 +257,10 @@ class NoSteamLink:
 class Outgoing:
     """One file being sent; chunks are resent until the peer acks them."""
 
-    def __init__(self, path, name):
-        self.lines = transfer.chunks(path, name)
+    def __init__(self, path, name, data=None):
+        self.lines = transfer.chunks(path, name) if data is None else transfer.chunk_data(data, name)
         self.name = name
+        self.window = None      # chunks in flight, IN_FLIGHT unless set
         self.tid, _, self.n = transfer.parse(self.lines[0])
         self.sent_at = {}
         # The chunks still to send or confirm, rotated instead of rescanned: with
@@ -270,11 +273,11 @@ class Outgoing:
     def due(self, now, limit):
         """(index, line) pairs that are due now, at most `limit` of them looked at."""
         out, q = [], self.queue
-        looks = 0
+        looks, limit = 0, min(limit, len(q))    # one lap: a file of a few chunks went out over and over
         for i, at in list(self.in_flight.items()):
             if now - at >= RESEND_AFTER:
                 del self.in_flight[i]
-        while q and looks < limit and len(self.in_flight) + len(out) < IN_FLIGHT:
+        while q and looks < limit and len(self.in_flight) + len(out) < (self.window or IN_FLIGHT):
             i = q.popleft()
             looks += 1
             if self.lines[i] is None:
@@ -321,6 +324,8 @@ class Bridge:
         self.guarding = False
         self.last_guard = 0.0
         self.outgoing = []
+        self.copies = copies.Copies(self)
+        self.leave_by = None    # the session is over, but a copy of the world is on its way
         self.reported = {}
         self.sent = self.received = 0
         # The mod's menu buttons swallow clicks before the game sees them, so
@@ -335,6 +340,9 @@ class Bridge:
         kinds = {"SteamLink": "steam", "LanLink": "lan", "UdpLink": "udp", "NoSteamLink": "none"}
         self.reporter = report.Sender(report.load_webhook(), report.Paths(io_dir, os.environ.get("LOCALAPPDATA", "")), time.time(),
                                       transport=lambda: kinds.get(type(self.game).__name__, type(self.game).__name__))
+
+    def send_data(self, data, name):
+        self.outgoing.append(Outgoing(None, name, data))
 
     def to_lua(self, lines):
         with open(self.in_path, "ab") as f:
@@ -400,6 +408,8 @@ class Bridge:
     def control(self, args):
         """steam|<seq>|<cmd>|... from Lua; returns lines for Lua."""
         link, cmd = self.link, args[0]
+        if cmd in ("join", "lanhost") and self.leave_by:
+            self.leave()
         # The multiplayer window's Host tab shows the LAN address to give a friend.
         if cmd == "lanip":
             return [f"steam|0|lanip|{','.join(lan_addresses())}"]
@@ -420,12 +430,7 @@ class Bridge:
             self.game = self.lan
             return []
         if cmd == "leave":
-            if self.lan:
-                self.lan.leave()
-            # The bench's UDP peer is fixed; Steam's is whoever comes next.
-            if not isinstance(link, UdpLink) and hasattr(link, "peer"):
-                link.peer = None
-            self.game = link
+            self.end_session()
             return []
         if cmd == "join" and self.game is self.lan:
             self.game = link
@@ -477,10 +482,37 @@ class Bridge:
             return out
         return [f"steam|0|error|okänt kommando {cmd}"]
 
+    def end_session(self):
+        now = time.monotonic()
+        self.copies.leaving(now)
+        self.leave_by = now + LEAVE_WAIT
+        self.leave_when_done(now)
+
+    def leave_when_done(self, now):
+        if self.leave_by and (now >= self.leave_by or not self.copies.busy(now)):
+            self.leave()
+
+    def leave(self):
+        self.leave_by = None
+        self.copies.reset()
+        if self.lan:
+            self.lan.leave()
+        # The bench's UDP peer is fixed; Steam's is whoever comes next.
+        if not isinstance(self.link, UdpLink) and hasattr(self.link, "peer"):
+            self.link.peer = None
+        self.game = self.link
+
     def save_command(self, args):
         cmd = args[0]
         if cmd == "list":
-            return [f"save|0|world|{n}|{int(t)}" for n, t in self.saves.worlds()] + ["save|0|listdone"]
+            return [f"save|0|world|{n}|{int(t)}|{wid}|{role}" for n, t, wid, role in self.copies.worlds.listing()] + ["save|0|listdone"]
+        if cmd == "copy":
+            # save|copy|<world>|<1: our own player is in it>|<1: the slot held another world>
+            try:
+                return [f"save|0|worldid|{self.copies.saved(args[1], args[2] == '1', args[3] == '1')}"]
+            except OSError as e:
+                print(f"coopnet: {args[1]} gick inte att läsa för kopian: {e}", flush=True)
+                return []
         if cmd == "splist":
             return [f"save|0|sp|{n}|{int(t)}" for n, t in self.saves.sp_slots()] + ["save|0|spdone"]
         if cmd == "import":
@@ -491,23 +523,30 @@ class Bridge:
         if cmd == "delete":
             try:
                 self.saves.delete(args[1])
+                self.copies.worlds.removed(args[1])
                 return [f"save|0|deleted|{args[1]}"]
             except (OSError, ValueError) as e:
                 return [f"save|0|error|{e}"]
         if cmd == "prune":
             try:
-                return [f"save|0|pruned|{n}" for n in self.saves.prune_autosaves(int(args[1]))]
+                gone = self.saves.prune_autosaves(int(args[1]))
+                for n in gone:
+                    self.copies.worlds.removed(n)
+                return [f"save|0|pruned|{n}" for n in gone]
             except (OSError, ValueError) as e:
                 return [f"save|0|error|{e}"]
         if cmd == "rename":
             try:
                 self.saves.rename(args[1], args[2])
+                self.copies.worlds.renamed(args[1], args[2].strip())
                 return [f"save|0|renamed|{args[1]}|{args[2].strip()}"]
             except (OSError, ValueError) as e:
                 return [f"save|0|error|{e}"]
         if cmd == "guard":
             self.guarding = args[1] == "on"
             if self.guarding:
+                if self.leave_by:
+                    self.leave()
                 try:
                     self.saves.guard_on()
                 except OSError as e:
@@ -620,6 +659,9 @@ class Bridge:
             name = parts[5].decode("utf-8", "replace") if len(parts) == 7 else ""
             is_mods = name.lower().startswith(modpack.PREFIX)
             self.game.send(f"fileack|{tid}|{i}".encode())
+            if name == copies.NAME:
+                lua_lines.extend(l.encode("utf-8") for l in self.copies.feed(pkt, time.monotonic()))
+                return
             if is_mods and self.rx_mods is None:
                 # No yes from the guest: acknowledge so the host stops
                 # resending, and write nothing.
@@ -639,6 +681,8 @@ class Bridge:
                 return
             if done:
                 self.reported.pop(tid, None)
+                if os.path.basename(done) == saves.CLIENT + ".sav":
+                    self.copies.joined(done)
                 lua_lines.append(f"savefile|0|{done}".encode("utf-8"))
                 print(f"coopnet: tog emot {done}", flush=True)
                 return
@@ -655,7 +699,16 @@ class Bridge:
             for o in self.outgoing:
                 if o.tid == tid:
                     o.ack(int(i))
+                    if o.name == copies.NAME:
+                        self.copies.heard = time.monotonic()
             return
+        if pkt.startswith(b"copyask|"):
+            self.copies.asked(pkt)
+            return
+        if self.leave_by:
+            return
+        if pkt.startswith(b"hello|"):
+            self.copies.wanted = False      # until this guest asks
         if b"\n" in pkt or b"\r" in pkt:
             print(f"coopnet: rad med radbrytning från nätet kastad: {pkt[:60]!r}", flush=True)
             return
@@ -668,8 +721,11 @@ class Bridge:
             if o.done():
                 self.outgoing.remove(o)
                 self.reported.pop(o.tid, None)
-                lua_lines.append(f"filesent|0|{o.name}".encode("utf-8"))
+                if o.name != copies.NAME:
+                    lua_lines.append(f"filesent|0|{o.name}".encode("utf-8"))
                 continue
+            if o.name == copies.NAME:
+                o.window = None if self.leave_by else copies.SLOWLY
             if budget <= 0:
                 return
             for i, line in o.due(now, budget):
@@ -689,13 +745,18 @@ class Bridge:
         if self.game is not self.link:
             self.link.receive()  # Steam's channel 0 is drained, not used
         for pkt in self.game.receive():
-            self.from_peer(pkt, lua_lines)
+            try:
+                self.from_peer(pkt, lua_lines)
+            except (OSError, ValueError, IndexError) as e:
+                print(f"coopnet: rad från nätet hoppades över ({e}): {pkt[:60]!r}", flush=True)
+        self.copies.tick(now)
         for sender, data in self.link.receive_q():
             packets, lines = self.social.incoming(sender, data)
             for to_id, reply in packets:
                 self.link.send_q(to_id, reply)
             lua_lines.extend(line.encode("utf-8") for line in lines)
         self.pump_files(now, lua_lines)
+        self.leave_when_done(now)
         self.check_guard(now, lua_lines)
         down = self.mouse_down()
         if down != self.mouse_was:
@@ -717,6 +778,21 @@ class Bridge:
         if lua_lines:
             self.to_lua(lua_lines)
         self.link.tick()
+
+
+def finish_copies(bridge, game_back):
+    """The game has closed: the last copy of the world still goes over, unless a game is
+    started again, which needs a coopnet of its own."""
+    bridge.guarding = False
+    bridge.end_session()
+    looked = time.monotonic()
+    while bridge.leave_by:
+        bridge.step()
+        if time.monotonic() - looked > 2:
+            looked = time.monotonic()
+            if game_back():
+                return
+        time.sleep(0.002)
 
 
 def main():
@@ -811,6 +887,7 @@ def main():
                 except OSError as e:
                     print(f"coopnet: sessionen gick inte att spara: {e}", flush=True)
                 bridge.saves.recover_leftover()
+                finish_copies(bridge, lambda: args.watchgame and find_game_pid() is not None)
                 # A game started again meanwhile needs a coopnet of its own.
                 release_dir(claim)
                 r.wait(60)

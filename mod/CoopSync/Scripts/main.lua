@@ -1108,6 +1108,10 @@ local function handle(msg)
         if msg[1] ~= "pos" and #early < EARLY_MAX then early[#early + 1] = msg end
         return
     end
+    -- The host has left its world: what the guest sent while the title screen loaded is
+    -- about things the game has freed. The battery it carried was moved, and the host's
+    -- game crashed (report 2026-12-24, bench 2026-12-25).
+    if curLevel ~= "VoyageWorld2" then return end
     -- Positions, pings and pongs are what the two games send most (30 positions a
     -- second), and they used to be looked for only after 28 module handlers had
     -- been asked. No module handles these three kinds.
@@ -1154,7 +1158,7 @@ local function handle(msg)
         end
         return
     end
-    if doors.handle(msg) or ladders.handle(msg) or questworld.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg, puppet) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or voice.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) or placed.handle(msg) or require("fornet").handle(msg) then return end
+    if doors.handle(msg) or ladders.handle(msg) or questworld.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg, puppet) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or require("bear").handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or voice.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) or placed.handle(msg) or require("fornet").handle(msg) then return end
 end
 
 local sectionCost, sectionAt = {}, os.time()
@@ -1175,7 +1179,7 @@ end
 -- is stuck, flush will never finish" (a drop of unloaded loot). There only
 -- the timing-critical kinds are handled; the rest wait for the tick, which
 -- UE4SS runs at the top of the engine tick.
-local FRAME_KINDS = { pos = true, prop = true, boat = true, bctl = true, npc = true, doorpos = true, veh = true, ping = true, pong = true }
+local FRAME_KINDS = { pos = true, prop = true, boat = true, bctl = true, npc = true, bear = true, doorpos = true, veh = true, ping = true, pong = true }
 local backlog = {}
 local NET_BUDGET = 6
 
@@ -1253,6 +1257,7 @@ local worldModules = {
     { "ocean", function() return ocean.tick() end, "hav-fel" },
     { "anim", function() return anim.load() end, "anim-fel" },
     { "npc", function() return npc.tick() end, "npc-fel" },
+    { "bear", function() return require("bear").tick() end, "björn-fel" },
     { "swarms", function() return swarms.tick() end, "svärm-fel" },
     { "boxes", function() return boxes.tick() end, "lådor-fel" },
     { "machines", function() return machines.tick() end, "maskin-fel" },
@@ -1316,7 +1321,9 @@ local function tick()
     -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
     -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
     if level == "Empty" then lastPosSent, posOffset, jitterPeak, posRelaxedAt = -100, nil, 0, nil posGap.lastRecv, posGap.lastSt = nil, nil end
-    if level == "Empty" then worldSince = nil posReady, posBuf = false, {} death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() require("deckcarry").reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() voice.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() placed.reset() require("fornet").reset() hostlost.reset() require("alone").reset() return end
+    -- Freed with its world, but still held here and asked every frame on the title screen.
+    if level == "Empty" then puppet, target, PP.helper, puppetOn, puppetPlaced = nil, nil, nil, false, nil end
+    if level == "Empty" then worldSince = nil posReady, posBuf = false, {} death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() require("bear").reset() require("deckcarry").reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() voice.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() placed.reset() require("fornet").reset() hostlost.reset() require("alone").reset() return end
     worldSince = worldSince or realTime()
     updateSettle()
     timed("rapportnot", reportstate.tick)
@@ -1424,13 +1431,14 @@ local function setRole(r)
         if posReady and realTime() - lastPosSent >= POS_INTERVAL then timed("pos", sendOwnPosition) end
         placePuppet()
         animateFrame()
-    end) boat.addFrame(npc.frame) boat.addFrame(props.frame) boat.addFrame(vehicles.frame) boat.addFrame(power.frame) boat.addFrame(require("deckcarry").frame) boat.addFrame(machines.frame) end
+    end) boat.addFrame(npc.frame) boat.addFrame(require("bear").frame) boat.addFrame(props.frame) boat.addFrame(vehicles.frame) boat.addFrame(power.frame) boat.addFrame(require("deckcarry").frame) boat.addFrame(machines.frame) end
     require("deckcarry").init(log, realTime, boat, props, npc)
     weather.init(net, log, localPC, realTime, props, console, r == "host")
     ocean.init(net, log, localPC, realTime, props, r == "host")
     swarms.init(net, log, localPC, realTime, r == "host", function() return puppet end)
     doors.host = r == "host"
     npc.init(net, log, localPC, realTime, console, r == "host")
+    require("bear").init(net, log, localPC, realTime, props, lobby, r == "host", ioName)
     boxes.init(net, log, localPC, realTime, props, r == "host")
     machines.init(net, log, localPC, realTime, props, boxes, r == "host")
     drops.machines = machines
@@ -1443,12 +1451,13 @@ grafik.init(log, cmdline)
 require("options").init(net, log, ioName)
 require("modsync").init(net, log)
 lobby.init(net, log, levelName, setRole, ioName)
+boat.levelName = levelName
 require("modsync").onReady = function() lobby.guestReadyNow() end
 require("modsync").onDone = function() pcall(lobby.cancelJoin) end
 -- Back on the title screen after a session: the sync stops (a guest role left
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
 lobby.onLeave = function() role = nil grafik.leave() mods.setRole(nil) require("options").forgetHost() require("modsync").forget() end
-lobby.onSendWorld = function() props.peerJoined() power.reset() boat.peerJoined() machines.peerJoined() end
+lobby.onSendWorld = function() require("bear").peerJoined() props.peerJoined() power.reset() boat.peerJoined() machines.peerJoined() end
 -- A boat jump drags every cable on it: they are held still for a moment.
 boat.onJump = function() pcall(power.boatJump) end
 friends.init(net, log, lobby, ioName)

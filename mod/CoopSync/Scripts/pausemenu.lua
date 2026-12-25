@@ -111,8 +111,12 @@ end
 
 local function slotTime(n)
     for _, w in ipairs(lobby.worlds) do
-        if w.name:lower() == ("slot" .. n) and w.time then return os.date("%Y-%m-%d %H:%M", w.time) end
+        if w.name:lower() == ("slot" .. n) and w.time then return lobby.savedLine(w) end
     end
+end
+local function slotLabel(n)
+    local saved = slotTime(n)
+    return saved and T("slot_name", n) .. "\n" .. saved or T("slot", n, T("empty"))
 end
 
 -- Save… until a save is asked for, then how it went for a few seconds.
@@ -132,7 +136,7 @@ local function labelOf(action)
     if action == "autos" then return T("autosaves") end
     if action == "noautos" then return T("no_autosaves") end
     local into = tonumber(action:match("^s:(%d+)$"))
-    if into then return T("slot", into, slotTime(into) or T("empty")) end
+    if into then return slotLabel(into) end
     if action == "back" then return T("back") end
     if action == "options" then return T("mp_options") end
     local opt = action:match("^o:(.+)$")
@@ -144,10 +148,7 @@ local function labelOf(action)
     local name = action:match("^w:(.*)$") or action
     local n = tonumber(name:match("^[Ss]lot(%d+)$"))
     if not n then return lobby.displayName(name) end
-    for _, w in ipairs(lobby.worlds) do
-        if w.name == name and w.time then return T("slot", n, os.date("%Y-%m-%d %H:%M", w.time)) end
-    end
-    return "Slot " .. n
+    return slotLabel(n)
 end
 
 -- Buttons the mod made earlier are taken out first, so a menu the game opens

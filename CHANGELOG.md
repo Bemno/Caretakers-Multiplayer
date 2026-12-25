@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.93 — 2026-12-25
+
+Both players now have the world on their own computer, so either of you can host it next time. Still a beta for 2 players; feedback is very welcome.
+
+- When the host saves, the same world is saved for the guest too, in the same slot. A new world gets a new slot, and another world the guest already has there is never overwritten. Both players need this version
+- To swap host: both close the game, the other player hosts the world and you join. Each keeps their own things
+- If you both played the same world separately, the host's version takes the slot and the guest's own version is kept under Other worlds
+- Slots show the date and time of the last save, and whether you were host or guest
+- When the host exits to the menu, the guest goes to the main menu too instead of trying to join again
+- The bear (Teddy) works for both players: each has their own, and the other player sees it. After swapping host, the bears may not remember whose they are
+- Fix: the host's game could crash when leaving the world while the guest carried something
+- Fix: closing the UE4SS console window on exit is no longer reported as a crash
+
 ## 0.2.92 — 2026-12-24
 
 Leaving without saving no longer loses what you played, and cables that came loose after loading are plugged in again. Still a beta for 2 players; feedback is very welcome.

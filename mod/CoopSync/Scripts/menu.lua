@@ -356,7 +356,7 @@ local function chosenSlot()
 end
 local function slotText(i)
     local w = slotWorld(i)
-    return T("slot", i, w and stamp(w.time) or T("new_world"))
+    return w and T("slot_name", i) .. "\n" .. lobby.savedLine(w) or T("slot", i, T("new_world"))
 end
 
 local function openTab(p)
@@ -569,7 +569,7 @@ local function entries()
             local w = slotWorld(i)
             if w then
                 local wn = w.name
-                add(T("slot", i, stamp(w.time)), function() selected, worldBack = wn, "manage" page = "world" end, "help_slot")
+                add(slotText(i), function() selected, worldBack = wn, "manage" page = "world" end, "help_slot")
             end
         end
         if #lobby.autosaves() > 0 then add(T("autosaves"), go("autos"), "help_autosaves") end
@@ -655,7 +655,7 @@ local function entries()
         for _, w in ipairs(lobby.worlds) do
             if not slotOf(w.name) and not lobby.isAuto(w.name) and shown < MAX_LIST * 2 then
                 shown = shown + 1
-                add(w.name .. "  (" .. stamp(w.time) .. ")", function() selected, worldBack = w.name, "archive" page = "world" end, "help_slot")
+                add(w.name .. "\n" .. lobby.savedLine(w), function() selected, worldBack = w.name, "archive" page = "world" end, "help_slot")
             end
         end
         if shown == 0 then add(T("no_worlds"), false) end
