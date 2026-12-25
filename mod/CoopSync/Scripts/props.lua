@@ -32,6 +32,11 @@ end
 
 local net, log, localPC, now
 local held, heldId = nil, nil
+-- Objects kept from one tick to the next are holds (native.hold): the game frees a
+-- thing in between and IsValid still says true on what lies there afterwards; GetOwner
+-- on it ended in an access violation past every pcall (report 20261225-144000-4477).
+local heldHold = nil
+local kept, keptBox = native.heldFields("comp", "owner"), native.heldFields("actor", "root")
 local hiddenOnBack = {}   -- wired id -> true: the other player carries it on the back
 local HELD_INTERVAL = 1 / 30
 local lastHeldSent = -100
@@ -67,8 +72,9 @@ end
 -- Persistent components are looked up on demand. NotifyOnNewObject is not used
 -- here: thousands of them are created on the streaming thread, and entering Lua
 -- from there while the game thread runs the mod crashes UE4SS.
-local persistComps, byId, lastScan = {}, {}, -100
-local indexed = {}          -- component address -> true once in byId
+local persistComps, byId, lastScan = {}, native.heldMap(), -100
+local indexed = {}          -- component address -> its raw id once in byId
+local indexedAs = {}        -- component address -> the id it is in byId under
 
 local function scanPersistent()
     if now() - lastScan < 2 then return false end
@@ -138,7 +144,7 @@ local DOOR_CLASS = "/Game/Blueprints/Modules/Utility/Door/BP_DoorBase.BP_DoorBas
 -- Both games start from the same save, so they hand out the same new save
 -- ids: the guest's copy of one host drop got the id of another host drop, and
 -- the scan below let it answer for that one (2026-11-15). Paired ids win.
-local aliased = {}          -- peer id -> our component
+local aliased = native.heldMap()   -- peer id -> our component
 local pairedLocal = {}      -- our ids that are copies of a peer object
 
 -- Things made during the session carry their maker on the wire: "h<id>" was
@@ -175,9 +181,10 @@ local function findLocal(id)
     for _, pc in ipairs(scanPersistent() and persistComps or {}) do
         -- Keyed by address and raw id together: a freed address is reused.
         local okA, addr, raw = pcall(function() return pc:IsValid() and pc:GetAddress(), pc.PersistentUniqueId end)
-        if okA and addr and raw and raw ~= 0 and indexed[addr] ~= raw then
+        -- Loaded again at the same address the thing is a new object: the old hold is dead.
+        if okA and addr and raw and raw ~= 0 and (indexed[addr] ~= raw or not byId[indexedAs[addr]]) then
             local okId, pid = pcall(idOf, pc)
-            if okId and pid then byId[pid] = pc indexed[addr] = raw end
+            if okId and pid then byId[pid] = pc indexed[addr], indexedAs[addr] = raw, pid end
         end
     end
     hit = byId[id]
@@ -305,7 +312,7 @@ function M.registerOwn(id, pc)
     ownNew[id] = true
     byId[id] = pc
     local ok, addr, raw = pcall(function() return pc:GetAddress(), pc.PersistentUniqueId end)
-    if ok then indexed[addr] = raw end
+    if ok then indexed[addr], indexedAs[addr] = raw, id end
 end
 
 function M.alias(peerId, localId, pc)
@@ -1122,6 +1129,7 @@ end
 
 local function watchTick(id, w)
     local comp = w.comp
+    if not comp then watching[id] = nil return end
     local okO, gone = pcall(function()
         local o = comp:GetOwner()
         return not comp:IsValid() or comp:IsBeingDestroyed() or not (o and o:IsValid())
@@ -1210,9 +1218,13 @@ end
 -- guest's frozen drop until it rests and is welded.
 function M.onBoat(l) return boatAt(l) ~= nil end
 M.boatAt = boatAt
-function M.heldComp() return held end
+-- The thing in the hand, while it lives.
+local function refreshHeld()
+    if held and not native.held(heldHold) then held, heldId, heldHold = nil, nil, nil end
+end
+function M.heldComp() refreshHeld() return held end
 function M.watch(id, comp, own)
-    watching[id] = { comp = comp, untilT = now() + WATCH_SECONDS, still = 0, own = own }
+    watching[id] = kept({ comp = comp, untilT = now() + WATCH_SECONDS, still = 0, own = own })
 end
 
 -- Carried by something other than the player (bear.lua): streamed for as long as this is called.
@@ -1272,7 +1284,7 @@ function M.takeOver(id)
         pcall(function() rem.comp:SetSimulatePhysics(true) end)
         pcall(function() rem.comp:WakeAllRigidBodies() end)
         if rem.throw then pcall(function() rem.comp:SetPhysicsLinearVelocity(rem.throw, false, FName("None")) end) end
-        watching[id] = { comp = rem.comp, untilT = now() + WATCH_SECONDS, still = 0 }
+        watching[id] = kept({ comp = rem.comp, untilT = now() + WATCH_SECONDS, still = 0 })
         log("tar över den andras låda %s: %s (senast %s), %s", id, where(rem.comp), rem.boatKey and "relativt båten" or "i världen", physState(rem.comp))
         return
     end
@@ -1479,7 +1491,7 @@ local function checkBack()
         elseif not onMyBody(root) then
             onBack[w] = nil
             sendProp(w, root)
-            held, heldId, weldSent = root, localId, false
+            held, heldId, heldHold, weldSent = root, localId, native.hold(root), false
             releasedAt = now()
             log("låda %s av ryggen", tostring(localId))
             return
@@ -1508,7 +1520,7 @@ local function refreshBoxes()
                 for _, t in ipairs(FAB_TAGS) do
                     if not a:ActorHasTag(FName(t)) then a.Tags[a.Tags:GetArrayNum() + 1] = FName(t) end
                 end
-                list[#list + 1] = { actor = a, root = a.RootComponent }
+                list[#list + 1] = keptBox({ actor = a, root = a.RootComponent })
             end)
         end
     end
@@ -1636,14 +1648,16 @@ local function freeStuckOnBoat()
         for _, rem in pairs(remote) do pcall(function() busy[rem.comp:GetAddress()] = true end) end
         local grabbedComp = grabbed()
         if grabbedComp then busy[grabbedComp:GetAddress()] = true end
-        stuckPass = { list = FindAllOf("BP_DynamicMeshActor_C") or {}, i = 1, boats = boats, busy = busy, seen = {}, freed = 0, fastened = 0 }
+        local list = {}
+        for _, a in ipairs(FindAllOf("BP_DynamicMeshActor_C") or {}) do list[#list + 1] = native.hold(a) end
+        stuckPass = { list = list, i = 1, boats = boats, busy = busy, seen = {}, freed = 0, fastened = 0 }
         return
     end
     local pass = stuckPass
     local last = math.min(pass.i + STUCK_PER_TICK - 1, #pass.list)
     for i = pass.i, last do
-        local a = pass.list[i]
-        pcall(function() if a:IsValid() then stuckCheck(a, pass) end end)
+        local a = native.held(pass.list[i])
+        if a then pcall(stuckCheck, a, pass) end
     end
     pass.i = last + 1
     if pass.i <= #pass.list then return end
@@ -1655,6 +1669,7 @@ end
 
 local retryPending
 function M.tick()
+    refreshHeld()
     local okFz, errFz = pcall(M.wakeFarFrozen)
     if not okFz then log("frysta långt bort: %s", tostring(errFz)) end
     local okSt, errSt = pcall(freeStuckOnBoat)
@@ -1704,7 +1719,7 @@ function M.tick()
                 onBack[wire(id)] = nil
                 log("låda %s tagen från ryggen till handen", tostring(id))
             end
-            held, heldId, weldSent = comp, id, false
+            held, heldId, heldHold, weldSent = comp, id, native.hold(comp), false
             if id and (wire(id):match("^%-?%d+$") or isZero(id)) then
                 local okI, fp = pcall(identOf, comp:GetOwner())
                 if okI and fp then identLeft[wire(id)] = { fp = fp, n = 5 } end
@@ -1751,7 +1766,7 @@ function M.tick()
             if alive.of(root) then
                 pcall(function() root:SetSimulatePhysics(false) end)
                 pcall(function() owner:SetActorEnableCollision(false) end)
-                remote[wire(heldId)] = { comp = root, lastUpdate = now() + FREEZE_GRACE }
+                remote[wire(heldId)] = kept({ comp = root, lastUpdate = now() + FREEZE_GRACE })
                 if M.theirsHook then pcall(M.theirsHook, owner) end
             end
             net.send("letgo", wire(heldId), f1(v.X), f1(v.Y), f1(v.Z))
@@ -1764,7 +1779,7 @@ function M.tick()
         -- The host's own crate is streamed until it rests or the game welds
         -- it, so the guest's copy ends exactly where it lies here.
         if heldId and held:IsValid() and not weldSent then
-            watching[wire(heldId)] = { comp = held, untilT = now() + WATCH_SECONDS, still = 0, own = true }
+            watching[wire(heldId)] = kept({ comp = held, untilT = now() + WATCH_SECONDS, still = 0, own = true })
         end
         if heldId and held:IsValid() then sendLevels(held, wire(heldId)) end
         log("släppt id %s, svetsad %s", tostring(heldId), tostring(weldSent))
@@ -2212,6 +2227,7 @@ end
 -- moves with the boat between updates instead of being left behind.
 function M.frame()
     local t = now()
+    refreshHeld()
     catchFallingBoxes()
     if held and heldId and t - lastHeldSent >= HELD_INTERVAL then
         lastHeldSent = t
@@ -2337,7 +2353,7 @@ function M.handle(msg)
         -- Moved by teleport through the boat it shoved the boat; no collision
         -- while the other player carries it.
         pcall(function() owner:SetActorEnableCollision(false) end)
-        rem = { comp = root }
+        rem = kept({ comp = root })
         remote[id] = rem
         log("tar emot föremål %s: %s", id, owner:GetFullName())
     end
@@ -2375,7 +2391,7 @@ function M.peerJoined()
     local n = 0
     for _ in pairs(ownNew) do n = n + 1 end
     for _ in pairs(toPeer) do n = n + 1 end
-    aliased, pairedLocal, ownNew, toPeer, removedByPeer = {}, {}, {}, {}, {}
+    aliased, pairedLocal, ownNew, toPeer, removedByPeer = native.heldMap(), {}, {}, {}, {}
     zeroHold = {}
     identLeft, identNone = {}, {}
     remote, missing, early = {}, {}, {}
@@ -2391,8 +2407,8 @@ function M.reset()
     hiddenOnBack, remote, missing, early = {}, {}, {}, {}
     M.sentDrops, M.claimedPaths = {}, {}
     M.farFrozen = {}
-    persistComps, byId, indexed, lastScan = {}, {}, {}, -100
-    aliased, pairedLocal, ownNew, toPeer, removedByPeer = {}, {}, {}, {}, {}
+    persistComps, byId, indexed, indexedAs, lastScan = {}, native.heldMap(), {}, {}, -100
+    aliased, pairedLocal, ownNew, toPeer, removedByPeer = native.heldMap(), {}, {}, {}, {}
     zeroHold = {}
     detached, boundsCache, watching, lastReweld, onBack, goneAt = {}, {}, {}, {}, {}, {}
     hiddenOutput, identLeft, identNone, removedZero = {}, {}, {}, {}
