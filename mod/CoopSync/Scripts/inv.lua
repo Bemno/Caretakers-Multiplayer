@@ -12,6 +12,7 @@ local log, localPC, lobby, ioName, props
 local restored = false
 local keysLogged = false
 local lastSave = 0
+local savedAs             -- the world's id at the last write
 
 local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
@@ -35,9 +36,10 @@ local function hostFilePath()
 end
 
 -- Our own player in this world whichever of us hosts it: written as guest and as host.
+local function personFile(id) return "ue4ss/Mods/CoopSync/io/" .. ioName .. "/person_" .. id .. ".txt" end
 local function personPath()
     local id = lobby.worldId()
-    return id and ("ue4ss/Mods/CoopSync/io/" .. ioName .. "/person_" .. id .. ".txt")
+    return id and personFile(id)
 end
 
 local function copyFile(from, to, firstLine)
@@ -53,6 +55,19 @@ local function exists(path)
     local f = path and io.open(path, "r")
     if f then f:close() end
     return f ~= nil
+end
+
+-- Our own player in this world, or in the one it was saved from: a world saved into
+-- another slot gets a new id, and a host who quit seconds later left no file for it, so
+-- both players started with nothing (player report 2026-12-25).
+local function savedPerson()
+    if exists(personPath()) then return personPath() end
+    for _, id in ipairs(lobby.worldFrom()) do
+        if exists(personFile(id)) then
+            log("inventarie: världen sparades om från %s, egna saker därifrån", id)
+            return personFile(id)
+        end
+    end
 end
 
 local includeVault = false
@@ -491,7 +506,7 @@ local function hostTick(now, p)
         lastSave = now
         if lobby.foreign() then
             includeVault = false
-            local own = personPath()
+            local own = savedPerson() or personPath()
             log("spelare: världen är den andras sparning, egna saker från %s", tostring(own))
             local ok, err = pcall(restore, own, true)
             if ok then
@@ -510,6 +525,8 @@ local function hostTick(now, p)
         includeVault = false
         local n = itemCount()
         includeVault = true
+        -- The slot's own file can be from another world that was in it before.
+        if n == 0 and not exists(personPath()) then path = savedPerson() or path end
         if n == 0 and hasLines(path) then
             log("spelare: världen laddades utan spelare, lägger tillbaka från %s", path)
             local src = io.open(path, "r")
@@ -526,8 +543,8 @@ local function hostTick(now, p)
         end
         return
     end
-    if hostBroken or now - lastSave < SAVE_SECONDS then return end
-    lastSave = now
+    if hostBroken or (now - lastSave < SAVE_SECONDS and savedAs == lobby.worldId()) then return end
+    lastSave, savedAs = now, lobby.worldId()
     local okD, dead = pcall(function() return survival(p):IsDead() end)
     if not okD or dead then return end
     local ok, err = pcall(save, path, function() return bodyLine(p) end)
@@ -553,17 +570,18 @@ function M.tick(now)
     if not restored then
         restored = true
         local path = filePath()
-        if exists(personPath()) then path = personPath() end
+        local person = savedPerson()
+        path = person or path
         -- Joined another way than last time (LAN instead of Steam, a new address): the
         -- same host's file by its name (issue #4 point 2, 2026-12-05).
-        if path ~= personPath() and not hasLines(path) and hasLines(namePath()) then
+        if not person and not hasLines(path) and hasLines(namePath()) then
             log("inventarie: inget sparat för %s, tar %s (samma värd och värld)", tostring(path), namePath())
             path = namePath()
         end
         -- Back as the guest in a copy of a world it hosted itself: its things are in
         -- its own host file for that world (user 2026-12-05, swapping host).
         local origin = lobby.ownOrigin()
-        if origin and path ~= personPath() and not hasLines(path) then
+        if origin and not person and not hasLines(path) then
             local own = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/spelare_" .. origin .. ".txt"
             if hasLines(own) then
                 log("inventarie: förra värdens egna saker från %s", own)
@@ -579,8 +597,8 @@ function M.tick(now)
         lastSave = now
         return
     end
-    if now - lastSave >= SAVE_SECONDS then
-        lastSave = now
+    if now - lastSave >= SAVE_SECONDS or savedAs ~= lobby.worldId() then
+        lastSave, savedAs = now, lobby.worldId()
         pcall(backupOnce, filePath())
         local ok, err = pcall(save, filePath(), startGiven and "#start" or nil)
         if not ok then log("inventarie-fel vid sparning: %s", tostring(err)) end

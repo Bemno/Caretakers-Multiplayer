@@ -19,6 +19,10 @@ ASK_EVERY, ASKS = 2.0, 10
 QUIET = 10.0                # s without a chunk or an answer before leaving stops waiting
 
 
+def id_line(info):
+    return f"save|0|worldid|{info['id']}|{','.join(info.get('from', []))}"
+
+
 class Copies:
     def __init__(self, bridge):
         self.b = bridge
@@ -41,16 +45,19 @@ class Copies:
 
     # --- host
 
-    def saved(self, name, own, fresh):
+    def saved(self, name, own, fresh, parent=""):
         was = self.info
-        self.info = self.worlds.saved(name, own, fresh)
+        self.info = self.worlds.saved(name, own, fresh, parent)
         # The save made for a joining guest is reported twice: when written and when sent.
         if was and (was["id"], was["hash"]) == (self.info["id"], self.info["hash"]):
-            return was["id"]
+            return self.id_line()
         self.path = os.path.join(self.b.saves.cur(), name + ".sav")
         if self.wanted:
             self.send()
-        return self.info["id"]
+        return self.id_line()
+
+    def id_line(self):
+        return id_line(self.info)
 
     def send(self, header_only=False):
         data = b""
@@ -102,7 +109,7 @@ class Copies:
             info = worlds.check(json.loads(f.readline(1 << 16)))
             data = f.read()
         self.ask, self.has_host, self.got_last = None, True, True
-        lines = [f"save|0|worldid|{info['id']}"]
+        lines = [id_line(info)]
         if info.get("machine") == self.worlds.machine():
             return lines
         src = self.client

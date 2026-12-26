@@ -15,6 +15,7 @@ import uuid
 import saves
 
 HISTORY = 500
+PARENTS = 10
 SLOTS = 10
 
 
@@ -70,27 +71,31 @@ class Worlds:
         return os.path.join(self.saves.cur(), name + ".sav")
 
     def listing(self):
-        """(name, time, id, whose player is in the save) of every world."""
+        """(name, time, id, whose player is in the save, the worlds it came from) of every world."""
         d = self._load()
         others = {n.lower() for n in d["others"]}
         out = []
         for name, t in self.saves.worlds():
             key = self._key(d["worlds"], origin(name))
-            out.append((name, t, d["worlds"][key]["id"] if key else "", "guest" if name.lower() in others else "host"))
+            w = d["worlds"][key] if key else {"id": ""}
+            out.append((name, t, w["id"], "guest" if name.lower() in others else "host", w.get("from", [])))
         return out
 
-    def saved(self, name, own=True, fresh=False):
+    def saved(self, name, own=True, fresh=False, parent=""):
         """The host's game wrote this world. own: the player in it is the one sitting here.
         fresh: the slot held something else until now (a new world, or a world saved into
-        another slot than its own)."""
+        another slot than its own). parent: the id of the world it was saved from; the
+        players' things are filed by id, so they are looked for there too."""
         h = file_hash(self._file(name))
         d = self._load()
         base = origin(name)
         key = self._key(d["worlds"], base)
         if key is None or fresh:
+            above = next((w for w in d["worlds"].values() if w["id"] == parent), {})
             d["worlds"].pop(key, None)
             key = base
-            d["worlds"][key] = {"id": uuid.uuid4().hex, "history": []}
+            d["worlds"][key] = {"id": uuid.uuid4().hex, "history": [],
+                                "from": ([parent] + above.get("from", []))[:PARENTS] if parent else []}
         w = d["worlds"][key]
         if h in w["history"]:
             w["history"].remove(h)
@@ -99,7 +104,7 @@ class Worlds:
         if not own:
             d["others"].append(name)
         self._store(d)
-        return {"id": w["id"], "name": key, "hash": h, "history": w["history"],
+        return {"id": w["id"], "name": key, "hash": h, "history": w["history"], "from": w.get("from", []),
                 "time": int(os.path.getmtime(self._file(name))), "machine": self.machine()}
 
     def renamed(self, old, new):
@@ -140,7 +145,9 @@ class Worlds:
         for old, new in names.items():
             os.rename(self._file(old), self._file(new))
         d["others"] = [names.get(n, n) for n in d["others"]]
-        d["worlds"][kept] = {"id": uuid.uuid4().hex, "history": d["worlds"][key]["history"]}
+        was = d["worlds"][key]
+        d["worlds"][kept] = {"id": uuid.uuid4().hex, "history": was["history"],
+                             "from": ([was["id"]] + was.get("from", []))[:PARENTS]}
         return kept
 
     def accept(self, info, path):
@@ -174,7 +181,7 @@ class Worlds:
             f.write(data)
         os.utime(dst + ".part", (info["time"], info["time"]))
         os.replace(dst + ".part", dst)
-        d["worlds"][name] = {"id": info["id"], "history": list(info["history"])[-HISTORY:]}
+        d["worlds"][name] = {"id": info["id"], "history": list(info["history"])[-HISTORY:], "from": info.get("from", [])}
         d["others"] = [n for n in d["others"] if n.lower() != name.lower()] + [name]
         self._store(d)
         return name, how, kept
@@ -188,6 +195,8 @@ def check(info):
           and isinstance(info.get("time"), int) and 0 < info["time"] < 1 << 33
           and isinstance(info.get("history"), list) and len(info["history"]) <= HISTORY
           and all(isinstance(h, str) and re.fullmatch(r"[0-9a-f]{12}", h) for h in info["history"])
+          and isinstance(info.get("from", []), list) and len(info.get("from", [])) <= PARENTS
+          and all(isinstance(i, str) and re.fullmatch(r"[0-9a-f]{32}", i) for i in info.get("from", []))
           and not saves.AUTO.match(info["name"]) and info["name"].lower() != saves.CLIENT)
     if not ok:
         raise ValueError("ogiltig världsuppgift")

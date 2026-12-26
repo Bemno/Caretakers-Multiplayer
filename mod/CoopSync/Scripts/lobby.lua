@@ -54,6 +54,13 @@ local function copyPrefix(n) local p = namePart(n) return (p ~= "" and p or "Hos
 -- the other one until inv.lua has put our things back. freshSlot: a slot that held
 -- something else until this world was saved there.
 local worldId, foreign, freshSlot = nil, false, nil
+-- The ids of the worlds this one was saved from into a slot of its own, the nearest first.
+local worldFrom = {}
+local function ids(s)
+    local out = {}
+    for id in (s or ""):gmatch("%x+") do out[#out + 1] = id end
+    return out
+end
 local guestWaiting, sendState = false, nil   -- host: nil | "saving" | "sending"
 local sentSinceHello = false   -- host: the guest that said hello already has a world
 local saveRequestedAt = 0
@@ -411,6 +418,7 @@ function M.ownOrigin()
 end
 function M.hostCopy() return hostCopy end
 function M.worldId() return worldId end
+function M.worldFrom() return worldId and worldFrom or {} end
 function M.foreign() return foreign end
 function M.ownPlayer() foreign = false end
 -- The same host's world by its player name: the key above follows the way in (Steam
@@ -618,7 +626,7 @@ end
 local function announce(name)
     local fresh = freshSlot == originOf(name)
     if fresh then freshSlot = nil end
-    net.send("save", "copy", name, foreign and 0 or 1, fresh and 1 or 0)
+    net.send("save", "copy", name, foreign and 0 or 1, fresh and 1 or 0, fresh and worldId or "")
 end
 
 -- Done when the game has no save pending and has saved since the request;
@@ -925,7 +933,7 @@ function M.tick()
             setWorld(slot:match("^Coop/(.+)$") or world)
             worldId, foreign, freshSlot = nil, false, nil
             for _, w in ipairs(M.worlds) do
-                if w.name == world then worldId, foreign = w.id, w.role == "guest" end
+                if w.name == world then worldId, foreign, worldFrom = w.id, w.role == "guest", w.from end
             end
             log("värld %s: id %s, %s", tostring(world), tostring(worldId), foreign and "värdens kopia" or "egen")
         end
@@ -1077,10 +1085,10 @@ function M.handle(msg)
         return true
     elseif kind == "save" then
         local what = msg[3]
-        if what == "world" then M.worlds[#M.worlds + 1] = { name = msg[4], time = tonumber(msg[5]), id = msg[6] ~= "" and msg[6] or nil, role = msg[7] }
+        if what == "world" then M.worlds[#M.worlds + 1] = { name = msg[4], time = tonumber(msg[5]), id = msg[6] ~= "" and msg[6] or nil, role = msg[7], from = ids(msg[8]) }
         elseif what == "worldid" then
             if role and worldId ~= msg[4] then
-                worldId = msg[4]
+                worldId, worldFrom = msg[4], ids(msg[5])
                 log("världens id %s", worldId)
             end
         elseif what == "copied" then

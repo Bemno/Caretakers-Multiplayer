@@ -11,17 +11,17 @@ class Player:
         self.saves = saves.Saves(str(root / "Saved" / "SaveGames" / "Coop"))
         self.worlds = worlds.Worlds(self.saves)
 
-    def play(self, name, data, own=True):
+    def play(self, name, data, own=True, **slot):
         with open(os.path.join(self.saves.cur(), name + ".sav"), "wb") as f:
             f.write(data)
-        return self.worlds.saved(name, own)
+        return self.worlds.saved(name, own, **slot)
 
     def read(self, name):
         with open(os.path.join(self.saves.cur(), name + ".sav"), "rb") as f:
             return f.read()
 
     def names(self):
-        return {n: role for n, _, _, role in self.worlds.listing()}
+        return {n: role for n, _, _, role, _ in self.worlds.listing()}
 
 
 @pytest.fixture
@@ -160,3 +160,33 @@ def test_all_slots_taken(two, tmp_path):
     for i in range(1, 11):
         b.play(f"Slot{i}", b"%d" % i)
     assert give(a, b, "Slot1", a.play("Slot1", b"one"), tmp_path) == ("Slot1-2", "new")
+
+
+def test_a_world_saved_into_another_slot_knows_where_it_came_from(two, tmp_path):
+    a, b = two
+    first = a.play("Slot1", b"one")
+    second = a.play("Slot4", b"two", fresh=True, parent=first["id"])
+    third = a.play("Slot5", b"three", fresh=True, parent=second["id"])
+    assert (first["from"], second["from"], third["from"]) == ([], [first["id"]], [second["id"], first["id"]])
+    give(a, b, "Slot5", third, tmp_path)
+    assert {n: up for n, _, _, _, up in b.worlds.listing()} == {"Slot5": third["from"]}
+    assert a.worlds.saved("Slot5")["from"] == third["from"]
+
+
+def test_the_version_set_aside_knows_where_it_came_from(two, tmp_path):
+    a, b = two
+    info = a.play("Slot1", b"one")
+    give(a, b, "Slot1", info, tmp_path)
+    b.play("Slot1", b"alone")
+    give(a, b, "Slot1", a.play("Slot1", b"two"), tmp_path)
+    kept = next(up for n, _, _, _, up in b.worlds.listing() if "kept" in n)
+    assert kept == [info["id"]]
+
+
+def test_an_older_version_sends_no_parents_and_bad_ones_are_refused(two, tmp_path):
+    a, b = two
+    info = a.play("Slot1", b"one")
+    old = {k: v for k, v in info.items() if k != "from"}
+    assert give(a, b, "Slot1", old, tmp_path) == ("Slot1", "new")
+    with pytest.raises(ValueError):
+        worlds.check({**info, "from": ["../x"]})

@@ -1,6 +1,9 @@
 -- Bug reports. coopnet copies, cleans, packs and posts the logs (report.py);
 -- this sends the request and keeps the state the menus show. During a session
--- the other game is asked to send its own logs under the same id.
+-- the other game is asked to send its own logs under the same id. Not connected, or
+-- no answer, it is asked when the same two play together again: a report from a player
+-- alone at the title screen came without the other's logs (20261226-034557-8899). The
+-- other's coopnet keeps its last three runs and sends them along.
 local M = {}
 local T = require("text")
 local net = require("net")
@@ -18,12 +21,74 @@ M.pendingCrash = false   -- the last run crashed and its report is not sent
 M.pendingLast = false    -- the last run's logs are kept and not sent
 M.inWorld = false        -- a world was played this run: "now" holds its logs
 
-function M.init(logFn) log = logFn end
 
 local function clean(s) return ((s or ""):gsub("[|\r\n,]", " ")) end
 
 local function peerConnected()
     return lobby.role() ~= nil and lobby.peerName ~= nil and hostlost.since() < 15
+end
+
+-- owed: reports whose other half has not come, { id, text, name, at, tries }. In a file:
+-- after a crash the two meet again in another run of the game.
+local PARTNER_DAYS, OWED_DAYS, MAX_TRIES, MAX_OWED = 3, 7, 2, 5
+local ASK_AFTER, ASK_GAP = 5, 60
+local owedPath
+local partner, partnerAt = nil, 0
+local owed, askAt, askedAt = {}, nil, {}
+local asked = {}                -- ids the other game asked for: answered once its logs are up
+
+local function saveOwed()
+    local f = owedPath and io.open(owedPath, "w")
+    if not f then return end
+    if partner then f:write("partner|", partner, "|", partnerAt, "\n") end
+    for _, o in ipairs(owed) do f:write(table.concat({ "owed", o.id, o.name, o.at, o.tries, o.text }, "|"), "\n") end
+    f:close()
+end
+
+function M.init(logFn, ioName)
+    log = logFn
+    if not ioName then return end
+    owedPath = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/rapport_andra.txt"
+    local f = io.open(owedPath, "r")
+    if not f then return end
+    for line in f:lines() do
+        local name, at = line:match("^partner|([^|]+)|(%d+)")
+        if name then partner, partnerAt = name, tonumber(at) end
+        local id, who, t, tries, text = line:match("^owed|([%w%-]+)|([^|]+)|(%d+)|(%d+)|(.*)$")
+        if id and os.time() - tonumber(t) < OWED_DAYS * 86400 then
+            owed[#owed + 1] = { id = id, name = who, at = tonumber(t), tries = tonumber(tries), text = text }
+        end
+    end
+    f:close()
+end
+
+local function met(name)
+    if name ~= partner or os.time() - partnerAt > 600 then
+        partner, partnerAt = name, os.time()
+        saveOwed()
+    end
+    askAt = askAt or os.time() + ASK_AFTER
+end
+
+local function ask(o)
+    o.tries, askedAt[o.id] = o.tries + 1, os.time()
+    net.send("bugreport", o.id, o.text)
+end
+
+local function askOwed()
+    if not (askAt and os.time() >= askAt) then return end
+    askAt = nil
+    local keep = {}
+    for _, o in ipairs(owed) do
+        if o.name == partner and os.time() - (askedAt[o.id] or 0) >= ASK_GAP then
+            ask(o)
+            log("felrapport %s: den andras loggar begärs nu", o.id)
+        end
+        -- An older version sends its logs without answering.
+        if o.tries < MAX_TRIES then keep[#keep + 1] = o end
+    end
+    owed = keep
+    saveOwed()
 end
 
 -- What the report adds besides the logs: short fields for the header, a picture
@@ -84,7 +149,19 @@ function M.which() return M.inWorld and "now" or "last" end
 function M.send(which, text)
     local id = os.date("%Y%m%d-%H%M%S") .. string.format("-%04x", math.random(0, 0xffff))
     sendAs(id, which, text)
-    if which == "now" and peerConnected() and not disabled then net.send("bugreport", id, clean(text)) end
+    if disabled or not partner or os.time() - partnerAt > PARTNER_DAYS * 86400 then return end
+    local o = { id = id, name = partner, at = os.time(), tries = 0, text = clean(text) }
+    owed[#owed + 1] = o
+    if #owed > MAX_OWED then table.remove(owed, 1) end
+    if peerConnected() then ask(o)
+    else log("felrapport %s: den andra är inte ansluten, loggarna begärs nästa gång", id) end
+    saveOwed()
+end
+
+local function answered(id)
+    for i, o in ipairs(owed) do
+        if o.id == id then table.remove(owed, i) saveOwed() return end
+    end
 end
 
 function M.dismiss()
@@ -98,8 +175,10 @@ local NAME_FIELD = { hello = 5, welcome = 5, pname = 3 }
 local namesSent
 
 function M.handle(msg)
+    askOwed()
     local f = NAME_FIELD[msg[1]]
     if f and (msg[f] or "") ~= "" then
+        met(clean(msg[f]))
         local names = clean(lobby.playerName) .. "," .. clean(msg[f])
         if names ~= namesSent then
             namesSent = names
@@ -109,13 +188,19 @@ function M.handle(msg)
     end
     if msg[1] == "bugreport" then
         sendAs(msg[3], "peer", "(from the other player) " .. (msg[4] or ""))
+        asked[msg[3] or ""] = true
         return true
     end
+    if msg[1] == "bugreportok" then answered(msg[3]) return true end
     if msg[1] ~= "report" then return false end
     if msg[2] ~= "0" then return true end
     local what = msg[3]
     if what == "sent" then
         state = "sent"
+        if asked[msg[4]] then
+            asked[msg[4]] = nil
+            net.send("bugreportok", msg[4])
+        end
         M.pendingCrash, M.pendingLast = false, false
     elseif what == "failed" then
         state, detail = "failed", msg[5] or ""

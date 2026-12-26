@@ -61,7 +61,7 @@ def test_joined_world_becomes_a_copy_without_a_second_transfer(two):
     ids = [next(l for l in _in(x).splitlines() if "worldid" in l) for x in (a, b)]
     assert ids[0] == ids[1]
     _lua(b, "save|1|list")
-    assert _run(a, b, lambda: "|guest\n" in _in(b))
+    assert _run(a, b, lambda: "|guest|\n" in _in(b))
 
 
 def test_every_save_follows_over_a_lossy_link(two):
@@ -168,3 +168,15 @@ def test_rubbish_from_the_other_player_is_dropped(two):
     _lua(a, "door|1|x")
     assert _run(a, b, lambda: "door|1|x" in _in(b))
     assert "copied" not in _in(b)
+
+
+def test_both_are_told_which_world_a_new_slot_came_from(two):
+    a, b = two()
+    join(a, b, "Slot1", b"one")
+    assert _run(a, b, lambda: "worldid" in _in(b))
+    first = next(l for l in _in(b).splitlines() if "worldid" in l).split("|")[3]
+    play(a, "Slot4", b"two")
+    _lua(a, f"save|1|copy|Slot4|1|1|{first}")
+    assert _run(a, b, lambda: read(b, "Slot4") == b"two" and _in(b).count("worldid") == 2)
+    lines = [[l for l in _in(x).splitlines() if "worldid" in l][-1] for x in (a, b)]
+    assert lines[0] == lines[1] and lines[0].endswith("|" + first)

@@ -76,17 +76,19 @@ end
 -- Drawing at the other game.
 local wanted, shown, shownFor = nil, {}, nil  -- shown: list of { path, rel loc, rel rot }
 local target, heardAt = nil, -100
-local cache = {}
 
-local function load(path)
-    local o = cache[path]
-    if o and o:IsValid() then return o end
-    o = StaticFindObject(path)
-    if not (o and o:IsValid()) then
-        local ok, l = pcall(LoadAsset, path)
-        o = ok and l or nil
+-- Drawn from the frame hook, where LoadAsset kills the game ("Loading is stuck, flush
+-- will never finish", player report 2026-12-25): the meshes are loaded on the mod's tick
+-- and the parts are made once that is done.
+local ready = false
+
+function M.load()
+    if ready or not wanted then return end
+    for asset in wanted:gmatch("%a,([^,;]+),[^;]*") do
+        local o = StaticFindObject(asset)
+        if not (o and o:IsValid()) then pcall(LoadAsset, asset) end
     end
-    if o and o:IsValid() then cache[path] = o return o end
+    ready = true
 end
 
 local IDENTITY = { Translation = { X = 0, Y = 0, Z = 0 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
@@ -107,8 +109,8 @@ local function build(puppet)
             local kind, asset, lx, ly, lz, rp, ry, rr, sx, sy, sz = entry:match(
                 "^(%a),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+)$")
             if not kind then return end
-            local mesh = load(asset)
-            if not mesh then log("drönare: hittar inte %s", asset) return end
+            local mesh = StaticFindObject(asset)
+            if not (mesh and mesh:IsValid()) then log("drönare: hittar inte %s", asset) return end
             local c = puppet:AddComponentByClass(StaticFindObject(kind == "K" and SKEL_CLASS or STATIC_CLASS), true, IDENTITY, false)
             if kind == "K" then c:SetSkeletalMeshAsset(mesh) else c:SetStaticMesh(mesh) end
             pcall(function() c:SetCollisionEnabled(0) end)
@@ -124,7 +126,7 @@ end
 
 function M.handle(msg)
     if msg[1] == "dronm" then
-        if msg[3] ~= wanted then wanted, shownFor = msg[3], nil end
+        if msg[3] ~= wanted then wanted, shownFor, ready = msg[3], nil, false end
         return true
     end
     if msg[1] ~= "dron" then return false end
@@ -143,7 +145,10 @@ function M.frame(puppet)
         return
     end
     if not (target and wanted and puppet and puppet:IsValid()) or now() - heardAt > SILENT_SECONDS then return end
-    if shownFor ~= puppet:GetAddress() then build(puppet) end
+    if shownFor ~= puppet:GetAddress() then
+        if not ready then return end
+        build(puppet)
+    end
     local kml = StaticFindObject(KML)
     local t = kml:MakeTransform(target.loc, target.rot, { X = 1, Y = 1, Z = 1 })
     for _, s in ipairs(shown) do
@@ -156,7 +161,7 @@ end
 
 function M.reset()
     clear()
-    wanted, shownFor, target, heardAt = nil, nil, nil, -100
+    wanted, shownFor, target, heardAt, ready = nil, nil, nil, -100, false
     listFor, list, listSentAt = nil, nil, -100
 end
 

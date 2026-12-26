@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.95 — 2026-12-26
+
+Things dropped in the water float for both players, the guest no longer crashes when the host flies the photo drone, and your things follow when you save into a new slot. Still a beta for 2 players; feedback is very welcome.
+
+- Fix: what one player dropped in the water sank to the sea floor for the other
+- Fix: things far away could fall through the ground for the other player before the ground had loaded
+- Fix: the guest's game could crash when the host started flying the photo drone
+- Fix: after saving into a new slot and quitting right away, both players could start without their things. Both players need this version
+- Fix: containers could jump to the wrong place when the guest joined
+- Fix: scrap and other things that appeared next to a machine were sometimes only seen by one player
+- Bug reports: if the other player is not connected when you send one, their logs are sent the next time you play together
+
 ## 0.2.94 — 2026-12-25
 
 Fixes a crash that could close the game in the middle of normal play. Still a beta for 2 players; feedback is very welcome.

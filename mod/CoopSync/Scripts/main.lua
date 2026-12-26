@@ -1256,6 +1256,7 @@ local worldModules = {
     { "weather", function() return weather.tick() end, "väder-fel" },
     { "ocean", function() return ocean.tick() end, "hav-fel" },
     { "anim", function() return anim.load() end, "anim-fel" },
+    { "drone", function() return drone.load() end, "drönare-fel" },
     { "npc", function() return npc.tick() end, "npc-fel" },
     { "bear", function() return require("bear").tick() end, "björn-fel" },
     { "swarms", function() return swarms.tick() end, "svärm-fel" },
@@ -1465,7 +1466,7 @@ hostlost.init(log, localPC, lobby)
 menu.init(lobby, log, localPC, friends)
 death.init(log, localPC, function() return puppet end)
 pausemenu.init(log, localPC, lobby)
-bugreport.init(log)
+bugreport.init(log, ioName)
 reportstate.init(localPC, function() return puppet end, function() return role end, levelName, function() return rttLast end)
 prog.init(net, log, localPC, realTime)
 inv.init(log, localPC, lobby, ioName, props)

@@ -505,11 +505,11 @@ class Bridge:
     def save_command(self, args):
         cmd = args[0]
         if cmd == "list":
-            return [f"save|0|world|{n}|{int(t)}|{wid}|{role}" for n, t, wid, role in self.copies.worlds.listing()] + ["save|0|listdone"]
+            return [f"save|0|world|{n}|{int(t)}|{wid}|{role}|{','.join(up)}" for n, t, wid, role, up in self.copies.worlds.listing()] + ["save|0|listdone"]
         if cmd == "copy":
-            # save|copy|<world>|<1: our own player is in it>|<1: the slot held another world>
+            # save|copy|<world>|<1: our own player is in it>|<1: the slot held another world>|<id of the world it was saved from>
             try:
-                return [f"save|0|worldid|{self.copies.saved(args[1], args[2] == '1', args[3] == '1')}"]
+                return [self.copies.saved(args[1], args[2] == "1", args[3] == "1", args[4] if len(args) > 4 else "")]
             except OSError as e:
                 print(f"coopnet: {args[1]} gick inte att läsa för kopian: {e}", flush=True)
                 return []

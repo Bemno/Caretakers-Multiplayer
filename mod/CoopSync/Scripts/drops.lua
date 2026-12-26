@@ -413,11 +413,13 @@ local function clearWorldLoot()
             table.remove(worldLate, i)
             local a = StaticFindObject(w.path)
             local root = a and a:IsValid() and a.RootComponent
-            if root and root:IsValid() and not root:IsSimulatingPhysics(FName("None")) then
+            if root and root:IsValid() then
                 local pa = root:GetAttachParent()
-                if not (pa and pa:IsValid()) then
-                    root:SetCollisionEnabled(1)
-                end
+                if pa and pa:IsValid() then -- carried or welded meanwhile
+                -- One that kept its physics sank to the sea floor beside the host's floating one;
+                -- buoyancy given in the tick it is made is lost (bench 2026-12-26).
+                elseif root:IsSimulatingPhysics(FName("None")) then props.physicsOn(root)
+                else root:SetCollisionEnabled(1) end
             end
         end
     end
@@ -749,6 +751,13 @@ local function examine(entry)
     end
     trackPile(actor, item, id)
     log("släppte %s (id %s = %s, %.0f cm från mig, antal %d%s)", pathOf(item), rawId, id, d, countOf(actor, item), entry.frozen and ", fryst på båten" or "")
+end
+
+-- A thing by this player that was never sent (ocean.lua): what a crate or an egg sack
+-- leaves over 5 m away beside a machine is taken for the machine's and refused above.
+function M.sendLate(actor, id)
+    examine({ actor = actor, near = true, t = now() - 60 })
+    return props.sentDrops[id] == true
 end
 
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule)

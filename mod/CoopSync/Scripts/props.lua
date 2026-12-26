@@ -1320,6 +1320,25 @@ end
 M.FAR_FROZEN = 15000        -- cm: farther than this the ground may not be loaded here
 M.NEAR_AGAIN = 10000
 M.farFrozen, M.farFrozenAt = {}, -100
+-- A copy is made without physics, and one given it later has no buoyancy: what the other
+-- player dropped in the water floated there and lay on the sea floor here (bench 2026-12-26).
+-- SetSimulatingComponent gives it back; it only counts with physics on, and then it lasts.
+function M.physicsOn(comp)
+    comp:SetSimulatePhysics(true)
+    pcall(function()
+        local b = comp:GetOwner().BuoyancyComponent
+        if b and b:IsValid() then b:SetSimulatingComponent(comp) end
+    end)
+end
+-- Only at the surface (z 0): what lies on the sea floor needs the floor.
+local FLOATS_ABOVE = -300
+local function overWater(comp)
+    local ok, wet = pcall(function()
+        return comp:K2_GetComponentLocation().Z > FLOATS_ABOVE and comp:GetOwner().BuoyancyComponent:IsOverlappingWaterBody()
+    end)
+    return ok and wet == true
+end
+local GROUND_WAIT = 20      -- s near with neither ground nor water found: physics anyway
 local function ownPawnDist(l)
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then return nil end
@@ -1334,7 +1353,7 @@ function M.physicsOrWait(comp, what)
         log("%s: %.0f m bort, oladdat här: fryst tills spelaren kommer nära", what, d / 100)
         return false
     end
-    pcall(function() comp:SetSimulatePhysics(true) end)
+    pcall(M.physicsOn, comp)
     return true
 end
 function M.wakeFarFrozen()
@@ -1347,10 +1366,18 @@ function M.wakeFarFrozen()
             table.remove(M.farFrozen, i)
         else
             local d = ownPawnDist(c:K2_GetComponentLocation())
-            if d and d < M.NEAR_AGAIN then
+            local pa = c:GetAttachParent()
+            if alive.of(pa) or c:IsSimulatingPhysics(FName("None")) then
                 table.remove(M.farFrozen, i)
-                pcall(function() c:SetSimulatePhysics(true) end)
-                log("%s: spelaren nära (%.0f m), fysik på", f.what, d / 100)
+            elseif d and d < M.NEAR_AGAIN then
+                -- Near is not loaded: after a teleport or a revive the ground came later.
+                f.since = f.since or now()
+                local ground, water = supported(c), overWater(c)
+                if ground or water or now() - f.since > GROUND_WAIT then
+                    table.remove(M.farFrozen, i)
+                    pcall(M.physicsOn, c)
+                    log("%s: spelaren nära (%.0f m), fysik på (%s)", f.what, d / 100, ground and "mark" or water and "vatten" or "varken mark eller vatten")
+                end
             end
         end
     end
@@ -1508,7 +1535,8 @@ local BOX_CLASSES = { "BP_Inventory_PlayerBox_Small_C", "BP_Inventory_PlayerBox_
 local FAB_TAGS = { "Fabricated", "ExcludeFromModuleGroups" }
 local BOX_POLL, BOX_LIST, BOX_MOVE = 0.5, 5, 10
 local boxes, boxListAt, boxPollAt = {}, -100, -100
-local boxSeen = {}   -- root address -> { key = parent address, p = place }
+local boxSeen = {}   -- root address -> { key = parent address, p = place, boat = boat address, w = place in the world }
+local boxBoats = {}  -- boat address -> its place at the last poll
 
 local function refreshBoxes()
     local list = {}
@@ -1534,7 +1562,28 @@ local function boxPlace(root)
     local l = root:K2_GetComponentLocation()
     local b = boatAt(l)
     local p = b and StaticFindObject(KML):InverseTransformLocation(b:GetTransform(), l) or l
-    return alive.of(pa) and pa:GetAddress() or 0, p
+    return alive.of(pa) and pa:GetAddress() or 0, p, b, l
+end
+
+local function apart(a, b) return math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2) end
+
+-- How far a box went since the last poll, nil when that cannot be told. Its place is
+-- kept in the boat's frame on board and in the world ashore: compared across the two, a
+-- box standing still had moved 10 km while the boat streamed in, and the guest wrote its
+-- places over the host's (seven boxes, player report 2026-12-25). Across them only the
+-- places in the world count, beyond what the boat itself moved.
+local BOX_REACH, BOAT_SHIFT = 1500, 300
+local function boxMoved(o, n, boatsBefore, boatsNow)
+    if o.boat == n.boat then return apart(o.p, n.p) end
+    local shift = 0
+    for _, b in ipairs({ o.boat, n.boat }) do
+        if b ~= 0 then
+            if not (boatsBefore[b] and boatsNow[b]) then return nil end
+            shift = math.max(shift, apart(boatsBefore[b], boatsNow[b]))
+        end
+    end
+    local d = apart(o.w, n.w)
+    return shift < BOAT_SHIFT and d > shift + BOX_MOVE and d < BOX_REACH and d or nil
 end
 
 local function boxBusy(root)
@@ -1553,20 +1602,29 @@ local function pollBoxes()
     if now() - boxListAt > BOX_LIST then boxListAt = now() refreshBoxes() end
     if now() - boxPollAt < BOX_POLL then return end
     boxPollAt = now()
+    local boatsBefore, boatsNow = boxBoats, {}
+    for _, b in pairs(require("boat").list()) do
+        pcall(function()
+            local l = b:K2_GetActorLocation()
+            boatsNow[b:GetAddress()] = { X = l.X, Y = l.Y, Z = l.Z }
+        end)
+    end
+    boxBoats = boatsNow
     for _, e in ipairs(boxes) do
         pcall(function()
             local root = e.root
-            local key, p = boxPlace(root)
+            local key, p, b, w = boxPlace(root)
             if key == nil then return end
             local addr = root:GetAddress()
             local o = boxSeen[addr]
-            boxSeen[addr] = { key = key, p = p }
+            local n = { key = key, p = p, boat = b and b:GetAddress() or 0, w = w }
+            boxSeen[addr] = n
             if not o or boxBusy(root) or (boxQuiet[addr] or 0) > now() then return end
             -- Stowed on a back it moves with the character: not an F move.
             local parent = root:GetAttachParent()
             if onPlayerBody(parent and parent:IsValid() and parent:GetOwner()) then return end
-            local d = math.sqrt((p.X - o.p.X) ^ 2 + (p.Y - o.p.Y) ^ 2 + (p.Z - o.p.Z) ^ 2)
-            if key == o.key and d < BOX_MOVE then return end
+            local d = boxMoved(o, n, boatsBefore, boatsNow)
+            if not d or (key == o.key and d < BOX_MOVE) then return end
             -- A box that fell or was knocked is physics; F places it still.
             if root:IsSimulatingPhysics(FName("None")) then return end
             local pc = e.actor:GetComponentByClass(StaticFindObject(PERSIST_CLASS))

@@ -105,6 +105,33 @@ local function nearOwnPawn(a)
     return ok and near
 end
 
+-- Within reach of the player drops.lua sends what is new. What it refused (made over 5 m
+-- away beside a machine, "not my machine's") was then left to it here for good once the
+-- player walked up: scrap, batteries and tyres that only one of the two had, and that the
+-- other's game could not find when they were taken (player reports 2026-12-25). Still
+-- unsent after NEAR_GRACE it is sent. Not where the other's copy of the same lies: then
+-- both games made it.
+local NEAR_GRACE, TWIN = 8, 300
+local function settleNear(x, items)
+    if x.sack then return true end
+    suspects[x.id] = suspects[x.id] or now()
+    if now() - suspects[x.id] < NEAR_GRACE then return false end
+    suspects[x.id] = nil
+    pcall(function()
+        local l, item = x.actor:K2_GetActorLocation(), x.item:GetFullName()
+        for _, o in ipairs(items) do
+            if o.id ~= x.id and props.isCopy(o.id) and o.item:IsValid() and o.item:GetFullName() == item then
+                local p = o.actor:K2_GetActorLocation()
+                if (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2 < TWIN ^ 2 then return end
+            end
+        end
+        if require("drops").sendLate(x.actor, x.id) then
+            log("värld: %s (id %s) vid mig hade aldrig skickats, skickat nu", x.item:GetFName():ToString(), x.id)
+        end
+    end)
+    return true
+end
+
 -- A copy made for the other player's drop is linked to their id.
 local function isLinked(id) return props.isCopy(id) end
 
@@ -151,16 +178,18 @@ local HOST_GRACE = 4
 -- none (LastStoredZoneId None).
 local function hostScan(baseline)
     local sent = 0
-    for _, x in ipairs(loot()) do
+    local items = loot()
+    for _, x in ipairs(items) do
         if x.saved and not known[x.id] then known[x.id] = true suspects[x.id] = nil end
         if not known[x.id] and props.zeroPaired[x.actor:GetAddress()] then known[x.id] = true suspects[x.id] = nil end
         if not known[x.id] and not baseline and not isLinked(x.id) and not props.sentDrops[x.id] then
             suspects[x.id] = suspects[x.id] or now()
         end
         if not known[x.id] and (baseline or isLinked(x.id) or props.sentDrops[x.id] or now() - suspects[x.id] >= HOST_GRACE) then
-            known[x.id] = true
-            suspects[x.id] = nil
-            if not baseline and not isLinked(x.id) and not props.sentDrops[x.id] and not nearOwnPawn(x.actor) then
+            local mine = not baseline and not isLinked(x.id) and not props.sentDrops[x.id]
+            local near = mine and nearOwnPawn(x.actor)
+            if not near or settleNear(x, items) then known[x.id] = true suspects[x.id] = nil end
+            if mine and not near then
                 local l, r = x.actor:K2_GetActorLocation(), x.actor:K2_GetActorRotation()
                 props.markOwn(x.id)
                 if x.sack then sentSacks[props.wire(x.id)] = x.actor:GetFullName():match("%S+%s+(%S+)") end
@@ -205,9 +234,11 @@ local function guestScan(baseline)
     pcall(guestSacks, baseline, items)
     for _, x in ipairs(items) do
         if not known[x.id] then
-            if baseline or x.saved or isLinked(x.id) or props.sentDrops[x.id] or nearOwnPawn(x.actor)
+            if baseline or x.saved or isLinked(x.id) or props.sentDrops[x.id]
                 or props.zeroPaired[x.actor:GetAddress()] then
                 known[x.id] = true
+            elseif nearOwnPawn(x.actor) then
+                if settleNear(x, items) then known[x.id] = true end
             else
                 suspects[x.id] = suspects[x.id] or now()
                 if now() - suspects[x.id] > GUEST_GRACE then
