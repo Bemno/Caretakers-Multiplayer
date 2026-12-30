@@ -64,6 +64,26 @@ def test_escape_only_from_the_game():
     assert t.poll() == []
 
 
+def test_no_key_is_read_while_another_window_is_in_front():
+    u = FakeUser32()
+    t = keys.Typing(u)
+    t.set(True)
+    u.front = "Chrome_WidgetWin_1"
+    asked = []
+    real = u.GetAsyncKeyState
+    u.GetAsyncKeyState = lambda vk: asked.append(vk) or real(vk)
+    u.held = {0x41}
+    assert t.poll() == [] and asked == []
+    u.held = {0x42}
+    u.front = "UnrealWindow"
+    assert t.poll() == []          # held since the other window
+    assert t.poll() == []
+    u.held = set()
+    assert t.poll() == []
+    u.held = {0x42}
+    assert t.poll() == [ord("b")]
+
+
 def test_keys_reach_lua_while_typing(tmp_path):
     d = tmp_path / "k"
     d.mkdir()

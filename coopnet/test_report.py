@@ -112,10 +112,12 @@ def test_build_zip_drops_dump_over_limit(tmp_path):
     import zipfile
     d = _report_dir(tmp_path)
     (d / "crash_1.dmp").write_bytes(os.urandom(2_000_000))
-    data, dropped = report.build_zip(str(d), [], limit=1_000_000)
+    data, dropped = report.build_zip(str(d), [], limit=1_000_000, with_dumps=True)
     names = zipfile.ZipFile(io.BytesIO(data)).namelist()
     assert names == ["UE4SS.log"] and dropped == ["crash_1.dmp"]
     data, dropped = report.build_zip(str(d), [])
+    assert zipfile.ZipFile(io.BytesIO(data)).namelist() == ["UE4SS.log"] and dropped == ["crash_1.dmp"]
+    data, dropped = report.build_zip(str(d), [], with_dumps=True)
     assert "crash_1.dmp" in zipfile.ZipFile(io.BytesIO(data)).namelist() and dropped == []
 
 
@@ -297,6 +299,34 @@ def test_peer_request_skips_the_gap_once_per_id(tmp_path):
     s.command(["send", "peer-id", "peer"] + SEND[3:])
     assert len(post.calls) == 2
     assert s.take_events() == [b"report|0|sent|20261123-101500-ab12", b"report|0|sent|peer-id"]
+
+
+def _sent_files(call):
+    import io
+    import zipfile
+    body = call[1]
+    return zipfile.ZipFile(io.BytesIO(body[body.index(b"PK\x03\x04"):body.rindex(b"\r\n--")])).namelist()
+
+
+def test_dumps_go_only_when_the_player_chose_them(tmp_path):
+    for i, (which, sent) in enumerate((("now", False), ("now+dumps", True), ("last", False), ("last+dumps", True),
+                                       ("peer", False), ("peer+dumps", False))):
+        post = FakePost()
+        s, p = _sender(tmp_path / str(i), post)
+        with open(os.path.join(p.ue4ss_dir, "crash_1.dmp"), "wb") as f:
+            f.write(b"memory")
+        game = os.path.join(p.crashes, "UECC-1")
+        os.makedirs(game)
+        for name in ("UEMinidump.dmp", "CrashContext.runtime-xml"):
+            with open(os.path.join(game, name), "wb") as f:
+                f.write(b"x")
+        report.snapshot(p, p.last_dir, time.time() - 60, exit_code=1)
+        s.command(["send", "id-1", which] + SEND[3:])
+        assert s.take_events() == [b"report|0|sent|id-1"]
+        names = _sent_files(post.calls[0])
+        assert any(n.endswith(".dmp") for n in names) == sent, which
+        assert any(n.endswith("CrashContext.runtime-xml") for n in names)
+        assert (b"crash dumps not chosen" in post.calls[0][1]) != sent
 
 
 def test_scrub_ip_addresses():

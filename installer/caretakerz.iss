@@ -8,7 +8,7 @@
 AppId={{ABB442BC-45A3-4EFF-8AAA-4763F9B18A9D}
 AppName=Caretakers Multiplayer
 AppVersion={#AppVersion}
-AppPublisher=Bemno
+AppPublisher=Caretakers Multiplayer
 AppContact=bemno@tutamail.com
 AppPublisherURL=https://github.com/Bemno/Caretakers-Multiplayer
 UninstallDisplayName=Caretakers Multiplayer, co-op mod for The Last Caretaker

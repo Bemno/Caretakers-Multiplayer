@@ -29,14 +29,18 @@ It's fair to be careful with a mod that ships an exe and a DLL. Here is everythi
 | `ue4ss\Mods\CoopSync\coopnet\coopnet.exe` (and the files next to it) | The network helper: [`coopnet/`](coopnet), Python compiled to an exe with [Nuitka](https://nuitka.net) so you don't need Python installed. The Lua mod starts it and talks to it through two text files. Details below. |
 | `Caretakers-Multiplayer-Setup-x.y.z.exe` | The installer, made with [Inno Setup](https://jrsoftware.org/isinfo.php) from [`installer/caretakerz.iss`](installer/caretakerz.iss). |
 
-**What coopnet does, and nothing else:**
+**What coopnet does:**
 
 - Sends game messages to the other player through Steam's own networking (`SteamNetworkingMessages` in the game's `steam_api64.dll`), or with LAN play over UDP ports 47020 (game) and 47021 (finding servers on the local network).
 - Sends the host's save file to the guest when you join, and keeps a copy of your singleplayer saves while a multiplayer session runs, so multiplayer never changes them (`saves.py`).
 - Reads and writes the clipboard for *Copy invite* (`clip.py`).
+- Keeps a copy of the multiplayer world on the guest's computer too (`copies.py`), and sends the host's other mods to the guest if the guest accepts them (`modpack.py`).
+- Checks whether the left mouse button is down, for the mod's menu buttons (`coopnet.py`).
+- Reads the keyboard while the bug report box is open, because the game sometimes keeps the keys from it (`keys.py`). It only does so while the game is in front (it can't tell the game's window from another Unreal Engine game's), and reads no keys at other times.
+- Sends a bug report to the developer when a player chooses to send one (`report.py`). See *Privacy*.
 - Checks this repo's latest release on GitHub for the in-game update button (`update.py`). The installer it downloads is checked against the SHA-256 GitHub reports before it runs.
 
-It does not collect or send anything else, and it has no other servers.
+The mod has no servers of its own. Bug reports go to a Discord channel.
 
 **How to check a download:**
 
@@ -50,7 +54,14 @@ It does not collect or send anything else, and it has no other servers.
 
 ## Privacy
 
-The mod only talks to the other player you choose to play with (through Steam, or directly on your LAN or by IP), and to GitHub to check for a newer release of this mod. It sends no data to the developer or anyone else. To turn off the update check, delete `update.ini` in `Voyage\Binaries\Win64\ue4ss\Mods\CoopSync`.
+The mod only talks to the other player you choose to play with (through Steam, or directly on your LAN or by IP), to friends you have approved in the mod's friend list (whether you are hosting, the world's name and your mod version), and to GitHub to check for a newer release of this mod. To turn off the update check, delete `update.ini` in `Voyage\Binaries\Win64\ue4ss\Mods\CoopSync`.
+
+**Bug reports** are the one thing that goes to the developer, through Discord, and only after one of the two players sends one:
+
+- A report holds the text you wrote, the logs from this run of the game or the last one, and those of up to three earlier runs that were not sent before. It also says which versions of the mod, the game, UE4SS and Windows you have, how you were connected and how many controllers are plugged in. After a crash the game's own crash report goes along too, which names things like your processor and graphics card. Crash dumps go along only if you tick *Include crash dumps*, which is off every time you open the page.
+- The other player is asked whether to send their logs too, and nothing of theirs is sent unless they say yes. (Versions up to 0.2.99 send their logs and crash dumps without asking, so both players should update.) If they are not connected, they are asked the next time you play together. Their crash dumps are never sent.
+- Windows user names, player names (of three letters or more), Steam IDs and IP addresses are removed from the text files. Crash dumps are not cleaned and can hold such details.
+- To turn bug reports off, for yourself and for reports the other player sends, close the game and delete `webhook.txt` in `Voyage\Binaries\Win64\ue4ss\Mods\CoopSync\coopnet`. An update puts the file back.
 
 ## Code signing
 

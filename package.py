@@ -43,11 +43,17 @@ def fetch_ue4ss():
         z.extractall(UE4SS_DIR)
 
 
-def build_coopnet():
+def build_coopnet(version):
     """Nuitka standalone, not PyInstaller: PyInstaller exes got the upload quarantined on Nexus."""
     work = pathlib.Path(tempfile.gettempdir()) / "coopnet-build"
+    numbers = version.replace("-n", ".")   # a nightly is X.Y.Z-nN; Windows takes numbers only
     subprocess.run([sys.executable, "-m", "nuitka", "--standalone", "--assume-yes-for-downloads",
                     "--windows-console-mode=disable", f"--output-dir={work}", "--output-filename=coopnet.exe",
+                    # Shown under Properties > Details, so the file says what it is.
+                    "--company-name=Caretakers Multiplayer", "--product-name=Caretakers Multiplayer",
+                    "--file-description=Caretakers Multiplayer network helper",
+                    "--copyright=Open source, GPL-3.0",
+                    f"--file-version={numbers}", f"--product-version={numbers}",
                     str(ROOT / "coopnet" / "coopnet.py")], check=True)
     shutil.rmtree(COOPNET, ignore_errors=True)
     shutil.copytree(work / "coopnet.dist", COOPNET)
@@ -56,10 +62,10 @@ def build_coopnet():
         (COOPNET / "webhook.txt").write_text(os.environ["REPORT_WEBHOOK"].strip(), encoding="utf-8")
 
 
-def build_native():
+def build_native(version):
     """CoopSync's C++ part (native/), linked against the UE4SS release fetched above."""
     subprocess.run([sys.executable, str(ROOT / "native" / "build.py"),
-                    str(UE4SS_DIR / "ue4ss" / "UE4SS.dll"), str(DLLS)], check=True)
+                    str(UE4SS_DIR / "ue4ss" / "UE4SS.dll"), str(DLLS), version], check=True)
 
 
 def build_installer(version):
@@ -121,8 +127,8 @@ def main(version):
     (SCRIPTS / "release.lua").write_text(f'return "{version}"\n', encoding="ascii")
     write_changelog()
     fetch_ue4ss()
-    build_coopnet()
-    build_native()
+    build_coopnet(version)
+    build_native(version)
     files = [build_installer(version), build_zip(version)]
     files.append(write_sums(files))
     nexus = build_nexus_zip(version)

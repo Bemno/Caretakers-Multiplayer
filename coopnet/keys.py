@@ -3,7 +3,8 @@
 Players typed into the box and nothing came (reports 2-5/12): the box had the
 focus at each click but lost it every tick to something in the game, so the
 game's own text input never got the keys (report efbd 2026-12-05, host at the
-boat's wheel). The mod uses these only when the box itself stays empty.
+boat's wheel). The mod uses these only when the box itself stays empty. No key
+is read while another window is in front.
 """
 import ctypes
 
@@ -15,11 +16,13 @@ SKIP = {0x10, 0x11, 0x12, 0x14, 0x0D, 0x09, 0x5B, 0x5C, 0x5D, 0xA0, 0xA1, 0xA2, 
 class Typing:
     def __init__(self, user32=None):
         self.on = False
+        self.away = False
         self.down = set()
         self.u = user32
 
     def set(self, on):
         self.on = on
+        self.away = False
         self.down = set()
 
     def _user32(self):
@@ -47,9 +50,16 @@ class Typing:
         if not self.on:
             return []
         u = self._user32()
+        if not self._game_in_front(u):
+            self.away = True
+            return []
         pressed = {vk for vk in range(0x08, 0xFF) if vk not in SKIP and u.GetAsyncKeyState(vk) & 0x8000}
         new = pressed - self.down
         self.down = pressed
+        if self.away:
+            # Keys already held when the player comes back were pressed in the other window.
+            self.away = False
+            return []
         if not new:
             return []
         state = (ctypes.c_ubyte * 256)()
@@ -66,8 +76,7 @@ class Typing:
                 out.append(BACKSPACE)
                 continue
             if vk == ESCAPE:
-                if self._game_in_front(u):
-                    out.append(ESCAPE)
+                out.append(ESCAPE)
                 continue
             if ctrl_only:
                 continue

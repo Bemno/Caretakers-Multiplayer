@@ -9,12 +9,14 @@ local bugreport = require("bugreport")
 local reportbox = require("reportbox")
 local net = require("net")
 local options = require("options")
+local notice = require("notice")
 
 local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
 local BOX_CLASS = "/Game/UI/Focusable/BP_FocusableTextBox.BP_FocusableTextBox_C"
 local WBL = "/Script/UMG.Default__WidgetBlueprintLibrary"
 local RF_CLASS_DEFAULT = 0x10
 local VISIBLE, COLLAPSED = 0, 1
+local CENTER = 1         -- ETextJustify::Center
 
 local log, localPC, lobby
 local doneFor            -- address of the menu we changed
@@ -28,6 +30,7 @@ local page = "main"
 local made = {}          -- address -> true for every button the mod put in the panel
 local hidden = {}        -- address -> visibility of a game button hidden on the list page
 local listSig
+local askShown = false       -- the main page shows the question about this player's logs
 local boxAddr, focusBox     -- the report text box, while the report page is open
 local focusLog = false
 local boxLost, boxLen = 0, 0  -- focus losses and text length on the open report page
@@ -143,6 +146,10 @@ local function labelOf(action)
     local opt = action:match("^o:(.+)$")
     if opt then return options.text(opt, lobby.role() == "guest") end
     if action == "report" then return T("report_bug") end
+    if action == "dumps" then return T("report_dumps") .. ": " .. T(bugreport.dumps and "opt_on" or "opt_off") end
+    if action == "logs" or action == "logsinfo" then return T("logs_ask", bugreport.asks() or "?") end
+    if action == "logsyes" then return T("logs_yes") end
+    if action == "logsno" then return T("logs_no") end
     if action == "versions" then return lobby.versionWarning or "" end
     if action == "send" then return bugreport.status() ~= "" and bugreport.status() or T("send") end
     local empty = tonumber(action:match("^e:(%d+)$"))
@@ -176,6 +183,8 @@ local function addButton(menu, panel, action, slot)
     require("menu").copyLook(menu.SaveBtn, btn)
     applySlot(panel:AddChild(btn), slot)
     btn:SetText(FText(labelOf(action)), 0)
+    -- A label of two lines is centred like the short ones, not set from the left.
+    pcall(function() btn.MainTB:SetJustification(CENTER) end)
     btn:SetVisibility(VISIBLE)
     made[btn:GetAddress()] = true
     ours[btn:GetAddress()] = action
@@ -192,6 +201,11 @@ local function change(menu)
     save:SetVisibility(COLLAPSED)
     pcall(function() menu.LoadFromFileBtn:SetVisibility(COLLAPSED) end)
     local actions = lobby.role() == "host" and { "save", "load", "options", "report" } or { "options", "report" }
+    askShown = bugreport.asks() ~= nil
+    if askShown then
+        table.insert(actions, 1, "logs")
+        pcall(notice.logsSeen)
+    end
     if lobby.versionWarning then table.insert(actions, 1, "versions") end
     local tail, moving = {}, false
     for _, w in ipairs(children(panel)) do
@@ -201,6 +215,35 @@ local function change(menu)
     for _, t in ipairs(tail) do panel:RemoveChild(t.w) end
     for _, action in ipairs(actions) do addButton(menu, panel, action, slotOf(menu.ContinueBtn)) end
     for _, t in ipairs(tail) do applySlot(panel:AddChild(t.w), t.slot) end
+end
+
+-- A text over the buttons that grows with it: a button keeps its height, and more than
+-- two lines ran over the button below. The question alone, as a button, if it fails.
+local TEXT_WIDTH = 450
+local function addText(menu, panel, text, slot)
+    local size
+    local ok, err = pcall(function()
+        local function new(cls) return StaticConstructObject(StaticFindObject(cls), menu.WidgetTree, 0, 0, 0, nil, false, false, nil) end
+        local box, back, tb = new("/Script/UMG.SizeBox"), new("/Script/UMG.Border"), new("/Script/UMG.TextBlock")
+        box:SetWidthOverride(TEXT_WIDTH)
+        back:SetBrushColor({ R = 0, G = 0, B = 0, A = 0.85 })
+        back:SetPadding({ Left = 20, Top = 14, Right = 20, Bottom = 14 })
+        tb:SetFont(menu.ContinueBtn.MainTB.Font)
+        tb:SetAutoWrapText(true)
+        tb:SetJustification(CENTER)
+        tb:SetText(FText(text))
+        back:AddChild(tb)
+        box:AddChild(back)
+        size = box
+    end)
+    if not ok then
+        log("pausmeny: texten gick inte att skapa: %s", tostring(err))
+        addButton(menu, panel, "logsinfo", slot)
+        return
+    end
+    applySlot(panel:AddChild(size), slot)
+    size:SetVisibility(VISIBLE)
+    made[size:GetAddress()] = true
 end
 
 -- The ten multiplayer slots as on the Host page (user 2026-11-21): a slot's
@@ -242,7 +285,11 @@ local function optionList()
     return out
 end
 
-local LISTS = { list = worldList, autos = autoList, save = saveList, options = optionList }
+-- The other player sent a bug report: whether this player's logs go too. The question and
+-- what is sent stand over the answers (showList).
+local function logsList() return { "logsyes", "logsno" } end
+
+local LISTS = { list = worldList, autos = autoList, save = saveList, options = optionList, logs = logsList }
 
 local function hideAll(panel)
     for _, w in ipairs(children(panel)) do
@@ -262,13 +309,14 @@ local function showList(menu, which)
     if which == "autos" and #entries == 0 then
         addButton(menu, panel, "noautos", slot)
     end
+    if which == "logs" then addText(menu, panel, labelOf("logsinfo") .. "\n\n" .. T("help_logs_ask"), slot) end
     for _, action in ipairs(entries) do addButton(menu, panel, action:match("^(s:%d+)") or action, slot) end
     addButton(menu, panel, "back", slot)
     listSig = table.concat(entries, "|")
     page = which
 end
 
--- A text box and Send: the report covers this session from both games.
+-- A text box, whether crash dumps go too, and Send.
 local function showReport(menu)
     local panel = menu.SaveBtn:GetParent()
     local slot = slotOf(menu.ContinueBtn)
@@ -289,7 +337,7 @@ local function showReport(menu)
         boxLost, boxLen = 0, 0
         keyQueue, gameTyped = {}, false
     end
-    for _, action in ipairs({ "send", "back" }) do addButton(menu, panel, action, slot) end
+    for _, action in ipairs({ "dumps", "send", "back" }) do addButton(menu, panel, action, slot) end
     page = "report"
 end
 
@@ -508,8 +556,40 @@ local function watchExit(menu)
     end
 end
 
+local function opened(menu)
+    doneFor = menu:GetAddress()
+    -- The tick must find it too: between its searches it took the menu for closed, and this
+    -- drew it again and again.
+    menuPath = menu:GetFullName():match("%S+%s+(.+)") or menuPath
+    local ok, err = pcall(change, menu)
+    if not ok then log("pausmeny-fel: %s", tostring(err)) end
+    log("pausmeny: Save/Load dolda (%s)", tostring(lobby.role()))
+end
+
+-- The game's own buttons were seen before ours took their place, for as long as the tick took
+-- to come round. Looked for every frame while the tick runs, in the DLL's live list: without
+-- the DLL it would be a search of every object, so then the tick does it alone.
+local lastTick, watching = -100, false
+function M.frame()
+    if doneFor or not require("native").liveOn then return end
+    for _, m in ipairs(require("native").all("BP_VoyageInGameMenu_C", RF_CLASS_DEFAULT) or {}) do
+        if isOpen(m) then return opened(m) end
+    end
+end
+local function watch()
+    lastTick = os.clock()
+    if watching then return end
+    watching = true
+    LoopInGameThreadWithDelay(1, function()
+        if os.clock() - lastTick > 1 then watching = false return true end
+        pcall(M.frame)
+        return false
+    end)
+end
+
 -- Runs in the world while a multiplayer role is set.
 function M.tick()
+    watch()
     pcall(hideSaveNotices)
     pcall(blockSlotLists)
     local menu = findMenu()
@@ -518,13 +598,7 @@ function M.tick()
         setTyping(false)
         return
     end
-    local a = menu:GetAddress()
-    if doneFor ~= a then
-        doneFor = a
-        local ok, err = pcall(change, menu)
-        if not ok then log("pausmeny-fel: %s", tostring(err)) end
-        log("pausmeny: Save/Load dolda (%s)", tostring(lobby.role()))
-    end
+    if doneFor ~= menu:GetAddress() then opened(menu) end
     -- The game may show its buttons again when the menu reopens.
     pcall(function()
         if menu.SaveBtn:GetVisibility() ~= COLLAPSED then menu.SaveBtn:SetVisibility(COLLAPSED) end
@@ -551,6 +625,15 @@ function M.tick()
         if not ok then log("pausmeny-rapport-fel: %s", tostring(err)) end
     elseif act == "send" and bugreport.canSend() then
         bugreport.send("now", typedReport(menu))
+    elseif act == "dumps" then
+        bugreport.dumps = not bugreport.dumps
+    elseif act == "logs" then
+        local ok, err = pcall(showList, menu, "logs")
+        if not ok then log("pausmeny-lista-fel: %s", tostring(err)) end
+    elseif act == "logsyes" or act == "logsno" then
+        bugreport.answer(act == "logsyes")
+        local ok, err = pcall(change, menu)
+        if not ok then log("pausmeny-fel: %s", tostring(err)) end
     elseif act == "options" then
         local ok, err = pcall(showList, menu, "options")
         if not ok then log("pausmeny-lista-fel: %s", tostring(err)) end
@@ -562,6 +645,11 @@ function M.tick()
     elseif act and act:sub(1, 2) == "w:" then
         log("pausmeny: laddar %s", act:sub(3))
         lobby.saveThen(function() lobby.loadWorld(act:sub(3)) end)
+    end
+    -- The question can come while the menu is open.
+    if page == "main" and (bugreport.asks() ~= nil) ~= askShown then
+        local ok, err = pcall(change, menu)
+        if not ok then log("pausmeny-fel: %s", tostring(err)) end
     end
     -- The world list comes from coopnet a moment after it is asked for.
     if LISTS[page] and table.concat(LISTS[page](), "|") ~= listSig then

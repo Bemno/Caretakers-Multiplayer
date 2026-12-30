@@ -37,6 +37,7 @@ local rows = {}          -- address of a row holding two widgets side by side
 local hostSlot           -- slot picked on the Host tab; nil = the newest
 local hostNet = 1         -- 1 Steam, 2 LAN: the game's list box holds numbers
 local reportWhich, reportBack = "last", "options"
+local logsBack = "options" -- page the question about this player's logs returns to
 local ours = {}          -- address -> action (false for the status line)
 local origVis = {}       -- address of a game button -> its visibility
 local clicked = {}
@@ -76,7 +77,7 @@ local TABS = {
 local PAGE_TAB = {
     join = 2, modsync = 2,
     options = 3, manage = 3, autos = 3, archive = 3, world = 3, confirm = 3, rename = 3, import = 3,
-    friend = 3, confirmfriend = 3, addfriend = 3, report = 3,
+    friend = 3, confirmfriend = 3, addfriend = 3, report = 3, logsask = 3,
     mods = 4,
 }
 local TAB_PAGES = { "BP_Options_Game", "BP_Options_Accessability", "BP_Options_Audio", "BP_Options_Video", "BP_Options_Graphics" }
@@ -391,6 +392,8 @@ local function openTab(p)
         lobby.refresh()
         drafts.name = lobby.playerName
         net.send("steam", "lanip")
+        -- Asked here too: the answer adds a row to Options, which moved the page as it was opened.
+        if not upd.channel then net.send("update", "channel") end
     elseif p == "join" then
         lobby.refresh()
         drafts.name = lobby.playerName
@@ -456,6 +459,8 @@ local function entries()
     -- On Host and Join as well as Options (user 2026-12-17).
     local function reportEntry(backTo)
         if bugreport.disabled() then return end
+        local who = bugreport.asks()
+        if who then add(T("logs_ask", who), function() logsBack = backTo page = "logsask" end, "help_logs_ask") end
         local which = bugreport.which()
         local label = which == "now" and "report_bug" or bugreport.pendingCrash and "report_crash" or "report_last"
         add(T(label), openReport(which, backTo), "help_report")
@@ -580,6 +585,7 @@ local function entries()
             if i > MAX_LIST * 2 then break end
             local id = f.id
             local row = add(friendText(f), function() selectedFriend = id page = "friend" end, "help_friend_entry")
+            row.key = id           -- the same friend with a new status stays the same row
             row.green = friends.online(f) and f.state == "ok"
         end
         add(T("add_friend"), function() drafts.friend = "" page = "addfriend" end, "help_add_friend")
@@ -635,12 +641,20 @@ local function entries()
         end
     elseif page == "report" then
         box("report", "report_hint", reportbox.MAX, "help_report", true)
+        check(T("report_dumps"), bugreport.dumps, function(on) bugreport.dumps = on end, "help_report_dumps")
         if bugreport.status() ~= "" then add(bugreport.status(), false) end
         if bugreport.canSend() then add(T("send"), function() bugreport.send(reportWhich, typed("report")) end, "help_send") end
         if reportWhich == "last" and bugreport.pendingCrash then
             add(T("dont_send"), function() bugreport.dismiss() page = reportBack end, "help_dont_send")
         end
         back(reportBack)
+    elseif page == "logsask" then
+        local who = bugreport.asks()
+        if not who then page = logsBack return entries() end
+        add(T("logs_ask", who), false, "help_logs_ask")
+        add(T("logs_yes"), function() bugreport.answer(true) page = logsBack end, "help_logs_ask")
+        add(T("logs_no"), function() bugreport.answer(false) page = logsBack end, "help_logs_ask").withPrev = true
+        back(logsBack)
     elseif page == "autos" then
         for _, w in ipairs(lobby.autosaves()) do
             local name = w.name
@@ -720,6 +734,24 @@ end
 local function signature(list)
     local t = { page }
     for _, x in ipairs(list) do t[#t + 1] = x.text .. (x.kind and ("=" .. tostring(x.value)) or "") end
+    return table.concat(t, "\n")
+end
+
+-- What a page is built of. The same rows with another text or value are changed where they
+-- stand (freshen): picking a setting took the whole page away and drew it again. A button
+-- that does something else is another row: the release of a long press on "Apply" would
+-- have been taken for a press on "Restart game", drawn on the same button.
+local rowAt = {}            -- place in the list -> { a = address, text = shown }
+local function shape(list)
+    local t = { page }
+    for _, x in ipairs(list) do
+        local r = { x.kind or x.box or "button", tostring(x.withPrev), tostring(x.fn and true), tostring(x.green and true),
+            tostring(x.max), tostring(x.hint), tostring(x.help) }
+        if x.key then r[#r + 1] = x.key
+        elseif not x.box and x.kind ~= "invite" and (x.kind or x.fn) then r[#r + 1] = x.text end
+        for _, o in ipairs(x.opts or {}) do r[#r + 1] = tostring(o[1]) .. "=" .. o[2] end
+        t[#t + 1] = table.concat(r, "|")
+    end
     return table.concat(t, "\n")
 end
 
@@ -877,7 +909,51 @@ local function template(d, field)
     if ok and w and w:IsValid() then return w end
 end
 
+local function infoFor(x, title, key)
+    return { title = title, text = (key == x.help and x.helpText) or T(key) }
+end
+
+-- New texts, values and actions for the rows already on the page. False: a row is missing.
+local function freshen(menu, d, list)
+    local byAddr = {}
+    for _, w in ipairs(ourChildren(menu)) do byAddr[w:GetAddress()] = w end
+    for i in ipairs(list) do
+        if not (rowAt[i] and byAddr[rowAt[i].a]) then return false end
+    end
+    for i, x in ipairs(list) do
+        local a, w = rowAt[i].a, byAddr[rowAt[i].a]
+        if x.kind == "list" or x.kind == "check" then
+            local v = values[a]
+            local value = x.value
+            if x.kind == "check" then value = x.value and true or false end
+            v.fn = x.fn
+            if v.value ~= value then
+                v.value = value
+                if x.kind == "list" then w:SetSelectedByValue(value) else w:SetIsChecked(value, false) end
+            end
+        elseif x.kind == "invite" then
+            if rowAt[i].text ~= x.text then w:SetEditTextNoDelegate(FText(x.value)) end
+            if rowAt[i].copy then ours[rowAt[i].copy] = x.fn end
+        elseif not x.box then
+            if rowAt[i].text ~= x.text then w:SetText(FText(x.text), 0) end
+            ours[a] = x.fn or false
+        end
+        rowAt[i].text = x.text
+        if helpOf[a] and x.help and not x.box and x.kind ~= "invite" then
+            local was = helpOf[a]
+            helpOf[a] = infoFor(x, x.text, x.help)
+            if win.help == was then win.help = helpOf[a] end
+        end
+    end
+    -- The game shows its Apply button again after a change.
+    hideGameParts(d)
+    labelTabs(d)
+    showHelp(d, win.help)
+    return true
+end
+
 local function renderWindow(d, list, tab)
+    rowAt = {}
     labelTabs(d)
     local function forget(w)
         local a = w:GetAddress()
@@ -921,7 +997,7 @@ local function renderWindow(d, list, tab)
     local function help(w, x, title, key)
         key = key or x.help
         if not (w and key) then return end
-        local info = { title = title, text = (key == x.help and x.helpText) or T(key) }
+        local info = infoFor(x, title, key)
         helpOf[w:GetAddress()] = info
         win.help = win.help or info
     end
@@ -1009,6 +1085,7 @@ local function renderWindow(d, list, tab)
                     pcall(function() b:SetEditTextNoDelegate(FText(drafts[x.box] or "")) end)
                 end
                 boxes[x.box] = b:GetAddress()
+                rowAt[i] = { a = b:GetAddress(), text = x.text }
                 if x.focus then focusKey = x.box end
                 help(b, x, T(x.hint or "name_hint"))
             end
@@ -1032,12 +1109,14 @@ local function renderWindow(d, list, tab)
             if b then
                 pcall(function() b:SetEditTextNoDelegate(FText(x.value)) end)
                 pcall(function() b.EditableTextBox:SetIsReadOnly(true) end)
+                rowAt[i] = { a = b:GetAddress(), text = x.text }
                 help(b, x, T("invite_h"))
             end
             local c = make(BTN_CLASS, tplList, nil, row, row and { SizeRule = 0, Value = 1 })
             if c then
                 c:SetText(FText(x.copy), 0)
                 ours[c:GetAddress()] = x.fn
+                if rowAt[i] then rowAt[i].copy = c:GetAddress() end
                 help(c, x, x.copy, x.helpCopy)
             end
         elseif x.kind == "list" then
@@ -1048,6 +1127,7 @@ local function renderWindow(d, list, tab)
                 local a = w:GetAddress()
                 ours[a] = false
                 values[a] = { get = function(v) return v:GetSelectedValue() end, value = x.value, fn = x.fn }
+                rowAt[i] = { a = a, text = x.text }
                 help(w, x, x.text)
             end
         elseif x.kind == "check" then
@@ -1057,6 +1137,7 @@ local function renderWindow(d, list, tab)
                 local a = w:GetAddress()
                 ours[a] = false
                 values[a] = { get = function(v) return v:IsChecked() end, value = x.value and true or false, fn = x.fn }
+                rowAt[i] = { a = a, text = x.text }
                 help(w, x, x.text)
             end
         else
@@ -1066,6 +1147,7 @@ local function renderWindow(d, list, tab)
             if w then
                 w:SetText(FText(x.text), 0)
                 ours[w:GetAddress()] = x.fn or false
+                rowAt[i] = { a = w:GetAddress(), text = x.text }
                 help(w, x, x.text)
                 if x.green then
                     pcall(function() w.MainTB:SetColorAndOpacity({ SpecifiedColor = { R = 0.3, G = 0.9, B = 0.35, A = 1 }, ColorUseRule = 0 }) end)
@@ -1292,14 +1374,76 @@ function M.hideCheat()
     end
 end
 
+local draw
+local lastTick = -100
+
+-- A new tab is empty until its page is drawn, and that was looked for four times a second:
+-- the page was blank for up to 0.25 s (measured 2026-12-28). Looked for every frame.
+function M.watchTab()
+    -- Only while the title screen ticks: after a world is loaded its menu is freed memory.
+    if os.clock() - lastTick > 0.25 or not (win.addr and win.tab) or lobby.isConnecting() then return end
+    for _, d in ipairs(require("native").all("BP_Options_Dialog_C", 0x10) or {}) do
+        if d:IsValid() and d:GetAddress() == win.addr and isLive(d) and d:IsInViewport() then
+            local cur = activeTab(d)
+            if cur and cur ~= win.tab and TABS[cur] and currentMenu and currentMenu:IsValid() then draw(currentMenu) end
+            return
+        end
+    end
+end
+
 function M.watchCheat()
     if M.watching then return end
     M.watching = true
     LoopInGameThreadWithDelay(1, function()
         if not mainRendered then M.watching = false return true end
         pcall(M.hideCheat)
+        pcall(M.watchTab)
         return false
     end)
+end
+
+-- The Multiplayer window: opened or closed as the page asks, and drawn when it differs.
+function draw(menu)
+    local connecting = lobby.isConnecting()
+    local d = window(menu, page ~= "main" or connecting)
+    if not d then return end
+    local cur = activeTab(d)
+    if win.tab and cur and cur ~= win.tab and TABS[cur] and not connecting then
+        log("meny: flik %d", cur)
+        openTab(TABS[cur].page)
+    end
+    local want = connecting and 1 or PAGE_TAB[page] or 1
+    if cur ~= want then showTab(d, want) end
+    win.tab = want
+    if focusKey then
+        -- Typing goes to the box only once it has keyboard focus.
+        local w = boxWidget(menu, focusKey)
+        if w and pcall(function() reportbox.inner(w):SetKeyboardFocus() end) then focusKey = nil end
+    end
+    -- The name is saved as it is typed, on both Host and Join (user 2026-12-13).
+    if boxes.name then
+        local n = readBox(menu, "name")
+        if n:gsub("%s", "") ~= "" and n:gsub("^%s+", ""):gsub("%s+$", "") ~= lobby.playerName then lobby.setPlayerName(n) end
+    end
+    local list = entries()
+    local sig = want .. signature(list)
+    if sig ~= win.sig then
+        local form = want .. shape(list)
+        local okF, same = false, false
+        if win.sig and form == win.form then
+            okF, same = pcall(freshen, menu, d, list)
+            if not okF then log("meny: raderna ritas om: %s", tostring(same)) end
+        end
+        if not (okF and same) then
+            for key in pairs(boxes) do readBox(menu, key) end
+            local ok, err = pcall(renderWindow, d, list, want)
+            if not ok then log("meny-ritfel: %s", tostring(err)) end
+        end
+        win.sig, win.form = sig, form
+    else
+        showHelp(d, win.help)
+    end
+    M.veil(false)
 end
 
 -- Runs on the title screen only.
@@ -1320,7 +1464,7 @@ function M.tick()
         return
     end
     hook()
-    currentMenu = menu
+    currentMenu, lastTick = menu, os.clock()
     local q = clicked
     clicked = {}
     local seen = {}
@@ -1355,38 +1499,7 @@ function M.tick()
         and (page == "host" or page == "join") then
         page = "updateask"
     end
-    local connecting = lobby.isConnecting()
-    local d = window(menu, page ~= "main" or connecting)
-    if not d then return end
-    local cur = activeTab(d)
-    if win.tab and cur and cur ~= win.tab and TABS[cur] and not connecting then
-        log("meny: flik %d", cur)
-        openTab(TABS[cur].page)
-    end
-    local want = connecting and 1 or PAGE_TAB[page] or 1
-    if cur ~= want then showTab(d, want) end
-    win.tab = want
-    if focusKey then
-        -- Typing goes to the box only once it has keyboard focus.
-        local w = boxWidget(menu, focusKey)
-        if w and pcall(function() reportbox.inner(w):SetKeyboardFocus() end) then focusKey = nil end
-    end
-    -- The name is saved as it is typed, on both Host and Join (user 2026-12-13).
-    if boxes.name then
-        local n = readBox(menu, "name")
-        if n:gsub("%s", "") ~= "" and n:gsub("^%s+", ""):gsub("%s+$", "") ~= lobby.playerName then lobby.setPlayerName(n) end
-    end
-    local list = entries()
-    local sig = want .. signature(list)
-    if sig ~= win.sig then
-        for key in pairs(boxes) do readBox(menu, key) end
-        local ok, err = pcall(renderWindow, d, list, want)
-        if not ok then log("meny-ritfel: %s", tostring(err)) end
-        win.sig = sig
-    else
-        showHelp(d, win.help)
-    end
-    M.veil(false)
+    draw(menu)
 end
 
 return M

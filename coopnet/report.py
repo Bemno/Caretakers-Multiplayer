@@ -266,8 +266,9 @@ def scrub(text, names):
     return text
 
 
-def build_zip(src_dir, names, limit=LIMIT):
-    """The report as a zip, and the dumps left out to stay under the limit."""
+def build_zip(src_dir, names, limit=LIMIT, with_dumps=False):
+    """The report as a zip, and the dumps left out: all of them unless the player chose to
+    send them (they are not cleaned), or when they would go over the limit."""
     texts, dumps = [], []
     for root, _, files in os.walk(src_dir):
         for name in sorted(files):
@@ -286,18 +287,19 @@ def build_zip(src_dir, names, limit=LIMIT):
             else:
                 dumps.append((arc, path))
 
-    def pack(with_dumps):
+    def pack(chosen):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             for arc, data in texts:
                 z.writestr(arc, data)
-            for arc, path in with_dumps:
+            for arc, path in chosen:
                 z.write(path, arc)
         return buf.getvalue()
 
-    data = pack(dumps)
-    if len(data) <= limit or not dumps:
-        return data, []
+    if with_dumps or not dumps:
+        data = pack(dumps)
+        if len(data) <= limit or not dumps:
+            return data, []
     return pack([]), [arc for arc, _ in dumps]
 
 
@@ -333,7 +335,8 @@ def _thread(fn):
 
 
 class Sender:
-    """report|<seq>|send|<id>|<now|last>|<names>|<header>|<text> and
+    """report|<seq>|send|<id>|<now|last|peer>|<names>|<header>|<text> (now+dumps or last+dumps
+    when the player chose to send the crash dumps) and
     report|<seq>|dismiss and report|<seq>|names|<a,b> from Lua; answers report|0|sent|failed|disabled."""
 
     def __init__(self, webhook, paths, session_start, post=http_post, spawn=_thread, clock=time.monotonic, transport=lambda: "?"):
@@ -404,8 +407,12 @@ class Sender:
             return
         if rid in self.done_ids:
             return
-        # The other game's request comes with the report it belongs to.
+        dumps = which.endswith("+dumps")
+        which = which.removesuffix("+dumps")
+        # The other game's request comes with the report it belongs to. Its dumps never go:
+        # this player was asked about the logs only.
         peer = which == "peer"
+        dumps = dumps and not peer
         now = self.clock()
         if not peer and self.last_send is not None and now - self.last_send < MIN_GAP:
             self._event(f"report|0|failed|{rid}|too soon")
@@ -415,9 +422,9 @@ class Sender:
             self.last_send = now
         which = "now" if peer else which
         self.threads = [t for t in self.threads if t is not None and t.is_alive()]
-        self.threads.append(self.spawn(lambda: self._send(rid, which, [n for n in names.split(",") if n], header, text)))
+        self.threads.append(self.spawn(lambda: self._send(rid, which, [n for n in names.split(",") if n], header, text, dumps)))
 
-    def _send(self, rid, which, names, header, text):
+    def _send(self, rid, which, names, header, text, dumps=False):
         try:
             if which == "last" and not os.path.isdir(self.paths.last_dir):
                 which = "now"
@@ -439,7 +446,7 @@ class Sender:
                 for _, old in prev:
                     info = dict(info, names=info.get("names", []) + old.get("names", []))
             names = names + [n for n in sorted(self.names) + info.get("names", []) if n not in names]
-            data, dropped = build_zip(src, names)
+            data, dropped = build_zip(src, names, with_dumps=dumps)
             role = (re.search(r"role=(\w+)", header) or [None, self.paths.io_name])[1]
             content = (f"**Bug report {rid}** ({which}, crash: {'yes' if info.get('crashed') else 'no'})\n"
                        f"{scrub(header, names)} net={self.transport()} {environment(self.paths)} {platform()} {gamepads()}\n> {scrub(text.strip(), names) or '(no text)'}")
@@ -447,7 +454,7 @@ class Sender:
                 runs = ", ".join(f"{'prev' if d == self.paths.last_dir else 'prev' + d[-1]}/ (crash: {'yes' if old.get('crashed') else 'no'})" for d, old in prev)
                 content += f"\nPrevious run{'s' if len(prev) > 1 else ''} in {runs}"
             if dropped:
-                content += f"\nLeft out (too big): {', '.join(dropped)}"
+                content += f"\nLeft out ({'too big' if dumps else 'crash dumps not chosen'}): {', '.join(dropped)}"
             body, ctype = multipart({"content": content[:2000], "allowed_mentions": {"parse": []}},
                                     f"report-{rid}-{role}.zip", data)
             self.post(self.webhook, body, ctype)

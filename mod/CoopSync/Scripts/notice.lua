@@ -28,9 +28,10 @@ local WARN_SECONDS = 12      -- the version warning is longer, and has to be rea
 local SMALL_SECONDS, SMALL_SCALE, SMALL_MARGIN, SMALL_TOP = 2.5, 0.6, 24, 0.03
 local MAX_QUEUED = 6        -- a burst (a whole session leaving) is cut short
 -- The box fits its text: the text's own width (slate units) plus the
--- notice's margins; CHAR_X estimates it when the text cannot be measured.
-local SIZE_Y, TOP = 90, 0.12
-local PAD_X, CHAR_X, MIN_X, MAX_X = 64, 13, 200, 1400
+-- notice's margins, the same on every side (the text starts 16 in and 20 down); CHAR_X
+-- estimates it when the text cannot be measured.
+local SIZE_Y, TOP = 68, 0.12
+local PAD_X, CHAR_X, MIN_X, MAX_X = 32, 13, 200, 1400
 local TRANSFORM_NONE = 0    -- ETextTransformPolicy::None (the notice writes in capitals)
 local HIT_TEST_INVISIBLE = 3
 local VIEWPORT_Z = 1000     -- above the game's HUD
@@ -212,13 +213,27 @@ function M.worldKept(name) arrival = { "ntc_worldkept", name } end
 -- lobby.lua: the other player runs another release of the mod (a ready text).
 local warning, warned
 function M.versions(text) warning = text end
+-- bugreport.lua: the other player sent a report and this one is asked for their logs.
+local logsName, logsNote
+function M.logsAsked(name) logsName = name end
+-- pausemenu.lua: the Esc menu shows the question itself, and the note lay over its buttons.
+function M.logsSeen()
+    logsName = nil
+    if not logsNote then return end
+    for i = #queue, 1, -1 do if queue[i] == logsNote then table.remove(queue, i) end end
+    if current == logsNote then
+        current, small = nil, false
+        pcall(hide)
+    end
+    logsNote = nil
+end
 
 
 -- Every tick. inWorld: settled in the world (main.lua); notes only then.
 function M.tick(now, inWorld)
     ready = inWorld and true or false
     if broken then return end
-    if current and (now - shownAt >= (small and SMALL_SECONDS or current == warned and WARN_SECONDS or SHOW_SECONDS) or not ready) then
+    if current and (now - shownAt >= (small and SMALL_SECONDS or (current == warned or current == logsNote) and WARN_SECONDS or SHOW_SECONDS) or not ready) then
         current, small = nil, false
         local ok, err = pcall(hide)
         if not ok then log.debug("notice: hide: %s", tostring(err)) end
@@ -227,6 +242,10 @@ function M.tick(now, inWorld)
     if arrival then
         add(arrival[1], arrival[2])
         arrival = nil
+    end
+    if logsName then
+        logsNote, logsName = T("ntc_logsask", logsName), nil
+        queue[#queue + 1] = logsNote
     end
     if warning then
         table.insert(queue, 1, warning)

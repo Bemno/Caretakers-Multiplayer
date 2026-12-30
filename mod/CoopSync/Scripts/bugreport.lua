@@ -1,6 +1,7 @@
 -- Bug reports. coopnet copies, cleans, packs and posts the logs (report.py);
 -- this sends the request and keeps the state the menus show. During a session
--- the other game is asked to send its own logs under the same id. Not connected, or
+-- the other player is asked to send their logs under the same id; nothing goes before they
+-- say yes. Not connected, or
 -- no answer, it is asked when the same two play together again: a report from a player
 -- alone at the title screen came without the other's logs (20261226-034557-8899). The
 -- other's coopnet keeps its last three runs and sends them along.
@@ -10,17 +11,20 @@ local net = require("net")
 local lobby = require("lobby")
 local hostlost = require("hostlost")
 local reportbox = require("reportbox")
+local notice = require("notice")
 local okRelease, RELEASE = pcall(require, "release")
 
 local log = function() end
 local state, detail = "", ""
 local sentAt = 0
+local ownId               -- this player's own report: the menus show how that one went
 -- coopnet answers sent or failed; none means coopnet is not running.
 local ANSWER_WAIT = 90
 local disabled = false
 M.pendingCrash = false   -- the last run crashed and its report is not sent
 M.pendingLast = false    -- the last run's logs are kept and not sent
 M.inWorld = false        -- a world was played this run: "now" holds its logs
+M.dumps = false          -- the player ticked that the crash dumps go too: they are not cleaned
 
 
 local function clean(s) return ((s or ""):gsub("[|\r\n,]", " ")) end
@@ -37,6 +41,9 @@ local owedPath
 local partner, partnerAt = nil, 0
 local owed, askAt, askedAt = {}, nil, {}
 local asked = {}                -- ids the other game asked for: answered once its logs are up
+-- The other player's reports this player has not answered yet, { id, text, name }, and
+-- the answers given: "yes" (not up yet), "sent" or "no".
+local waiting, answers = {}, {}
 
 local function saveOwed()
     local f = owedPath and io.open(owedPath, "w")
@@ -132,15 +139,15 @@ local function logPicture()
     if not any then log("  (inget ändrat)") end
 end
 
-local function sendAs(id, which, text)
+local function sendAs(id, which, text, dumps)
     if disabled then state = "disabled" return end
-    if which ~= "last" then pcall(logPicture) end
+    if which == "now" then pcall(logPicture) end
     local header = string.format("version=%s role=%s link=%s peer=%s", okRelease and RELEASE or lobby.VERSION,
         lobby.role() or "menu", lobby.hostMode or "-", peerConnected() and "connected" or "not connected")
         .. (which ~= "last" and extraHeader() or "")
-    net.send("report", "send", id, which, clean(lobby.playerName) .. "," .. clean(lobby.peerName), header, clean(text))
-    state, detail, sentAt = "sending", "", os.time()
-    log("felrapport %s (%s) begärd", id, which)
+    if which ~= "peer" then state, detail, sentAt, ownId = "sending", "", os.time(), id end
+    net.send("report", "send", id, which .. (dumps and "+dumps" or ""), clean(lobby.playerName) .. "," .. clean(lobby.peerName), header, clean(text))
+    log("felrapport %s (%s%s) begärd", id, which, dumps and ", med kraschdumpar" or "")
 end
 
 -- At the title screen the logs of a world played this run are still being
@@ -150,7 +157,7 @@ function M.which() return M.inWorld and "now" or "last" end
 function M.send(which, text)
     text = reportbox.cut(text)
     local id = os.date("%Y%m%d-%H%M%S") .. string.format("-%04x", math.random(0, 0xffff))
-    sendAs(id, which, text)
+    sendAs(id, which, text, M.dumps)
     if disabled or not partner or os.time() - partnerAt > PARTNER_DAYS * 86400 then return end
     local o = { id = id, name = partner, at = os.time(), tries = 0, text = clean(text) }
     owed[#owed + 1] = o
@@ -164,6 +171,42 @@ local function answered(id)
     for i, o in ipairs(owed) do
         if o.id == id then table.remove(owed, i) saveOwed() return end
     end
+end
+
+local function sendPeer(id, text)
+    asked[id] = true
+    sendAs(id, "peer", "(from the other player) " .. text)
+end
+
+-- The other player sent a report. Asked again for one already answered (its reply was
+-- lost, or the upload failed) the player is not asked twice.
+local function peerAsks(id, text)
+    if not id or not id:match("^[%w%-]+$") then return end
+    local was = answers[id]
+    if disabled or was == "no" or was == "sent" then net.send("bugreportok", id) return end
+    if was == "yes" then sendPeer(id, text) return end
+    for _, w in ipairs(waiting) do if w.id == id then return end end
+    if #waiting >= MAX_OWED then return end
+    pcall(logPicture)      -- how it was here when the other player reported
+    waiting[#waiting + 1] = { id = id, text = text, name = clean(lobby.peerName or partner or "?") }
+    log("felrapport %s: den andra spelaren ber om loggarna, frågan ställs", id)
+    pcall(notice.logsAsked, waiting[#waiting].name)
+end
+
+-- Who asks for this player's logs, or nil: the menus put the question.
+function M.asks()
+    if disabled or not waiting[1] then return nil end
+    return waiting[1].name
+end
+
+function M.answer(yes)
+    local w = table.remove(waiting, 1)
+    if not w then return end
+    answers[w.id] = yes and "yes" or "no"
+    log("felrapport %s: loggarna %s", w.id, yes and "skickas" or "skickas inte")
+    if yes then sendPeer(w.id, w.text)
+    -- Versions before the question wait for this reply too, and stop asking.
+    else net.send("bugreportok", w.id) end
 end
 
 function M.dismiss()
@@ -189,8 +232,7 @@ function M.handle(msg)
         return false
     end
     if msg[1] == "bugreport" then
-        sendAs(msg[3], "peer", "(from the other player) " .. (msg[4] or ""))
-        asked[msg[3] or ""] = true
+        peerAsks(msg[3], msg[4] or "")
         return true
     end
     if msg[1] == "bugreportok" then answered(msg[3]) return true end
@@ -198,15 +240,15 @@ function M.handle(msg)
     if msg[2] ~= "0" then return true end
     local what = msg[3]
     if what == "sent" then
-        state = "sent"
+        if msg[4] == ownId then state = "sent" end
         if asked[msg[4]] then
-            asked[msg[4]] = nil
+            asked[msg[4]], answers[msg[4]] = nil, "sent"
             net.send("bugreportok", msg[4])
         end
         M.pendingCrash, M.pendingLast = false, false
     elseif what == "failed" then
-        state, detail = "failed", msg[5] or ""
-        log("felrapport misslyckades: %s", detail)
+        if msg[4] == ownId then state, detail = "failed", msg[5] or "" end
+        log("felrapport misslyckades: %s", msg[5] or "")
     elseif what == "disabled" then
         disabled = true
     elseif what == "pending" then
@@ -216,7 +258,7 @@ function M.handle(msg)
 end
 
 function M.disabled() return disabled end
-function M.reset() state, detail = "", "" end
+function M.reset() state, detail, M.dumps = "", "", false end
 function M.sent() return state == "sent" end
 function M.canSend() return state ~= "sent" and state ~= "sending" end
 
