@@ -8,14 +8,17 @@ local M = {}
 local T = require("text")
 
 local LOST_SECONDS = 10
-local CONFIRM_HOOK = "/Script/Voyage.VoyageBaseDialogWidget:ConfirmDialog"
+-- What a press on either button calls, with the button. ConfirmDialog never reaches a hook:
+-- the game calls it from its own code (tried in the game 2026-12-29).
+local PRESSED_HOOK = "/Script/Voyage.VoyageBaseDialogWidget:OnConfirmButtonClicked"
 local TWO_BUTTONS = "/Game/Data/UI/Dialogs/DA_Dialog_Delete_SaveGameSlot.DA_Dialog_Delete_SaveGameSlot"
--- Yes = wait, No = quit; Cancel (Esc) waits too, so a stray Esc never quits.
+-- Yes = wait, No = quit; closed without a button waits too, so a stray Esc never quits.
 local YES, NO = 1, 2
 
 local log, localPC, lobby
 local lastHeard = os.time()
 local shownPath                -- the dialog while it is up
+local quitText                 -- what our quit button says: how it is known when pressed
 local answer                   -- set by the hook, acted on in tick
 local waiting = false          -- the guest chose to wait
 local hooked = false
@@ -43,17 +46,18 @@ end
 
 local function dialog()
     local d = shownPath and StaticFindObject(shownPath)
-    if d and d:IsValid() then return d end
+    -- A closed dialog stays valid for a while.
+    if d and d:IsValid() and d:IsInViewport() then return d end
 end
 
 local function hook()
     if hooked then return end
     hooked = true
-    local ok, err = pcall(RegisterHook, CONFIRM_HOOK, function(ctx, result)
+    local ok, err = pcall(RegisterHook, PRESSED_HOOK, function(ctx, button)
         pcall(function()
             local d = ctx:get()
             if not (shownPath and d:GetFullName():find(shownPath, 1, true)) then return end
-            answer = result:get().Type
+            answer = button:get().MainTB:GetText():ToString() == quitText and NO or YES
         end)
     end)
     log("värden borta: dialogkrok %s", ok and "ok" or tostring(err))
@@ -71,10 +75,10 @@ local function show()
     if not (d and d:IsValid()) then log("värden borta: ingen dialog") return end
     pcall(function() d.TitleTB:SetText(FText(T("host_lost_title"))) end)
     local body = FText(T("host_lost_body", lobby.peerName or "?"))
-    pcall(function() d.BodyTB:SetText(body) end)
     pcall(function() d.BodyRTB:SetText(body) end)
     pcall(function() d:SetDialogButtonText(FText(T("host_lost_wait")), YES) end)
-    pcall(function() d:SetDialogButtonText(FText(T("host_lost_quit")), NO) end)
+    quitText = T("host_lost_quit")
+    pcall(function() d:SetDialogButtonText(FText(quitText), NO) end)
     shownPath = d:GetFullName():match("%S+%s+(%S+)")
     log("värden borta: dialog visas (%s)", tostring(shownPath))
 end
@@ -89,6 +93,7 @@ end
 function M.tick(settled)
     if lobby.role() ~= "guest" or not settled then return end
     local silent = os.time() - lastHeard >= LOST_SECONDS
+    if silent and shownPath and not answer and not dialog() then answer = YES end
     if answer then
         local a = answer
         answer, shownPath = nil, nil
