@@ -99,7 +99,7 @@ def build_nexus_zip(version):
 
 def write_sums(files):
     path = DIST / "SHA256SUMS.txt"
-    path.write_text("".join(f"{sha256(f)}  {f.name}\n" for f in files), encoding="ascii")
+    path.write_text("".join(f"{sha256(f)}  {f.name}\n" for f in files), encoding="ascii", newline="\n")    # sha256sum -c takes no CRLF
     return path
 
 

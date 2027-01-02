@@ -744,6 +744,19 @@ local function flushPvp()
     pvpSum = 0
 end
 
+-- Hits on creatures the same way: one by one and with one decimal, those below 0.05 came
+-- to the host as 0 while the copy here took nothing either.
+M.hitSum, M.hitAt = {}, -100  -- key -> damage not sent yet
+local function flushHits()
+    if not next(M.hitSum) or now() - M.hitAt < PVP_EVERY then return end
+    M.hitAt = now()
+    for key, d in pairs(M.hitSum) do
+        net.send("npchit", key, string.format("%.2f", d))
+        log("npc: jag träffade %s (%.2f), skickat", key, d)
+    end
+    M.hitSum = {}
+end
+
 -- The puppet takes weapon hits only while friendly fire is on and this player holds a
 -- weapon or swings: 23 is the bolts' and flames' channel, 3 and 24 the electric pistol's and the
 -- melee's (dockkanal.lua). Otherwise its capsule answers only Pawn, so the E trace and
@@ -795,11 +808,10 @@ local function hookDamage()
             if not key then return end
             -- Another copy's shot: the host's own creatures settle that among themselves.
             if tamed[a:GetAddress()] and not hitByMe(instigatedBy, causer) then damage:set(0) return end
-            net.send("npchit", key, f1(d))
+            M.hitSum[key] = (M.hitSum[key] or 0) + d
             -- The copy killed by the guest's own hits was removed by the game within 0.2 s,
             -- while the host's dead shark lies there (bench 2026-12-21): the host deals it.
             if tamed[a:GetAddress()] and not require("alone").on() then damage:set(0) end
-            log("npc: jag träffade %s (%.0f), skickat", key, d)
         end)
     end)
     log("npc: träffkrok %s", ok and "ok" or tostring(err))
@@ -976,6 +988,7 @@ function M.reset()
     owner, lastSwitch, healthSeen, deadKeys, madeAt = {}, {}, {}, {}, {}
     clearedAt, clearSince = nil, nil
     M.stoppedSpawners = {}
+    M.hitSum, M.hitAt = {}, -100
     M.fireSent, M.aimSent, M.firing, M.cut, M.wrecks = {}, {}, {}, {}, {}
     M.hostSpent, M.died, M.unlisted, M.lived = {}, {}, {}, {}
     M.shown, M.onGuest, M.nextBite, M.guestDown, M.downSent = nil, {}, {}, false, nil
@@ -1021,6 +1034,7 @@ function M.tick()
     local okD, errD = pcall(M.openPuppet)
     if not okD then log("npc: dockan, fel: %s", tostring(errD)) end
     pcall(flushPvp)
+    pcall(flushHits)
     if isHost then
         pcall(M.sendSpent)
         clearNearBoat()

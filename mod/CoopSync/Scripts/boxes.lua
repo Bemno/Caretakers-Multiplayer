@@ -18,7 +18,7 @@ local ASK_AGAIN = 5
 
 local net, log, localPC, now, props, isHost
 local candidates, lastScan, lastPoll = {}, -100, -100
-local known = {}            -- local id -> { counts, fp, pending, asked, closed }
+local known = {}            -- local id -> { counts, fp, pending, asked, closed, addr }
 local loaded = {}
 
 local function pathOf(obj)
@@ -236,9 +236,12 @@ local function sendFull(id, inv, k)
 end
 
 local function watch(id, inv, owner)
-    local k = known[id]
+    local k, addr = known[id], inv:GetAddress()
+    -- Streamed out and in the box is a new object, and what the host did meanwhile never
+    -- came here ("finns inte här"): asked for as if it were seen for the first time.
+    if k and not isHost and not k.pending and k.addr ~= addr then k = nil end
     if not k then
-        k = { counts = counts(inv), fp = fingerprint(inv), closed = closedOf(owner) }
+        k = { counts = counts(inv), fp = fingerprint(inv), closed = closedOf(owner), addr = addr }
         known[id] = k
         if not isHost then
             k.pending, k.asked = true, now()
@@ -387,6 +390,7 @@ function M.handle(msg)
             log("lådor: %s satt som värdens: %s%s", localId, encode(d), short > 0 and (" (" .. short .. " gick inte)") or "")
         end
         k.counts, k.fp, k.pending = counts(inv), fingerprint(inv), false
+        k.addr = inv:GetAddress()
     end
     return true
 end

@@ -1089,8 +1089,8 @@ local function handle(msg)
     if msg[1] == "mouse" then pcall(death.mouse, msg) pcall(pausemenu.mouse, msg) end
     if msg[1] == "key" then pcall(pausemenu.key, msg) return end
     -- coopnet's own lines carry sequence 0; anything else came from the other game.
-    if msg[2] ~= "0" then hostlost.heard() end
-    if msg[1] == "hostbye" then hostlost.hostBye() return end
+    if msg[2] ~= "0" then hostlost.heard() lobby.heard() end
+    if msg[1] == "hostbye" then hostlost.hostBye() lobby.handle(msg) return end
     if bugreport.handle(msg) or menu.handle(msg) or friends.handle(msg) or lobby.handle(msg) or require("options").handle(msg) or require("modsync").handle(msg) then return end
     if not role then return end
     -- The host saves the world for this guest now: what was kept from before is in it,
@@ -1322,7 +1322,7 @@ local function tick()
     if level == "Empty" then lastPosSent, posOffset, jitterPeak, posRelaxedAt = -100, nil, 0, nil posGap.lastRecv, posGap.lastSt = nil, nil end
     -- Freed with its world, but still held here and asked every frame on the title screen.
     if level == "Empty" then puppet, target, PP.helper, puppetOn, puppetPlaced = nil, nil, nil, false, nil end
-    if level == "Empty" then worldSince = nil posReady, posBuf = false, {} death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() require("bear").reset() require("deckcarry").reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() voice.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() placed.reset() require("fornet").reset() hostlost.reset() require("alone").reset() return end
+    if level == "Empty" then worldSince = nil posReady, posBuf = false, {} death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() require("bear").reset() require("deckcarry").reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() voice.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() placed.reset() require("fornet").reset() hostlost.reset() pausemenu.reset() require("alone").reset() return end
     worldSince = worldSince or realTime()
     updateSettle()
     timed("rapportnot", reportstate.tick)
@@ -1455,8 +1455,8 @@ require("modsync").onReady = function() lobby.guestReadyNow() end
 require("modsync").onDone = function() pcall(lobby.cancelJoin) end
 -- Back on the title screen after a session: the sync stops (a guest role left
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
-lobby.onLeave = function() role = nil grafik.leave() mods.setRole(nil) require("options").forgetHost() require("modsync").forget() end
-lobby.onSendWorld = function() require("bear").peerJoined() props.peerJoined() power.reset() boat.peerJoined() machines.peerJoined() end
+lobby.onLeave = function() role = nil grafik.leave() mods.setRole(nil) require("options").forgetHost() require("modsync").forget() pausemenu.reset() end
+lobby.onSendWorld = function() require("bear").peerJoined() props.peerJoined() power.reset() boat.peerJoined() machines.peerJoined() pcall(function() require("vehicles").peerJoined() end) end
 -- A boat jump drags every cable on it: they are held still for a moment.
 boat.onJump = function() pcall(power.boatJump) end
 friends.init(net, log, lobby, ioName)

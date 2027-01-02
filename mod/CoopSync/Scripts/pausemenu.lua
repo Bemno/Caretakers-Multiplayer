@@ -116,6 +116,7 @@ local function slotTime(n)
     end
 end
 local function slotLabel(n)
+    if not lobby.listed then return T("slot_name", n) .. "\n…" end
     local saved = slotTime(n)
     return saved and T("slot_name", n) .. "\n" .. saved or T("slot", n, T("empty"))
 end
@@ -398,7 +399,9 @@ local function blockMenuKeys(on)
     -- (bench 2026-12-24): P and Backspace stayed dead after the page closed.
     local lib = StaticFindObject("/Script/EnhancedInput.Default__EnhancedInputLibrary")
     for path in pairs(contexts) do
-        lib:RequestRebuildControlMappingsUsingContext(StaticFindObject(path), true)
+        -- Gone with the world it belonged to (reset on the title screen).
+        local ctx = StaticFindObject(path)
+        if ctx and ctx:IsValid() then lib:RequestRebuildControlMappingsUsingContext(ctx, true) end
     end
     log("pausmeny: Backspace, P och Enter %s (%d)", on and "stänger inte menyn" or "tillbaka", n)
 end
@@ -508,6 +511,14 @@ local function watchExit(menu)
     end
 end
 
+-- The world ended with the menu open: the keys taken out for the report box stayed dead on
+-- the title screen and in singleplayer, and coopnet went on reading the keyboard.
+function M.reset()
+    setTyping(false)
+    doneFor, ours, hoverWas, pending, boxAddr, focusBox, page = nil, {}, nil, nil, nil, false, "main"
+    keyQueue, gameTyped = {}, false
+end
+
 -- Runs in the world while a multiplayer role is set.
 function M.tick()
     pcall(hideSaveNotices)
@@ -521,6 +532,8 @@ function M.tick()
     local a = menu:GetAddress()
     if doneFor ~= a then
         doneFor = a
+        -- The guest leaves by this menu too: what it carries now is written before that.
+        if lobby.role() == "guest" then pcall(function() require("inv").flush() end) end
         local ok, err = pcall(change, menu)
         if not ok then log("pausmeny-fel: %s", tostring(err)) end
         log("pausmeny: Save/Load dolda (%s)", tostring(lobby.role()))

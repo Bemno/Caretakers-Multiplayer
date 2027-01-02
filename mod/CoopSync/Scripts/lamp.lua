@@ -19,6 +19,7 @@ local sentState
 local shown = { paths = {}, kind = "SpotLight", pending = nil, on = false, params = nil }
 local stick = { paths = {}, kind = "PointLight", pending = nil, on = false, params = nil, hand = "hand_rSocket" }
 local sentStick
+local puppetAddr            -- the puppet the lights were last fastened to
 
 local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
@@ -180,11 +181,24 @@ function M.reset()
     lampPath, lastFind, lastPoll, sentState = nil, -100, -100, nil
     shown = { paths = {}, kind = "SpotLight", pending = nil, on = false, params = nil }
     stick = { paths = {}, kind = "PointLight", pending = nil, on = false, params = nil, hand = "hand_rSocket" }
-    sentStick = nil
+    sentStick, puppetAddr = nil, nil
+end
+
+-- A light already on when the guest joins was sent while nobody was there: said again.
+function M.peerJoined() sentState, sentStick = nil, nil end
+
+-- The puppet is made anew at times (main.lua); the light hung on the old one.
+local function followPuppet()
+    local puppet = puppetFn()
+    if not (puppet and puppet:IsValid()) then return end
+    local addr = puppet:GetAddress()
+    if addr == puppetAddr then return end
+    puppetAddr = addr
+    for _, s in ipairs({ shown, stick }) do if s.on then s.dirty = true end end
 end
 
 function M.tick()
-    if now() - lastPoll >= POLL_EVERY then poll() pcall(pollStick) end
+    if now() - lastPoll >= POLL_EVERY then poll() pcall(pollStick) pcall(followPuppet) end
     for _, s in ipairs({ shown, stick }) do
         if s.dirty or s.pending or (s.on and not s.paths[s.kind]) then
             local ok, err = pcall(applyShown, s)

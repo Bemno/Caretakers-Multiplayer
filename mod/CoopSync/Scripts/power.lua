@@ -182,6 +182,9 @@ local function processSwitch(entry)
     -- IsOn lags the lever, so a quick on-off from the peer looked like local
     -- changes and the two games bounced the switch between them.
     if (quietSwitch[key] or 0) > now() then return end
+    -- The newest wish is ours: an older "off" from the other player, checked 3 s after it
+    -- came (handleSwitch), turned the switch off again in this game only.
+    quietSwitch["want " .. key] = on
     -- An engine's two buttons (SwitchEngine, SwitchEngine1) move together: one press
     -- is sent once, or the peer toggled the engine twice (bench 2026-12-05).
     local g = groupOf(key)
@@ -1534,12 +1537,17 @@ end
 -- full length (destroying the actor or StartCableReelIn refunded nothing).
 -- The refund is then taken out of the inventory that grew and sent to the
 -- player who removed it.
+-- Two cables of one item within the 3 s: what came back for both was counted for the
+-- first and the second was then replaced in full as well. They share one count, settled
+-- by the last of them.
+M.giving = {}               -- item path -> { before, expected, n }
 local function giveAway(cable, key)
     givenAway[key] = now() + 5
     local utils = StaticFindObject("/Script/Voyage.Default__VoyageInventoryUtils")
     local okI, item = pcall(function() return utils:FindItemForActor(cable) end)
     local itemPath = okI and item and item:IsValid() and pathOf(item)
-    local before = itemPath and counts(item) or {}
+    local open = itemPath and M.giving[itemPath]
+    local before = open and open.before or itemPath and counts(item) or {}
     -- What the cable is worth: the length it still carries. The game's own
     -- unplug put 0-33 m of a 90 m cable back and StartCableReelIn returned
     -- false every time, so the remover got a stub and the rest of the cable was
@@ -1571,7 +1579,14 @@ local function giveAway(cable, key)
         log("kabel %s: kvar efter urkoppling, StartCableReelIn -> %s", key, tostring(res))
     end
     if not itemPath then log("kabel %s: hittar inte kabelns föremål, stannar här", key) return end
+    open = open or { before = before, expected = 0, n = 0 }
+    open.expected, open.n = open.expected + expected, open.n + 1
+    M.giving[itemPath] = open
     ExecuteInGameThreadWithDelay(3000, function()
+        open.n = open.n - 1
+        if open.n > 0 then return end
+        if M.giving[itemPath] == open then M.giving[itemPath] = nil end
+        local expected = open.expected
         local it = StaticFindObject(itemPath)
         local after = counts(it)
         log("kabel %s: före %s | efter %s", key, describe(before), describe(after))
@@ -1828,6 +1843,8 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len)
                 if loose.pos then pcall(function() cable[side]:K2_SetWorldLocation(loose.pos, false, {}, true) end) end
             end
         end
+        -- As wanted: a retry still waiting holds an older wish and would plug an end in again.
+        retries[key] = nil
         return
     end
     -- Unplugging through the game (ReleaseSocketCable) reels the cable into
@@ -1855,6 +1872,7 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len)
                 end
             end
             if freed then
+                retries[key] = nil
                 log("kabel %s: förtöjningslina släppt hos den andra, släppt här också", key)
                 return
             end
@@ -2090,6 +2108,7 @@ spawnCopy = function(key, class, sockA, sockB, maxLen, len)
                 { Value = 0 }, nil, nil)
         end)
         if okS and made and made:IsValid() then
+            pendingCables[#pendingCables].path = pathOf(made)
             log("kabel %s: skapar %s som runtime-aktör", key, class)
             return
         end
@@ -2232,7 +2251,9 @@ local MISSING_WAIT = 6
 local function handleCable(msg)
     local key, class = msg[3], msg[4]
     M.jump.kept[key] = nil
-    limited[key] = nil
+    -- The newest message for the cable: an older one still waiting put back an end pulled out since.
+    local waited = deferred[key] ~= nil
+    limited[key], deferred[key] = nil, nil
     local sockA, sockB = bodyEnd(msg[5]), bodyEnd(msg[6])
     local maxLen, len = tonumber(msg[7]), tonumber(msg[8])
     if tonumber(msg[13]) then consumedOf[key] = tonumber(msg[13]) end
@@ -2263,7 +2284,7 @@ local function handleCable(msg)
     end
     missingSince[key] = nil
     local cable = resolve(key)
-    if cable then deferred[key] = nil applyCable(cable, key, sockA, sockB, class, maxLen, len) return end
+    if cable then applyCable(cable, key, sockA, sockB, class, maxLen, len) return end
     if key:sub(1, 1) ~= "i" then log("kabel %s finns inte här", key) return end
     if sockA == "-" and sockB == "-" then return end
     -- Right after loading, the cable may be in a part of the world that has not
@@ -2280,7 +2301,7 @@ local function handleCable(msg)
         end
     end
     if (not baselineAt or now() - baselineAt < LOAD_GRACE) and not ready then
-        if not deferred[key] then log("kabel %s: inte inladdad än, väntar", key) end
+        if not waited then log("kabel %s: inte inladdad än, väntar", key) end
         deferred[key] = msg
         return
     end
@@ -2305,13 +2326,23 @@ local function handleCable(msg)
     if waitUntil then limited[key] = { msg = msg, at = waitUntil } end
 end
 
+-- Whether c is the copy p waits for: the very actor the host made, or for a summoned one
+-- a cable of that class. Any new cable was taken, also one the player was just laying.
+-- Lower case: the two games can write the same name differently.
+function M.isWanted(p, c)
+    if p.before[c:GetAddress()] then return false end
+    if p.path then return pathOf(c) == p.path end
+    return className(c):lower() == (p.class:match("%.([^%.]+)$") or p.class):lower()
+end
+
 local function adoptPending()
     if #pendingCables == 0 then return end
     local p = pendingCables[1]
     if now() - p.t < 0.5 then return end
     for _, c in ipairs(allCables()) do
-        if not p.before[c:GetAddress()] then
+        if M.isWanted(p, c) then
             table.remove(pendingCables, 1)
+            for _, q in ipairs(pendingCables) do q.before[c:GetAddress()] = true end
             local pc = c:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
             local id = pc and pc:IsValid() and pc.PersistentUniqueId
             if id and id ~= 0 then
@@ -3302,7 +3333,7 @@ function M.handle(msg)
         return true
     end
     if msg[1] == "ready" then
-        if isHost then snapshotWanted = true log("gästen redo") pcall(function() require("fornet").ready() end) pcall(function() require("props").sendDeck() end) end
+        if isHost then snapshotWanted = true log("gästen redo") pcall(function() require("lamp").peerJoined() end) pcall(function() require("fornet").ready() end) pcall(function() require("props").sendDeck() end) end
         return true
     end
     return false
@@ -3318,6 +3349,7 @@ function M.reset()
     follow, givenAway, lastCharge, chargeSent, typesOf, agreed = {}, {}, -100, {}, {}, {}
     M.HAND.at, M.HAND.done, M.HAND.tryAt, M.HAND.left = {}, {}, -100, nil
     FZ.list, M.copyLen, M.copyOf, FZ.rest, FZ.rewritten, M.rest.due = {}, {}, {}, {}, {}, {}
+    M.giving = {}
     goneEarly, consumedOf, looseInfo, retries, dirStates, chargeMiss = {}, {}, {}, {}, {}, {}
     spawnLog, skippedMooring, blockedEnds, deferred, limited, missingSince = {}, {}, {}, {}, {}, {}
     lastShapeRound, shapeQueue, shapeSent, shapeWanted, shapeLast, shapeLogged, shapeBuilt, shapeSkip = -100, {}, {}, {}, {}, {}, {}, {}

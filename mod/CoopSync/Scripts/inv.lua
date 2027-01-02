@@ -73,6 +73,9 @@ end
 local includeVault = false
 local HOST_RESTORE_DELAY = 20
 local hostSeen, hostBroken
+local hostEmpty      -- the host's player had nothing as the world was entered
+local UNREAD_WAIT = 10
+local unread         -- since when its inventories could not be read
 
 local function inventories()
     local list, seen = {}, {}
@@ -153,17 +156,35 @@ local function survival(p) return p:GetComponentByClass(StaticFindObject(SURV)) 
 -- never frees (see boat.moveActor): an inventory whose item counts, last slot
 -- and battery have not changed is read in full again only every FULL_EVERY.
 local FULL_EVERY = 900
-local lastPrint, lastFull, lastPath = nil, -1e9, nil
+local lastPrint, lastFull, lastPath, lastThings = nil, -1e9, nil, nil
+-- Wear, ammo and charge show only in the slots' timestamps, which can move all the time:
+-- for those alone it is read in full this often at most.
+local STAMPS_EVERY = 60
+local lastStamps
 
+-- Everything, the timestamps, and the things alone (without battery).
 local function fingerprint()
-    local parts = {}
+    local parts, stamps = {}, {}
     for _, inv in ipairs(inventories()) do
         parts[#parts + 1] = string.format("%s:%d:%d", inv:GetFName():ToString(), inv:GetTotalNumItems(), inv:GetLastOccupiedSlot())
+        -- A swap leaves the totals as they were, and the file kept the item given away.
+        pcall(function()
+            local slots, at = {}, {}
+            inv.Items:ForEach(function(k, v)
+                local s = v:get()
+                slots[#slots + 1] = table.concat({ k:get(), s.AssetName:ToString(), s.Data.ItemCount }, ":")
+                at[#at + 1] = k:get() .. ":" .. tostring(s.Data.Timestamp)
+            end)
+            table.sort(slots)
+            table.sort(at)
+            parts[#parts + 1], stamps[#stamps + 1] = table.concat(slots, ";"), table.concat(at, ";")
+        end)
     end
+    local things = table.concat(parts, "|")
     pcall(function()
         parts[#parts + 1] = string.format("%.0f", localPC().Pawn.PlayerModuleComponent:GetResourceAmount(ELECTRICITY) / 25)
     end)
-    return table.concat(parts, "|")
+    return table.concat(parts, "|"), table.concat(stamps, "|"), things
 end
 
 -- Guest: the file as it was when this world was entered, kept once per world
@@ -190,15 +211,17 @@ end
 
 local function save(path, extra)
     if not path then return end
-    local okF, fp = pcall(fingerprint)
+    local okF, fp, stamps, things = pcall(fingerprint)
     -- A new file (the host saved into another slot, so the world has a new name)
     -- is written even if nothing changed: skipped, the new slot's file stayed an
     -- old one and 2an lost the grinder and backpack at the next start (2026-12-01).
-    if okF and fp == lastPrint and path == lastPath and os.time() - lastFull < FULL_EVERY then return end
+    if okF and fp == lastPrint and path == lastPath
+        and os.time() - lastFull < (stamps == lastStamps and FULL_EVERY or STAMPS_EVERY) then return end
     local lines, unreadable = snapshot()
     -- A partial file would lose the rest of the guest's things next time.
     if unreadable > 0 then return end
-    lastPrint, lastFull, lastPath = okF and fp or nil, os.time(), path
+    lastPrint, lastFull, lastPath, lastStamps = okF and fp or nil, os.time(), path, stamps
+    lastThings = okF and things or nil
     if type(extra) == "function" then extra = extra() end
     if extra then table.insert(lines, 1, extra) end
     local f = io.open(path, "w")
@@ -224,13 +247,15 @@ local function setBody(p, battery, health)
     if health > 0 then survival(p):SetAttributeValue(HEALTH, health, true) end
 end
 
+-- How many, and whether every inventory could be read.
 local function itemCount()
-    local n = 0
+    local n, whole = 0, nil
     for _, inv in ipairs(inventories()) do
         local ok, all = pcall(function() return inv:GetAllItems() end)
-        n = n + #((ok and type(all) == "table" and all) or {})
+        local read = ok and type(all) == "table"
+        n, whole = n + (read and #all or 0), read and whole ~= false
     end
-    return n
+    return n, whole or false
 end
 
 local function loadItem(path)
@@ -500,7 +525,15 @@ local function hostTick(now, p)
     if not restored then
         -- Adding items spawns the equipped ones; at the moment the mod
         -- registers its hooks after the load that crashed UE4SS.
-        hostSeen = hostSeen or now
+        if not hostSeen then
+            includeVault = false
+            local n, whole = itemCount()
+            includeVault = true
+            -- One that could not be read yet is not an empty player.
+            unread = unread or now
+            if not whole and now - unread < UNREAD_WAIT then return end
+            hostSeen, hostEmpty = now, n == 0
+        end
         if now - hostSeen < HOST_RESTORE_DELAY then return end
         restored = true
         lastSave = now
@@ -527,7 +560,8 @@ local function hostTick(now, p)
         includeVault = true
         -- The slot's own file can be from another world that was in it before.
         if n == 0 and not exists(personPath()) then path = savedPerson() or path end
-        if n == 0 and hasLines(path) then
+        -- Had things as the world was entered: put away since, not lost in a death.
+        if n == 0 and hostEmpty and hasLines(path) then
             log("spelare: världen laddades utan spelare, lägger tillbaka från %s", path)
             local src = io.open(path, "r")
             local bak = src and io.open(path .. ".bak", "w")
@@ -550,6 +584,43 @@ local function hostTick(now, p)
     local ok, err = pcall(save, path, function() return bodyLine(p) end)
     if not ok then log("spelare-fel vid sparning: %s", tostring(err)) end
     if ok and personPath() then copyFile(path, personPath(), "#start\n") end
+end
+
+-- The guest's things, to its files.
+local function guestSave()
+    pcall(backupOnce, filePath())
+    local ok, err = pcall(save, filePath(), startGiven and "#start" or nil)
+    if not ok then log("inventarie-fel vid sparning: %s", tostring(err)) end
+    if ok and namePath() then copyFile(filePath(), namePath()) end
+    if ok and personPath() then copyFile(filePath(), personPath()) end
+end
+
+-- Whether things came or went since the last write. Written within seconds then, not at the
+-- next SAVE_SECONDS: after a crash or the game's own quit button what was put in a box just
+-- before was there and in the backpack, and what was picked up was gone. Once per change,
+-- also when the write fails.
+local LOOK_SECONDS = 5
+local lastLook, tried = -100, nil
+local function thingsChanged(now)
+    if now - lastLook < LOOK_SECONDS then return false end
+    lastLook = now
+    local ok, _, _, things = pcall(fingerprint)
+    if not ok or things == lastThings or things == tried then return false end
+    tried = things
+    return true
+end
+
+-- Called where the guest leaves the world (lobby.lua), while its character is still there.
+-- Only into the file of the world it was last written for, and by the tick's own rules.
+function M.flush()
+    if not restored or lobby.role() ~= "guest" or not lobby.guestKey() or savedAs ~= lobby.worldId() then return end
+    local ok, err = pcall(function()
+        local p = localPC().Pawn
+        if not (p and p:IsValid() and p:IsA(StaticFindObject("/Script/Engine.Character"))) then return end
+        includeVault = false
+        guestSave()
+    end)
+    if not ok then log("inventarie-fel vid sparning: %s", tostring(err)) end
 end
 
 -- Called on the mod tick once the world has settled (main.lua waits 30 s).
@@ -597,17 +668,16 @@ function M.tick(now)
         lastSave = now
         return
     end
-    if now - lastSave >= SAVE_SECONDS or savedAs ~= lobby.worldId() then
+    if now - lastSave >= SAVE_SECONDS or savedAs ~= lobby.worldId() or thingsChanged(now) then
         lastSave, savedAs = now, lobby.worldId()
-        pcall(backupOnce, filePath())
-        local ok, err = pcall(save, filePath(), startGiven and "#start" or nil)
-        if not ok then log("inventarie-fel vid sparning: %s", tostring(err)) end
-        if ok and namePath() then copyFile(filePath(), namePath()) end
-        if ok and personPath() then copyFile(filePath(), personPath()) end
+        guestSave()
     end
 end
 
 -- A new world load starts over.
-function M.reset() restored, hostSeen, pendingWorn, pendingEquip, backedUp = false, nil, nil, nil, {} end
+function M.reset()
+    hostBroken, unread = nil, nil
+    restored, hostSeen, hostEmpty, pendingWorn, pendingEquip, backedUp = false, nil, nil, nil, nil, {}
+end
 
 return M

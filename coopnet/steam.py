@@ -255,10 +255,11 @@ class SteamLink:
                 m = buf[i].contents
                 data = ctypes.string_at(m.data, m.size)
                 sender, now = m.peer.steam_id, time.monotonic()
-                # The first guest becomes the peer; a new one saying hello
-                # replaces a guest that has gone quiet (it restarted its game).
-                if self.peer is None or (sender != self.peer and data.startswith(b"hello|")
-                                         and now - self.peer_heard > PEER_QUIET):
+                # The first to say hello becomes the peer, and a new one replaces a guest
+                # that has gone quiet (it restarted its game). Nothing else makes a peer:
+                # a host we left still sends to us, and took the place of our own guest.
+                if (sender != self.peer and data.startswith(b"hello|")
+                        and (self.peer is None or now - self.peer_heard > PEER_QUIET)):
                     self.peer = sender
                     self.events.append(f"steam|0|peer|{self.peer}".encode())
                 if sender == self.peer:
@@ -296,7 +297,10 @@ class SteamLink:
                 d.SteamAPI_ManualDispatch_FreeLastCallback(self.pipe)
 
     def join(self, steam_id):
+        """The host to play with, or after a restart the guest that was playing: it gets
+        PEER_QUIET to be heard before another's hello can take its place."""
         self.peer = int(steam_id)
+        self.peer_heard = time.monotonic()
 
     def take_events(self):
         ev, self.events = self.events, []

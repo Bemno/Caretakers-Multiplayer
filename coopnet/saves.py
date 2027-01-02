@@ -208,9 +208,22 @@ class Saves:
                 raise
         else:
             self.guard_check()
+        self._keep_both()
         # The client copy is not moved in: the guest has just received a new one.
         _move_all(self.store, self.coop, skip=(VAULT, TRASH, BACKUPS, INDEX, INCOMING, CLIENT + ".sav"))
         self.in_session = True
+
+    def _keep_both(self):
+        """A world in both folders (coopnet started again during play moved it out, and the
+        game saved it once more): the one in Coop is the later, and the other goes to
+        .borttagna before a move would write over one of them."""
+        for f in os.listdir(self.coop) if os.path.isdir(self.coop) else []:
+            name, ext = os.path.splitext(f)
+            old = os.path.join(self.store, f)
+            if ext == ".sav" and name != CLIENT and os.path.isfile(old):
+                trash = os.path.join(self.store, TRASH)
+                os.makedirs(trash, exist_ok=True)
+                os.replace(old, os.path.join(trash, f"{name}_{time.strftime('%Y%m%d_%H%M%S')}.sav"))
 
     def _set_aside(self, path):
         """Nothing the guard replaces or removes is deleted: a vault left by a killed
@@ -260,6 +273,7 @@ class Saves:
     def guard_off(self):
         """Ends a session: the worlds, the client copy and the game's backups of them
         leave SaveGames, and the singleplayer guard is dropped."""
+        self._keep_both()
         _move_all(self.coop, self.store)
         shutil.rmtree(self.coop, ignore_errors=True)
         _move_all(os.path.join(self.backup_root, "Coop"), os.path.join(self.store, BACKUPS))

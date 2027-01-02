@@ -316,7 +316,10 @@ local function hookEggs()
             local ok, err = pcall(RegisterHook, target, function(ctx, dmg)
                 pcall(function()
                     local path = pathOf(ctx:get())
-                    for _, e in ipairs(eggHits) do if e[1] == path then return end end
+                    -- Every hit since the last scan counts, not the first alone.
+                    for _, e in ipairs(eggHits) do
+                        if e[1] == path then e[2] = (e[2] or 0) + (dmg:get() or 0) return end
+                    end
                     eggHits[#eggHits + 1] = { path, dmg:get() }
                 end)
             end)

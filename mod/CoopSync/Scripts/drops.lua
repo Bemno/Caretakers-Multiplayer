@@ -5,6 +5,8 @@
 -- of its own copy (props.alias), so carrying and picking it up stay in sync.
 local M = {}
 
+local native = require("native")
+
 local DYN_CLASS = "/Script/Voyage.VoyageDynamicMeshActor"
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
 local UTILS = "/Script/Voyage.Default__VoyageInventoryUtils"
@@ -49,6 +51,8 @@ local worldSince
 local queue = {}            -- actors that began play, checked on the next tick
 local pendingPeer = {}      -- spawns requested by the peer, waiting for their actor
 local following = {}        -- own drops whose landing is streamed: { comp, id, untilT }
+-- Game objects kept between ticks are holds (native.hold): IsValid on a freed one crashes.
+local follow, heap = native.heldFields("comp"), native.heldFields("actor", "item")
 
 local armed = false
 
@@ -349,33 +353,67 @@ local function releaseMachineOutput()
     a:SetActorEnableCollision(true)
     root:SetSimulatePhysics(true)
     root:WakeAllRigidBodies()
-    following[#following + 1] = { comp = root, id = m.id, untilT = now() + FOLLOW_SECONDS, still = 0 }
+    following[#following + 1] = follow({ comp = root, id = m.id, untilT = now() + FOLLOW_SECONDS, still = 0 })
 end
 
 -- A pile of materials lies in both games, and either player's fabricator takes from it.
 -- Only the whole pile going was sent: with 2 of 5 used, the other game still had all 5.
-local piles = {}            -- { actor, item, id, n }
+local piles = {}            -- { actor, item, path, id, n, save = true for one that came with the save }
 local PILES_A_TICK = 20
 local nextPile = 1
 
-local function trackPile(actor, item, id)
-    if item and item:GetFName():ToString():find("DA_Material_", 1, true) then
-        piles[#piles + 1] = { actor = actor, item = item, id = id, n = countOf(actor, item) }
+local function isMaterial(item) return item ~= nil and item:GetFName():ToString():find("DA_Material_", 1, true) ~= nil end
+
+local function trackPile(actor, item, id, save)
+    if isMaterial(item) then
+        piles[#piles + 1] = heap({ actor = actor, item = item, path = pathOf(actor), id = id, n = countOf(actor, item), save = save })
     end
+end
+
+-- The pile's name now: a guest that joined again calls it by its save id.
+local function pileId(p, actor)
+    local _, pc = saveId(actor)
+    local ok, id = pcall(props.saveId, pc)
+    return ok and id and props.wire(id) or p.id
+end
+
+local function pileOf(path)
+    for _, p in ipairs(piles) do
+        if p.path == path and p.actor then return p end
+    end
+end
+
+-- Piles that came with the save, or from before the guest joined again, are in both games
+-- too. Shown each loose thing by props.freeStuckOnBoat's walk; one near this player is kept
+-- once it has held the same number twice, as it may still be loading the first time.
+local PILE_NEAR, PILE_APART = 3000, 1000
+local pileSeen = {}         -- actor path -> "save id:count"
+local function looseSeen(actor)
+    local pawn = localPC().Pawn
+    if not (pawn and pawn:IsValid()) or dist(actor:K2_GetActorLocation(), pawn:K2_GetActorLocation()) > PILE_NEAR then return end
+    local item = itemOf(actor)
+    local id = isMaterial(item) and saveId(actor)
+    local path = id and pathOf(actor)
+    if not id or not inventoryOf(actor) or pileOf(path) then return end
+    local seen = id .. ":" .. countOf(actor, item)
+    if pileSeen[path] == seen then trackPile(actor, item, props.wire(id), true) end
+    pileSeen[path] = seen
 end
 
 local function watchPiles()
     for _ = 1, math.min(PILES_A_TICK, #piles) do
         if nextPile > #piles then nextPile = 1 end
         local p = piles[nextPile]
-        local inv = p.actor:IsValid() and inventoryOf(p.actor)
+        local actor, item = p.actor, p.item
+        local inv = actor and item and inventoryOf(actor)
         if not inv then
             table.remove(piles, nextPile)
         else
-            local n = inv:GetNumItems(p.item)
+            local n = inv:GetNumItems(item)
             if n > 0 and n < p.n then
-                net.send("pile", p.id, p.n - n)
-                log("hög %s: %d %s tagna här, %d kvar", p.id, p.n - n, p.item:GetFName():ToString(), n)
+                local id, l = pileId(p, actor), actor:K2_GetActorLocation()
+                net.send("pile", id, p.n - n, pathOf(item), f1(l.X), f1(l.Y), f1(l.Z))
+                log("hög %s: %d %s tagna här, %d kvar", id, p.n - n, item:GetFName():ToString(), n)
             end
             if n > 0 then p.n = n end
             nextPile = nextPile + 1
@@ -383,22 +421,35 @@ local function watchPiles()
     end
 end
 
-local function takeFromPile(id, taken)
-    for _, p in ipairs(piles) do
-        if p.id == id then
-            local inv = p.actor:IsValid() and inventoryOf(p.actor)
-            if not inv then return end
-            local have = inv:GetNumItems(p.item)
-            if taken >= have then
-                require("persist").destroy(p.actor)
-            else
-                inv:RemoveItem(p.item, taken, -1, true)
-                p.n = inv:GetNumItems(p.item)
-            end
-            log("hög %s: den andra tog %d, %d fanns här", id, taken, have)
-            return
-        end
+-- The pile by that name here. A save id alone is not enough: things an area makes when it
+-- first loads get theirs in another order in each game (props.identOf).
+local function pileHere(id, path, loc)
+    local pc = props.findById(id)
+    local actor = pc and pc:IsValid() and pc:GetOwner()
+    if not (actor and actor:IsValid()) then return end
+    local item = itemOf(actor)
+    if not isMaterial(item) or path and pathOf(item) ~= path then return end
+    if loc and dist(loc, actor:K2_GetActorLocation()) > PILE_APART then return end
+    return actor, item
+end
+
+local function takeFromPile(id, taken, path, loc)
+    local actor, item = pileHere(id, path, loc)
+    local p = actor and pileOf(pathOf(actor))
+    for i = 1, actor and 0 or #piles do
+        local a = piles[i].actor
+        if a and piles[i].id == id and not piles[i].save and pileId(piles[i], a) == id then p, actor, item = piles[i], a, piles[i].item break end
     end
+    local inv = actor and item and inventoryOf(actor)
+    if not inv then return end
+    local have = inv:GetNumItems(item)
+    if taken >= have then
+        require("persist").destroy(actor)
+    else
+        inv:RemoveItem(item, taken, -1, true)
+        if p then p.n = inv:GetNumItems(item) end
+    end
+    log("hög %s: den andra tog %d, %d fanns här", id, taken, have)
 end
 
 -- Copies of the host's world loot lose the physics given in the tick they are made and stand
@@ -507,10 +558,11 @@ local function releaseGuarded()
     end
 end
 
--- Returns true when the actor is the copy of a peer drop.
-local function claimForPeer(actor, item, loc)
+-- Returns true when the actor is the copy of a peer drop. keptAt: since when it has waited as
+-- this player's own; a drop that came after that is not it.
+local function claimForPeer(actor, item, loc, keptAt)
     for i, p in ipairs(pendingPeer) do
-        if (not item or p.item == pathOf(item)) and dist(loc, p.loc) < MATCH_RADIUS then
+        if not (keptAt and p.t > keptAt) and (not item or p.item == pathOf(item)) and dist(loc, p.loc) < MATCH_RADIUS then
             table.remove(pendingPeer, i)
             local id, pc = saveId(actor)
             -- The boat sailed on between spawn and claim: placed where it was, the
@@ -627,7 +679,7 @@ local function examine(entry)
     -- The actor itself, not a lookup by name: a name that no longer exists took
     -- about 40 ms to fail, and a world loaded around a far guest (main.lua
     -- PP.streamTick) queues thousands of loose pieces (bench 2026-12-10).
-    local actor = entry.actor
+    local actor = entry.actor or native.held(entry.kept)
     if not (actor and actor:IsValid()) then return end
     entry.t = entry.t or now()
     if not (actor and actor:IsValid() and (entry.module or isDynamic(actor))) then return end
@@ -655,7 +707,7 @@ local function examine(entry)
         end)
     end
     local loc = actor:K2_GetActorLocation()
-    if claimForPeer(actor, item, loc) then return end
+    if claimForPeer(actor, item, loc, entry.keptAt) then return end
     if entry.module then
         local okL, loose = pcall(looseModule, actor, entry.frozen ~= nil)
         -- A module put down from the inventory (the big petrol reserve) stands
@@ -667,14 +719,23 @@ local function examine(entry)
             -- and never sent (player report 7/12, placed things sometimes missing for the other).
             if M.build.claimedNear(loc) then log("modul vid ett bygge, tas som bygge och skickas inte härifrån: %s", actor:GetFullName()) return end
             local pawn = localPC().Pawn
-            if not (pawn and pawn:IsValid()) or dist(loc, pawn:K2_GetActorLocation()) > PLACED_RADIUS then return end
+            if not (pawn and pawn:IsValid()) or not entry.near and dist(loc, pawn:K2_GetActorLocation()) > PLACED_RADIUS then return end
             entry.placed = true
         end
     end
     for _, p in ipairs(pendingPeer) do
         if dist(loc, p.loc) < MATCH_RADIUS then
-            log("okänd aktör vid väntande släpp, skickas inte: %s (%s)", actor:GetFullName(), pathOf(item))
-            return
+            -- Beside this player it is most likely its own, thrown down at the same spot: it
+            -- waits until theirs is claimed or given up (PENDING_TIMEOUT). Never sent, the
+            -- other player did not see it.
+            local pawn = localPC().Pawn
+            local own = entry.near or pawn and pawn:IsValid() and dist(loc, pawn:K2_GetActorLocation()) <= DROP_RADIUS
+            if not entry.kept then log("okänd aktör vid väntande släpp, %s: %s (%s)", own and "väntar" or "skickas inte", actor:GetFullName(), pathOf(item)) end
+            if not own then return end
+            entry.kept, entry.actor = entry.kept or native.hold(actor), nil
+            -- Still its own when the player has walked away from it meanwhile.
+            entry.keptAt, entry.near = entry.keptAt or now(), true
+            return "retry"
         end
     end
     local pawn = localPC().Pawn
@@ -747,7 +808,7 @@ local function examine(entry)
         -- the hold, welded piece by piece, rolled the boat on its side (0.2.83).
         props.watch(id, actor.RootComponent, true)
     else
-        following[#following + 1] = { comp = actor.RootComponent, id = id, untilT = now() + FOLLOW_SECONDS, still = 0 }
+        following[#following + 1] = follow({ comp = actor.RootComponent, id = id, untilT = now() + FOLLOW_SECONDS, still = 0 })
     end
     trackPile(actor, item, id)
     log("släppte %s (id %s = %s, %.0f cm från mig, antal %d%s)", pathOf(item), rawId, id, d, countOf(actor, item), entry.frozen and ", fryst på båten" or "")
@@ -763,6 +824,7 @@ end
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule)
     net, log, localPC, now, props = netModule, logFn, localPCFn, nowFn, propsModule
     props.theirsHook = guardPeerMoved
+    props.looseSeen = looseSeen
     props.oursHook = function(actor)
         local path = pathOf(actor)
         if guarded[path] then unguard(path) end
@@ -906,13 +968,14 @@ function M.tick()
     end
     for i = #following, 1, -1 do
         local f = following[i]
-        if not f.comp:IsValid() then
+        local comp = f.comp
+        if not comp then
             table.remove(following, i)
         else
             -- Relative to the boat with its key: in world coordinates the
             -- copy got physics back on a following boat and bounced.
-            props.sendProp(f.id, f.comp)
-            local l = f.comp:K2_GetComponentLocation()
+            props.sendProp(f.id, comp)
+            local l = comp:K2_GetComponentLocation()
             if f.last and dist(l, f.last) < REST_MOVE then f.still = f.still + 1 else f.still = 0 end
             f.last = { X = l.X, Y = l.Y, Z = l.Z }
             -- Followed until it rests (it was 3 s, and an item still rolling
@@ -983,7 +1046,8 @@ end
 
 function M.handle(msg)
     if msg[1] == "pile" then
-        takeFromPile(msg[3], tonumber(msg[4]) or 0)
+        local x, y, z = tonumber(msg[6]), tonumber(msg[7]), tonumber(msg[8])
+        takeFromPile(msg[3], tonumber(msg[4]) or 0, msg[5], x and y and z and { X = x, Y = y, Z = z })
         return true
     end
     if msg[1] ~= "drop" then return false end
@@ -997,7 +1061,7 @@ function M.reset()
     loaded, held = false, false
     worldSince, lastCrafting, lastMachineDrop = nil, -100, -100
     queue, pendingPeer, following, waiting, machineQueue, worldLate = {}, {}, {}, {}, {}, {}
-    piles, nextPile = {}, 1
+    piles, nextPile, pileSeen = {}, 1, {}
     guarded, M.worldCopies, unsent = {}, {}, {}
 end
 
