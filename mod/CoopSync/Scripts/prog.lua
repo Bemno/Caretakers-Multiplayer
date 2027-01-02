@@ -170,14 +170,16 @@ local function apply()
     if not (ps and peer) then return end
     local p = peer
     peer = nil
+    local before = table.concat({ encode(snapshot(ps)) }, "|")
     local ok, err = pcall(applyExp, ps, p.level, p.exp, p.cap)
     if not ok then log("progression exp-fel: %s", tostring(err)) end
     ok, err = pcall(applySkills, ps, p.skills)
     if not ok then log("progression skill-fel: %s", tostring(err)) end
     ok, err = pcall(applyEnhancers, ps, p.enh)
     if not ok then log("progression enhancer-fel: %s", tostring(err)) end
-    -- Whatever changed here is not news for the peer.
-    lastSent = table.concat({ encode(snapshot(ps)) }, "|")
+    -- Whatever changed here is not news for the peer, unless something of this player's
+    -- own since the last poll was still unsent: then the next poll sends it all.
+    lastSent = before == lastSent and table.concat({ encode(snapshot(ps)) }, "|") or nil
 end
 
 function M.init(netModule, logFn, localPCFn, nowFn)

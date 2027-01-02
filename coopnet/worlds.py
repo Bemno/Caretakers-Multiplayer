@@ -67,6 +67,11 @@ class Worlds:
         """The name as written in the table: Windows files ignore case."""
         return next((k for k in table if k.lower() == name.lower()), None)
 
+    @classmethod
+    def _entry(cls, table, name):
+        """The key of a save's world: an autosave has an entry of its own once its slot holds another."""
+        return cls._key(table, name) or cls._key(table, origin(name))
+
     def _file(self, name):
         return os.path.join(self.saves.cur(), name + ".sav")
 
@@ -76,7 +81,7 @@ class Worlds:
         others = {n.lower() for n in d["others"]}
         out = []
         for name, t in self.saves.worlds():
-            key = self._key(d["worlds"], origin(name))
+            key = self._entry(d["worlds"], name)
             w = d["worlds"][key] if key else {"id": ""}
             out.append((name, t, w["id"], "guest" if name.lower() in others else "host", w.get("from", [])))
         return out
@@ -92,6 +97,7 @@ class Worlds:
         key = self._key(d["worlds"], base)
         if key is None or fresh:
             above = next((w for w in d["worlds"].values() if w["id"] == parent), {})
+            self._keep_ids(d, base, but=name)
             d["worlds"].pop(key, None)
             key = base
             d["worlds"][key] = {"id": uuid.uuid4().hex, "history": [],
@@ -107,10 +113,29 @@ class Worlds:
         return {"id": w["id"], "name": key, "hash": h, "history": w["history"], "from": w.get("from", []),
                 "time": int(os.path.getmtime(self._file(name))), "machine": self.machine()}
 
+    def _keep_ids(self, d, slot, but=""):
+        """The slot gets another world, or none: its autosaves that are left are still of the
+        world it had, so each gets an entry of its own, with that world's id."""
+        key = self._key(d["worlds"], slot)
+        if key:
+            for n, _ in self.saves.worlds():
+                if n != but and origin(n) != n and origin(n).lower() == key.lower() and not self._key(d["worlds"], n):
+                    d["worlds"][n] = dict(d["worlds"][key])
+
     def renamed(self, old, new):
         d = self._load()
         key = self._key(d["worlds"], old)
-        if key:
+        self._keep_ids(d, old)
+        self._keep_ids(d, new)
+        if origin(old) != old:
+            # A world of its own from here on; the players' things are found by where it came from.
+            was = d["worlds"].get(self._entry(d["worlds"], old))
+            d["worlds"].pop(key, None)
+            d["worlds"].pop(self._key(d["worlds"], new), None)
+            if was:
+                d["worlds"][new] = {"id": uuid.uuid4().hex, "history": [],
+                                    "from": ([was["id"]] + was.get("from", []))[:PARENTS]}
+        elif key:
             d["worlds"][new] = d["worlds"].pop(key)
         d["others"] = [new if n.lower() == old.lower() else n for n in d["others"]]
         self._store(d)
@@ -119,6 +144,7 @@ class Worlds:
         d = self._load()
         key = self._key(d["worlds"], name)
         if key:
+            self._keep_ids(d, name)
             del d["worlds"][key]
         d["others"] = [n for n in d["others"] if n.lower() != name.lower()]
         self._store(d)
@@ -141,7 +167,8 @@ class Worlds:
         while os.path.exists(self._file(kept)):
             kept, n = f"{base}-{n}", n + 1
         names = {name: kept if name.lower() == key.lower() else f"Auto-{kept}{name[-16:]}"
-                 for name, _ in self.saves.worlds() if origin(name).lower() == key.lower()}
+                 for name, _ in self.saves.worlds() if origin(name).lower() == key.lower()
+                 and (name.lower() == key.lower() or not self._key(d["worlds"], name))}
         for old, new in names.items():
             os.rename(self._file(old), self._file(new))
         d["others"] = [names.get(n, n) for n in d["others"]]
@@ -161,9 +188,9 @@ class Worlds:
             raise ValueError("kopian stämmer inte med värdens")
         self.saves._path(info["name"])
         d = self._load()
-        there = {origin(n).lower() for n, _ in self.saves.worlds()}
+        there = {k.lower() for n, _ in self.saves.worlds() for k in (n, origin(n))}
         d["worlds"] = {k: w for k, w in d["worlds"].items() if k.lower() in there}
-        name = next((k for k, w in d["worlds"].items() if w["id"] == info["id"]), None)
+        name = next((k for k, w in d["worlds"].items() if w["id"] == info["id"] and origin(k) == k), None)
         how, kept = "same", None
         if name is None:
             name, how = self._free_name(d, info["name"]), "new"

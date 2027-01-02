@@ -14,7 +14,8 @@ GAME_PORT = 47020
 ANNOUNCE_PORT = 47021
 ANNOUNCE_EVERY = 2.0
 # A guest silent this long can be replaced by a new one saying hello (the
-# guest restarted its game and comes back from another port).
+# guest restarted its game and comes back from another port). Its own computer can go on
+# from another port without one: only its coopnet was restarted.
 PEER_QUIET = 10.0
 PREFIX = b"TLCLAN|"
 
@@ -73,6 +74,14 @@ class LanLink:
         self._bind(0)
         self.hosting = None
         self.peer = (ip, int(port))
+        self.peer_heard = time.monotonic()
+
+    def known(self, addr):
+        """The guest that played here before coopnet was restarted: it says no hello again."""
+        ip, port = addr.removeprefix("lan:").rsplit(":", 1)
+        if self.hosting:
+            self.peer = (ip, int(port))
+            self.peer_heard = time.monotonic()
 
     def leave(self):
         self.hosting = None
@@ -101,14 +110,17 @@ class LanLink:
             except (ConnectionResetError, OSError):
                 continue
             now = time.monotonic()
-            if (self.hosting and pkt.startswith(b"hello|") and addr != self.peer
-                    and (self.peer is None or now - self.peer_heard > PEER_QUIET)):
+            hello = self.hosting and pkt.startswith(b"hello|")
+            quiet = now - self.peer_heard > PEER_QUIET
+            if addr != self.peer and (hello and (self.peer is None or quiet)
+                                      or self.peer and addr[0] == self.peer[0] and quiet):
                 self.peer = addr
-                self.events.append(f"steam|0|peer|lan:{addr[0]}:{addr[1]}")
+                if self.hosting:
+                    self.events.append(f"steam|0|peer|lan:{addr[0]}:{addr[1]}")
             if addr == self.peer:
                 self.peer_heard = now
                 out.append(pkt)
-            elif self.hosting and pkt.startswith(b"hello|"):
+            elif hello:
                 try:
                     self.sock.sendto(b"full|0", addr)
                 except OSError:

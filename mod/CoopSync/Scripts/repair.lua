@@ -19,7 +19,8 @@ local FALL = 0.2            -- share of the maximum lost within one poll counted
 local net, log, localPC, now, props, boxes
 local near = {}             -- module component path -> last durability seen
 local lastScan, lastPoll = -100, -100
-local echo = {}             -- module component path -> durability set from the other game
+local ECHO_SECONDS = 2
+local echo = {}             -- module component path -> { value, untilT }: set from the other game
 
 local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
@@ -59,7 +60,10 @@ local function poll()
             if ok and d then
                 local okM, max = pcall(function() return c:GetMaxDurability() end)
                 local fell = okM and max and max > 0 and d < last - FALL * max
-                if (d > last + RISE or fell) and not (echo[path] and math.abs(echo[path] - d) < RISE) then
+                -- Only for a moment: kept for good, an own repair to the same value was never sent.
+                local e = echo[path]
+                if e and now() > e.untilT then e, echo[path] = nil, nil end
+                if (d > last + RISE or fell) and not (e and math.abs(e.value - d) < RISE) then
                     local id = boxes.idOfActor(c:GetOwner())
                     if id then
                         net.send("rep", props.wire(id), string.format("%.2f", d))
@@ -84,7 +88,7 @@ local function apply(id, target)
     local before = c:GetDurability()
     local path = pathOf(c)
     if before > target + RISE then
-        echo[path] = target
+        echo[path] = { value = target, untilT = now() + ECHO_SECONDS }
         local ok, err = pcall(function() c:Break(before - target) end)
         local after = c:GetDurability()
         if near[path] then near[path] = after end
@@ -93,7 +97,7 @@ local function apply(id, target)
         return
     end
     if before >= target - 0.1 then return end
-    echo[path] = target
+    echo[path] = { value = target, untilT = now() + ECHO_SECONDS }
     local ok, err = pcall(function() c:Repair(target - before) end)
     local after = c:GetDurability()
     -- Repair may take a share instead of units; then the rest goes in once more.

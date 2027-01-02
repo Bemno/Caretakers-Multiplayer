@@ -65,15 +65,35 @@ local function ids(s)
 end
 local guestWaiting, sendState = false, nil   -- host: nil | "saving" | "sending"
 local sentSinceHello = false   -- host: the guest that said hello already has a world
+-- Host: the world on its way to the guest was cut off (coopnet restarted, the guest away for
+-- long). true until the guest is heard again, then since when. It says no hello while it
+-- hears us, and an older one never, so the world is sent again without one.
+M.owed = nil
+local OWED_WAIT = 10             -- s in which a guest that got its world after all shows where it stands
 local saveRequestedAt = 0
 local joining, lastHello, joinPeer = false, 0, nil
 local rejoinPeer
+-- The guest as coopnet knows it ("steam|peer"), for a coopnet started again (relink).
+local guestPeer
+local relink = false
+local sendTries = 0              -- host: the guest's world that could not be read, asked for again
+local SEND_TRIES = 3
+-- Guest on the title screen waiting for a world: when the host was last heard, and the
+-- host's departure meanwhile (true | "exit") until it says it saves a world for us.
+local hostHeardAt, staleWorld = os.time(), false
+local HOST_SILENT = 30
 local hostWorld              -- the host's world name, sent before the world file
 local pendingLoad                -- slot name to load once on the title screen
 local pendingNew                 -- world name to create once on the title screen
 
 -- What the menu shows.
 M.worlds, M.spSlots = {}, {}
+-- True once coopnet's whole list has come. Before that an existing world looked like an
+-- empty slot, and a new one was started over it.
+M.listed = false
+local listAskedAt
+local LIST_ASK_AGAIN = 3
+local newWorlds, newSlots = {}, {}   -- the list on its way in; the old one stands until it is whole
 -- Set by friends.lua: a host we joined, and Steam's "Join game"; by main.lua:
 -- the multiplayer session ended (back on the title screen).
 M.onJoinedHost, M.onJoinRequest, M.onLeave = nil, nil, nil
@@ -508,7 +528,7 @@ function M.fromCommandLine(cmdRole, cmdSlot, cmdJoin, cmdHost)
 end
 
 function M.refresh()
-    M.worlds, M.spSlots = {}, {}
+    listAskedAt = os.time()
     net.send("save", "list")
     net.send("save", "splist")
 end
@@ -538,6 +558,12 @@ local function cleanName(name)
     return name
 end
 
+local function listUnknown(name)
+    if M.listed then return false end
+    log("ny värld %s nekad: coopnet har inte svarat med världarna än", name)
+    return true
+end
+
 -- From coopnet's list: between sessions the files are outside SaveGames.
 local function worldExists(name)
     for _, w in ipairs(M.worlds) do
@@ -558,7 +584,7 @@ end
 -- Returns false (and says why) when the name cannot be used.
 function M.newWorld(name, mode)
     name = cleanName(name)
-    if not name then return false end
+    if not name or listUnknown(name) then return false end
     if worldExists(name) then status("name_taken", name) return false end
     if switchBlocked("host") then return false end
     becomeRole("host", name)
@@ -666,7 +692,8 @@ local function checkSave(sub)
         announce(w.name)
         if w.menu then M.saveResult = "saved" end
         if w.leave then M.leaveResult = "saved" end
-        if M.isAuto(w.name) then net.send("save", "prune", AUTOSAVES) end
+        -- Not before a load that waits for this save: the oldest autosave may be the one picked.
+        if M.isAuto(w.name) and not afterSave then net.send("save", "prune", AUTOSAVES) end
         M.refresh()
         return
     end
@@ -730,7 +757,7 @@ end
 function M.newWorldFromGame(name)
     if role ~= "host" or levelName() ~= MAP or pendingLoad or pendingNew then return false end
     name = cleanName(name)
-    if not name then return false end
+    if not name or listUnknown(name) then return false end
     if worldExists(name) then status("name_taken", name) return false end
     log("ny värld %s från spelet", name)
     status("creating", name)
@@ -753,7 +780,17 @@ function M.canCancel()
         and not (travelingSince and os.time() - travelingSince < TRAVEL_LIMIT))
 end
 
+-- The host's mods were installed but this run does not have them: its world would break.
+local function restartFirst(peer)
+    if not modsync.toRestart() then return false end
+    log("anslutning till %s nekad: starta om spelet för de nya moddarna", tostring(peer))
+    status("mods_restart")
+    if levelName() == MAP then require("notice").versions(T("mods_restart")) end
+    return true
+end
+
 function M.join(peer)
+    if restartFirst(peer) then return end
     -- Joining from inside a running world loaded the host's world on top of
     -- it, and the guest crashed on objects of the old world (2026-11-17): a
     -- join (Steam's "Join game" too) only starts from the title screen.
@@ -770,6 +807,7 @@ function M.join(peer)
     setWorld(CLIENT)
     setRole("guest")
     joining, lastHello, joinPeer = true, 0, peer
+    guestPeer, staleWorld = nil, false
     status("joining")
 end
 
@@ -783,7 +821,7 @@ local function hostSend()
     net.send("worldname", home)
     announce(sendName)
     net.send("sendfile", path, CLIENT .. ".sav")
-    sendState, sentSinceHello = "sending", true
+    sendState, sentSinceHello, M.owed = "sending", true, nil
     log("skickar världen %s till gästen", path)
 end
 
@@ -829,6 +867,8 @@ local function leave()
     firstSave, saveWatch, M.saveResult, afterSave, M.leaveResult = false, nil, nil, nil, nil
     guestWaiting, sendState, wasInMp, onTitleSince, sentName, sentSinceHello = false, nil, false, nil, nil, false
     followHost = false
+    guestPeer, relink, sendTries, staleWorld, M.owed = nil, false, 0, false, nil
+    M.modWarning, M.versionWarning = nil, nil
     worldId, foreign, freshSlot = nil, false, nil
     if M.onLeave then M.onLeave() end
     if rejoinPeer then
@@ -877,17 +917,64 @@ end
 -- restart): it quit a moment later and none ran for the whole session, so reports
 -- said "no answer from coopnet" (NosYaMx, Linux, 0.2.78). Started again once its
 -- heartbeat is gone.
+-- In a session the new one has to hear of it: who the other player is, and that the saves are
+-- guarded. It empties out.log as it starts, so the other player is told once it has answered
+-- the guard question, which is repeated.
+local function restartCoopnet()
+    M.startCoopnet()
+    if not role then return end
+    -- The transfer went with the old one: a guest that comes now must get a world.
+    if sendState == "sending" then sendState, M.owed = nil, true end
+    if guardReady then
+        relink = true
+        askGuard()
+    elseif role == "host" then
+        relink = true
+    end
+end
+local function relinkPeer()
+    relink = false
+    if role == "guest" then
+        if joinPeer and (joinPeer:match("^%d+$") or joinPeer:match("^lan:")) then net.send("steam", "join", joinPeer) end
+        return
+    end
+    if M.hostMode == "lan" then net.send("steam", "lanhost", home or world, M.playerName, M.VERSION) end
+    if not guestPeer then return end
+    -- A guest already playing says no hello, so the new coopnet would not take it.
+    local addr = guestPeer:match("^lan:(.+)$")
+    if addr then net.send("lan", "peer", addr)
+    elseif M.hostMode ~= "lan" and guestPeer:match("^%d+$") then net.send("steam", "join", guestPeer) end
+end
 local function watchCoopnet()
     -- 30 s, not 10: a long pack or transfer may hold up its heartbeat, and two coopnets would fight.
     if not watchFrom or os.time() < watchFrom or coopnetAlive(30) then return end
     log("coopnet svarar inte (ingen puls), startas igen")
     watchFrom = nil
-    M.startCoopnet()
+    restartCoopnet()
+end
+
+-- Anything from the other game (main.lua).
+function M.heard() hostHeardAt = os.time() end
+
+-- Guest on the title screen, welcomed but without a world: what it waits for will not come
+-- any more, so it says hello again until the host answers. Not while the host's mods are
+-- asked about or fetched, that would start the question over.
+local function joinAgain(why)
+    if role ~= "guest" or joining or wasInMp or not joinPeer or levelName() ~= "Empty" or pendingLoad
+        or (travelingSince and os.time() - travelingSince < TRAVEL_LIMIT)
+        or modsync.pending() or modsync.busy() then return false end
+    log("väntar på världen: %s, ansluter igen", why)
+    joining, lastHello, followHost = true, 0, false
+    M.progress = nil
+    status("joining")
+    return true
 end
 
 function M.tick()
     pcall(watchCoopnet)
     local level = levelName()
+    if listAskedAt and not M.listed and (role or level == "Empty") and os.time() - listAskedAt >= LIST_ASK_AGAIN then M.refresh() end
+    if os.time() - hostHeardAt > HOST_SILENT then joinAgain("värden är tyst") end
     if role and M.playerName ~= "" and (M.playerName ~= sentName or os.time() - lastNameSent >= 30) then
         sentName, lastNameSent = M.playerName, os.time()
         net.send("pname", M.playerName)
@@ -917,6 +1004,8 @@ function M.tick()
         moveSent = true
         local toWorld = pendingLoad or pendingNew
         net.send(toWorld and "hostmove" or "hostexit")
+        -- Saved for a guest but not sent yet: that is the world being left, the next one is sent.
+        if sendState == "saving" then sendState, guestWaiting = nil, toWorld ~= nil end
         log("värden lämnar världen: gästen %s", toWorld and "följer med" or "går till menyn")
     end
     if followHost and role == "guest" and level == MAP and inWorldSince and os.time() - inWorldSince > FOLLOW_AFTER then
@@ -929,10 +1018,11 @@ function M.tick()
             status("joining")
         end
         followHost = false
+        pcall(function() require("inv").flush() end)
         pcall(function() require("props").pause() require("drops").pause() end)
         pcall(function() UEHelpers.GetGameInstance():GotoInitialState() end)
     end
-    if wasInMp and level == "Empty" and not pendingLoad and not pendingNew and not joining and not sendState and not traveling then
+    if wasInMp and level == "Empty" and not pendingLoad and not pendingNew and not joining and not traveling then
         onTitleSince = onTitleSince or os.time()
         if os.time() - onTitleSince >= LEAVE_SECONDS then leave() end
     else
@@ -940,7 +1030,8 @@ function M.tick()
     end
     local guardWait = pendingLoad and pendingLoad ~= "Coop/" .. CLIENT and not guardReady
         and guardAskedAt and os.time() - guardAskedAt < GUARD_WAIT
-    if guardWait and os.time() - guardLastAsk >= GUARD_ASK_AGAIN then
+    local unheard = role and level == MAP and guardAskedAt and not guardReady
+    if (guardWait or unheard) and os.time() - guardLastAsk >= GUARD_ASK_AGAIN then
         sendGuard()
     end
     if pendingNew and level == "Empty" then
@@ -991,7 +1082,12 @@ function M.tick()
         return
     end
 
-    if role == "host" and guestWaiting and not sendState then
+    if type(M.owed) == "number" and os.time() - M.owed >= OWED_WAIT and not sendState and modsync.guestReady() then
+        log("gästen är tillbaka utan sin värld: skickas igen")
+        M.owed, guestWaiting = nil, true
+    end
+    -- One save is watched at a time: the player's own is confirmed first.
+    if role == "host" and guestWaiting and not sendState and not saveWatch then
         guestWaiting = false
         sendState, saveRequestedAt = "saving", os.time()
         lastSave = os.time()
@@ -999,7 +1095,7 @@ function M.tick()
         -- What happened before this moment is in the save the guest gets (main.lua).
         net.send("worldsnap")
         requestSave(sub, sendName, " inför överföring")
-    elseif sendState == "saving" and os.time() - saveRequestedAt >= 1 and not sub:HasPendingSaveGame() then
+    elseif sendState == "saving" and not relink and os.time() - saveRequestedAt >= 1 and not sub:HasPendingSaveGame() then
         hostSend()
     end
 
@@ -1018,7 +1114,7 @@ function M.tick()
         due = (hostSaved and since >= 60) or since >= saveEvery() + 30
     end
     if saveEvery() == 0 then due = false end
-    if due and os.time() - inWorldSince > 60 then
+    if due and not saveWatch and os.time() - inWorldSince > 60 then
         lastSave, hostSaved = os.time(), false
         if role == "host" then
             requestSave(sub, nextSaveName(), "")
@@ -1040,7 +1136,7 @@ function M.handle(msg)
         return true
     elseif kind == "hello" then
         if role == "host" then
-            sentSinceHello = false
+            sentSinceHello, sendTries, M.owed = false, 0, nil
             compareMods(msg[4], msg[3])
             compareReleases(msg[6])
             M.peerName = msg[5] ~= "" and msg[5] or nil
@@ -1073,23 +1169,37 @@ function M.handle(msg)
         -- Only a guest playing in a world follows; one still joining gets the
         -- host's next world over the join it is already in.
         if role == "guest" and not joining then
+            if joinAgain("värden byter värld") then staleWorld = true return true end
             followHost = true
             log("värden byter värld")
         end
         return true
     elseif kind == "hostexit" then
         if role == "guest" and not joining then
+            if joinAgain("värden lämnade till menyn") then staleWorld = "exit" return true end
             followHost = "exit"
             log("värden lämnade till menyn")
         end
         return true
+    elseif kind == "hostbye" then
+        -- The host still answered a hello on its way to the menu.
+        if joinAgain("värden avslutade") then staleWorld = "exit" end
+        return true
+    elseif kind == "worldsnap" then
+        staleWorld = false       -- what comes now is the host's present world
+        return false             -- main.lua's too
     elseif kind == "pname" then
         M.peerName = msg[3] ~= "" and msg[3] or M.peerName
+        if M.owed == true then M.owed = os.time() end
         return true
+    elseif kind == "pos" then
+        M.owed = nil             -- it plays: a second world would be loaded over the first
+        return false
     elseif kind == "worldname" then
         hostWorld = msg[3]
         return true
     elseif kind == "fileprogress" then
+        M.heard()
         M.progress = math.floor(100 * tonumber(msg[3]) / tonumber(msg[4]))
         status("receiving", M.progress)
         return true
@@ -1097,6 +1207,13 @@ function M.handle(msg)
         log("världen mottagen: %s", msg[3])
         M.progress = nil
         if role == "guest" then
+            -- An older host went on sending the world it has left: followed from there.
+            if staleWorld then followHost, staleWorld, joining = staleWorld, false, false end
+            -- On its way out of the world it got before this one: loaded on top of it crashed
+            -- the guest. It joins again from the title screen and gets a fresh one.
+            if rejoinPeer or followHost and (levelName() == MAP or (travelingSince and os.time() - travelingSince < TRAVEL_LIMIT)) then
+                return true
+            end
             askGuard()
             status("loading_host")
             pendingLoad = "Coop/" .. CLIENT
@@ -1109,15 +1226,30 @@ function M.handle(msg)
         return true
     elseif kind == "filesent" then
         log("världen skickad: %s", msg[3])
-        sendState = nil
+        sendState, sendTries = nil, 0
+        if msg[3] == CLIENT .. ".sav" then M.owed = nil end     -- it came after all: coopnet was only slow
         return true
     elseif kind == "fileerror" then
         log("filfel: %s", msg[3])
+        -- The save was not there to send: made once more. Not when the guest is gone or has
+        -- started over ("guest gone", "... started over"): one that is back says hello, or is
+        -- heard again without its world (M.owed).
+        local why = tostring(msg[3])
+        if role == "host" and sendState == "sending" and (why == "guest gone" or why == "network part started over") then M.owed = true end
+        if role == "host" and sendState == "sending" and sendTries < SEND_TRIES
+            and why ~= "guest gone" and not why:find("started over", 1, true) then
+            sendTries = sendTries + 1
+            sentSinceHello, guestWaiting = false, true
+        end
         sendState = nil
         return true
     elseif kind == "save" then
         local what = msg[3]
-        if what == "world" then M.worlds[#M.worlds + 1] = { name = msg[4], time = tonumber(msg[5]), id = msg[6] ~= "" and msg[6] or nil, role = msg[7], from = ids(msg[8]) }
+        if what == "world" then
+            -- By name: two answers can run into each other.
+            for i = #newWorlds, 1, -1 do if newWorlds[i].name == msg[4] then table.remove(newWorlds, i) end end
+            newWorlds[#newWorlds + 1] = { name = msg[4], time = tonumber(msg[5]), id = msg[6] ~= "" and msg[6] or nil, role = msg[7], from = ids(msg[8]) }
+        elseif what == "listdone" then M.worlds, newWorlds, M.listed = newWorlds, {}, true
         elseif what == "worldid" then
             if role and worldId ~= msg[4] then
                 worldId, worldFrom = msg[4], ids(msg[5])
@@ -1129,7 +1261,10 @@ function M.handle(msg)
             if kept then require("notice").worldKept(kept)
             elseif msg[5] == "new" then require("notice").worldCopied(M.displayName(msg[4])) end
             M.refresh()
-        elseif what == "sp" then M.spSlots[#M.spSlots + 1] = { index = tonumber(msg[4]), time = tonumber(msg[5]) }
+        elseif what == "sp" then
+            for i = #newSlots, 1, -1 do if newSlots[i].index == tonumber(msg[4]) then table.remove(newSlots, i) end end
+            newSlots[#newSlots + 1] = { index = tonumber(msg[4]), time = tonumber(msg[5]) }
+        elseif what == "spdone" then M.spSlots, newSlots = newSlots, {}
         elseif what == "imported" then
             status("imported", msg[4])
             M.refresh()
@@ -1152,6 +1287,7 @@ function M.handle(msg)
         elseif what == "guard" then
             guardReady = msg[4] == "on"
             log("vakten %s, världarna %s", msg[4], guardReady and "inne i SaveGames" or "flyttade ut")
+            if guardReady and relink then relinkPeer() end
         end
         return true
     elseif kind == "steam" then
@@ -1173,7 +1309,10 @@ function M.handle(msg)
         elseif what == "joinrequest" then
             log("Steam: gå med i %s", tostring(msg[4]))
             if M.onJoinRequest then M.onJoinRequest(msg[4]) end
-        elseif what == "peer" then log("ansluten till %s", tostring(msg[4]))
+        elseif what == "peer" then
+            -- Steam is still listened to under a LAN session: a friend with an old invite is not its guest.
+            if (M.hostMode == "lan") == (tostring(msg[4]):match("^lan:") ~= nil) then guestPeer = msg[4] end
+            log("ansluten till %s", tostring(msg[4]))
         elseif what == "joinfail" then
             log("anslutning: hittar inte %s", tostring(msg[4]))
             joining = false

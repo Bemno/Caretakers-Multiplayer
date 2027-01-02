@@ -376,6 +376,7 @@ local function chosenSlot()
     return best and slotOf(best.name) or firstFreeSlot() or 1
 end
 local function slotText(i)
+    if not lobby.listed then return T("slot_name", i) .. "\n…" end
     local w = slotWorld(i)
     return w and T("slot_name", i) .. "\n" .. lobby.savedLine(w) or T("slot", i, T("new_world"))
 end
@@ -462,6 +463,7 @@ local function entries()
     end
     local function statusLine()
         local status = lobby.statusText()
+        if page == "host" and not lobby.listed then add(T("worlds_wait"), false) end
         if friends.message then status = friends.message end
         if lobby.versionWarning then add(lobby.versionWarning, false) end
         if status ~= "" or lobby.modWarning then

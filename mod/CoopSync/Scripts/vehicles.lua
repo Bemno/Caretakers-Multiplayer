@@ -97,6 +97,25 @@ local function boatKeyOf(b)
     return id and ("id" .. tostring(id))
 end
 
+-- The bounds boatAt asks reach past the hull and 2 m over it: a vehicle on a quay beside the
+-- boat was fastened to it and left with it. deckBoat looks at what it stands on. Its trace
+-- leaks a little each time, so the answer is kept until the vehicle has moved on the boat,
+-- at most DECK_KEEP; not asked as "resting", so a trace that finds nothing fastens as before.
+local DECK_MOVED, DECK_AGAIN, DECK_KEEP = 100, 2, 30
+M.deckAt = {}               -- key -> { b = boat key, l = place in its frame, at, on }
+local function onDeck(key, a, b, bk, fresh)
+    local w, t, n = a:K2_GetActorLocation(), now(), M.deckAt[key]
+    local l = StaticFindObject("/Script/Engine.Default__KismetMathLibrary"):InverseTransformLocation(b:GetTransform(), w)
+    if n and n.b == bk and not fresh then
+        local near = (l.X - n.l.X) ^ 2 + (l.Y - n.l.Y) ^ 2 + (l.Z - n.l.Z) ^ 2 <= DECK_MOVED ^ 2
+        if t - n.at < (near and DECK_KEEP or DECK_AGAIN) then return n.on end
+    end
+    n = { b = bk, l = { X = l.X, Y = l.Y, Z = l.Z }, at = t, on = false }
+    M.deckAt[key] = n
+    n.on = require("props").deckBoat(w, a) ~= nil
+    return n.on
+end
+
 local function ride(key, a)
     local root = a.RootComponent
     if not (root and root:IsValid()) then return end
@@ -118,6 +137,7 @@ local function ride(key, a)
     if not bk then return end
     local follows = boat.peerControls(bk)
     if follows and not rk then
+        if not onDeck(key, a, b, bk) then return end
         pcall(function() root:SetSimulatePhysics(false) end)
         a:K2_AttachToActor(b, FName("None"), 1, 1, 1, false)
         riding[key] = bk
@@ -238,9 +258,33 @@ function M.init(netModule, logFn, localPCFn, nowFn, boatModule)
 end
 
 function M.reset()
-    riding = {}
+    riding, M.deckAt = {}, {}
     vehicles, owner, sent, remote, physicsOff, lastScan, driving, peerDrives = {}, {}, {}, {}, {}, -100, nil, {}
     durSeen, durSet, durAt = {}, {}, -100
+end
+
+-- The other player's game stopped in the seat (crash, lost connection, quit): only their own
+-- getting out freed the copy, which hung locked and without physics until a reload.
+local LOST_SECONDS = 10
+local function letGo(key, why)
+    local a = actorOf(key)
+    if a then
+        if peerDrives[key] then
+            pcall(function() a.IsPossessed = false end)
+            pcall(function() a.InteractiveObject:SetInteractiveState(true) end)
+        end
+        setPhysics(key, a, true)
+    end
+    if owner[key] == "peer" then owner[key], remote[key], physicsOff[key] = nil, nil, nil end
+    peerDrives[key] = nil
+    log("fordon %s: släppt, %s", key, why)
+end
+
+-- Host: the guest gets the world and starts over, sitting in nothing.
+function M.peerJoined()
+    for key, who in pairs(owner) do
+        if who == "peer" and not boat.find("id" .. key:sub(2)) then letGo(key, "den andra börjar om") end
+    end
 end
 
 function M.tick()
@@ -256,6 +300,9 @@ function M.tick()
         log("fordon: %s", mine and ("jag kör " .. mine) or ("lämnade " .. tostring(driving)))
         if mine and peerDrives[mine] and now() - peerDrives[mine] < 2 then log("fordon %s: jag satte mig fast den andra sitter i den", mine) end
         driving = mine
+    end
+    for key, at in pairs(peerDrives) do
+        if key ~= driving and now() - at > LOST_SECONDS and not boat.find("id" .. key:sub(2)) then letGo(key, "inget hört från föraren") end
     end
     if mine and owner[mine] ~= "me" then
         owner[mine] = "me"
@@ -318,7 +365,9 @@ function M.handle(msg)
     local st = tonumber(msg[11]) or now()
     local rem = remote[key] or { buf = {} }
     local off = now() - st
-    if not rem.offset or off < rem.offset then rem.offset = off end
+    -- A driver whose game started again has a clock far behind (boat.lua, main.lua).
+    if not rem.offset or off < rem.offset or off - rem.offset > 1 then rem.offset = off end
+    if #rem.buf > 0 and st < rem.buf[#rem.buf].st - 1 then rem.buf = {} end
     rem.buf[#rem.buf + 1] = { st = st, l = l, r = r }
     while #rem.buf > 20 do table.remove(rem.buf, 1) end
     remote[key] = rem

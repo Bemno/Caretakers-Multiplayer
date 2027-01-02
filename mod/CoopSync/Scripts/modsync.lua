@@ -247,11 +247,14 @@ function M.decline()
 end
 
 function M.forget()
+    -- Installed mods load only when the game starts: that stays to be said after the join.
+    local done, what = state == "done", installed
     hostMods = nil
     peerMan, packHash, askedAt, answeredAt, verifyAt = nil, nil, nil, nil, nil
     waitingOwn = false
     missing, differ, extra = {}, {}, {}
     state, failure, failureKey, installed, progress = "idle", nil, nil, nil, nil
+    if done then state, installed = "done", what end
 end
 
 function M.setRole(r)

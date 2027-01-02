@@ -2376,7 +2376,13 @@ function M.tick()
     if not okG then log("båt-skadeskydd: %s", tostring(errG)) end
     local anyPeer = false
     -- Only saved boats count; the level also holds an empty placeholder barge.
-    for key in pairs(boats) do if key:sub(1, 2) == "id" and M.peerControls(key) then anyPeer = true end end
+    -- A boat nobody has steered counts only while no boat has been: the guest follows it
+    -- from the start, and with a second boat in the world never sent its levers.
+    local decided = false
+    for key in pairs(boats) do if key:sub(1, 2) == "id" and peerAuthority[key] ~= nil then decided = true end end
+    for key in pairs(boats) do
+        if key:sub(1, 2) == "id" and M.peerControls(key) and (peerAuthority[key] ~= nil or not decided) then anyPeer = true end
+    end
     if anyPeer then pcall(applyControls) else pcall(sendControls) end
     local myKey, myBoat = drivenKey()
     -- One at the wheel (user 2026-11-21): stepping in while the other drives
@@ -2537,7 +2543,9 @@ function M.handle(msg)
     local off = now() - st
     -- The smallest delay seen is the clock difference; both games run on the
     -- same kind of clock, so it does not drift.
-    if not clockOffset[key] or off < clockOffset[key] then clockOffset[key] = off end
+    -- A sender that started its game again has a clock far behind: over a second off is a
+    -- new clock, as for the character (main.lua).
+    if not clockOffset[key] or off < clockOffset[key] or off - clockOffset[key] > 1 then clockOffset[key] = off end
     local buf = (prev and prev.buf) or {}
     if #buf > 0 and st < buf[#buf].st - 5 then buf = {} end   -- sender restarted
     -- A hull read at the origin while its level loads again (see sendState), from

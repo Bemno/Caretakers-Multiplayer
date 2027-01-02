@@ -47,6 +47,8 @@ def read(b, name):
 def join(a, b, name, data):
     path = play(a, name, data)
     _lua(b, "hello|1|x")
+    b.step()
+    a.step()        # the hello comes first: one during the transfer starts it over
     _lua(a, f"save|1|copy|{name}|1|0")
     _lua(a, f"sendfile|1|{path}|_klient.sav")
 

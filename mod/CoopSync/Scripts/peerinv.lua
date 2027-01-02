@@ -6,7 +6,8 @@
 -- the owner applies it to its backpack and sends the new contents back.
 -- Item state (ItemData: charge, fill level, durability) travels beside the counts
 -- as a list per item name in slot order; a battery handed over this way came full
--- or empty (todo 24/11).
+-- or empty (todo 24/11). What was taken out goes as such a list too, so the very same item
+-- leaves the owner's backpack: RemoveItem takes the first slot.
 local M = {}
 
 local native = require("native")
@@ -119,27 +120,48 @@ local function makeBox(puppet)
     log("kompisens ryggsäck: låda %s på dockan", boxPath)
 end
 
--- name -> { "hex/flags/map", ... } for the slots that carry state, in slot order
--- (map: boxes.mapEncode, the fuel of a petrol backpack).
+-- A slot's state as "hex/flags/map" (map: boxes.mapEncode, the fuel of a petrol backpack),
+-- nil when it has none.
+local function stateOf(s)
+    local arr = s.Data.ItemData
+    local len = arr:GetArrayNum()
+    local okM, map = pcall(boxes.mapEncode, s.Data)
+    map = okM and map or ""
+    -- The whole backpack goes in one message line.
+    if (len == 0 and map == "") or len + #map / 2 > MAX_STATE_BYTES then return nil end
+    local hex = {}
+    arr:ForEach(function(_, b) hex[#hex + 1] = string.format("%02x", b:get()) end)
+    return table.concat(hex) .. "/" .. tostring(s.Data.Flags) .. "/" .. map
+end
+
+-- Without the flags: the backpack sets them by itself (boxes.lua).
+local function bare(state) return (state:gsub("/%-?%d+/", "/", 1)) end
+
+-- name -> { state, ... } for the slots that carry state, in slot order.
 local function slotStates(inv)
     local out = {}
     inv.Items:ForEach(function(_, v)
         pcall(function()
             local s = v:get()
-            local arr = s.Data.ItemData
-            local len = arr:GetArrayNum()
-            local okM, map = pcall(boxes.mapEncode, s.Data)
-            map = okM and map or ""
-            -- The whole backpack goes in one message line.
-            if (len == 0 and map == "") or len + #map / 2 > MAX_STATE_BYTES then return end
-            local hex = {}
-            arr:ForEach(function(_, b) hex[#hex + 1] = string.format("%02x", b:get()) end)
+            local state = stateOf(s)
+            if not state then return end
             local name = s.AssetName:ToString()
             out[name] = out[name] or {}
-            table.insert(out[name], table.concat(hex) .. "/" .. tostring(s.Data.Flags) .. "/" .. map)
+            table.insert(out[name], state)
         end)
     end)
     return out
+end
+
+-- A swap leaves the counts as they were; the slots' own timestamps show it (boxes.lua).
+local function slotSigs(inv)
+    local out = {}
+    inv.Items:ForEach(function(k, v)
+        local s = v:get()
+        out[#out + 1] = table.concat({ k:get(), s.AssetName:ToString(), s.Data.ItemCount, tostring(s.Data.Timestamp) }, ":")
+    end)
+    table.sort(out)
+    return table.concat(out, ";")
 end
 
 local function encodeStates(st)
@@ -218,14 +240,29 @@ local function addedStates(before, now_)
     local out = {}
     for name, list in pairs(now_) do
         local left = {}
-        for _, e in ipairs(before[name] or {}) do left[e] = (left[e] or 0) + 1 end
+        for _, e in ipairs(before[name] or {}) do left[bare(e)] = (left[bare(e)] or 0) + 1 end
         for _, e in ipairs(list) do
-            if (left[e] or 0) > 0 then left[e] = left[e] - 1
+            if (left[bare(e)] or 0) > 0 then left[bare(e)] = left[bare(e)] - 1
             else out[name] = out[name] or {} table.insert(out[name], e) end
         end
     end
     return out
 end
+
+-- What was taken out, by state. Only as many as the counts bear out: what came back in and
+-- what is fewer now. One slot not read must not take an item from the owner.
+local function removedStates(before, now_, d)
+    local gone, came, fewer = addedStates(now_, before), addedStates(before, now_), {}
+    for p, n in pairs(d) do if n < 0 then fewer[p:match("[^%.]+$")] = -n end end
+    for name, list in pairs(gone) do
+        if #list > #(came[name] or {}) + (fewer[name] or 0) then gone[name] = nil end
+    end
+    return gone
+end
+
+-- This long after states were written into the box an item with a new state is not compared: the
+-- game blanks a new slot and runLateWrites writes it again, which is nothing the player did.
+local SETTLE = LATE_WRITE + 1
 
 local function setBox(target, states)
     local a, inv = box()
@@ -235,13 +272,19 @@ local function setBox(target, states)
         local short = boxes.apply(inv, d)
         if short > 0 then log("kompisens ryggsäck: %d fick inte plats i lådan", short) end
     end
-    if states then
+    for _, w in ipairs(lateWrites) do if w.box then w.states = states or w.states end end
+    local okS, st = pcall(slotStates, inv)
+    -- Sent again and the same (RESEND_EVERY): nothing to write, nothing to wait for.
+    if states and (any or not okS or next(addedStates(st, states)) or next(addedStates(states, st))) then
         pcall(writeStates, inv, states, nil)
-        lateWrites[#lateWrites + 1] = { inv = function() local _, i = box() return i end, states = states, at = now() + LATE_WRITE }
+        lateWrites[#lateWrites + 1] = { box = true, inv = function() local _, i = box() return i end, states = states, at = now() + LATE_WRITE }
+        peer.settleAt = now() + SETTLE
     end
     peer.counts, peer.fp = boxes.counts(inv), fingerprint(inv)
-    local okS, st = pcall(slotStates, inv)
-    peer.states = okS and st or {}
+    okS, st = pcall(slotStates, inv)
+    peer.states = okS and st or nil
+    local okG, sigs = pcall(slotSigs, inv)
+    peer.sigs = okG and sigs or nil
 end
 
 -- Sent again now and then: the first one can arrive while the other still
@@ -260,21 +303,66 @@ local function pollOwn()
     net.send("pinv", boxes.encode(own.counts), okS and encodeStates(st) or "")
 end
 
+-- Returns true when a change was sent.
 local function pollBox()
     local a, inv = box()
     if not (a and inv and inv:IsValid()) or not peer.counts then return end
-    local fp = fingerprint(inv)
-    if fp == peer.fp then return end
+    local fp, settling = fingerprint(inv), peer.settleAt ~= nil
+    local okG, sigs = pcall(slotSigs, inv)
+    sigs = okG and sigs or nil
+    if settling and now() >= peer.settleAt then peer.settleAt = nil
+    elseif fp == peer.fp and (settling or sigs == peer.sigs) then return end
     local c = boxes.counts(inv)
     local d, any = boxes.diff(peer.counts, c)
     local okS, st = pcall(slotStates, inv)
-    st = okS and st or {}
-    local added = encodeStates(addedStates(peer.states or {}, st))
-    peer.counts, peer.fp, peer.states = c, fp, st
-    if any then
-        net.send("pinvd", boxes.encode(d), added)
+    local known = okS and peer.states ~= nil
+    local came = addedStates(peer.states or {}, okS and st or {})
+    local gone = known and removedStates(peer.states, st, d) or {}
+    -- A slot the game blanked shows as a new state of its item; what was only taken does not.
+    if settling then for name in pairs(came) do gone[name] = nil end end
+    local added = encodeStates(came)
+    peer.counts, peer.fp, peer.states, peer.sigs = c, fp, okS and st or nil, sigs
+    if any or next(gone) then
+        -- A write still to come holds what the box held before this.
+        for _, w in ipairs(lateWrites) do if w.box and okS then w.states = st end end
+        net.send("pinvd", boxes.encode(d), added, encodeStates(gone))
         log("kompisens ryggsäck: jag ändrade %s%s", boxes.encode(d), added ~= "" and (", tillstånd " .. added) or "")
+        return true
     end
+end
+
+-- The very items the other player took out of our backpack. What goes here is counted back
+-- into d, so the numbers come out as they were sent whatever was found.
+local function takeStates(inv, d, gone)
+    local path = {}
+    for p in pairs(boxes.counts(inv)) do path[p:match("[^%.]+$")] = p end
+    for name, list in pairs(gone) do
+        for _, state in ipairs(list) do
+            local at, n
+            inv.Items:ForEach(function(k, v)
+                local s = v:get()
+                if at or s.AssetName:ToString() ~= name then return end
+                local mine = stateOf(s)
+                if mine and bare(mine) == bare(state) then at, n = k:get(), s.Data.ItemCount end
+            end)
+            if at and path[name] then
+                local had = inv:GetTotalNumItems()
+                inv:RemoveSlot(at, n, true)
+                d[path[name]] = (d[path[name]] or 0) + had - inv:GetTotalNumItems()
+            end
+        end
+    end
+end
+
+-- What our backpack had no room for is laid at our feet: the other player's box is set to
+-- what we have, and the item was in neither game. An ordinary drop, sent by drops.lua.
+local function layDown(left)
+    local pawn = localPC().Pawn
+    local l, fw = pawn:K2_GetActorLocation(), pawn:GetActorForwardVector()
+    StaticFindObject("/Script/Voyage.Default__VoyageInventoryUtils"):SpawnActorsForItems(pawn:GetWorld(), {
+        Translation = { X = l.X + fw.X * 120, Y = l.Y + fw.Y * 120, Z = l.Z + 40 },
+        Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 },
+    }, left, { bSimulatePhysics = true, bAwake = true }, 0)
 end
 
 function M.setName(text)
@@ -378,6 +466,7 @@ end
 function M.tick()
     if now() - lastPoll < POLL_EVERY then return end
     lastPoll = now()
+    pcall(pollBox)      -- first: a late write puts old states on what is left after a take
     runLateWrites()
     local okF, errF = pcall(fillWorn)
     if not okF and not M.fillErrLogged then M.fillErrLogged = true log("utrustningsfyllning: %s", tostring(errF)) end
@@ -394,13 +483,33 @@ end
 
 function M.handle(msg)
     if msg[1] == "pinv" then
+        -- What was done in the box since the last look is not in these contents and would be
+        -- undone. Sent first; the owner answers it with contents that have it.
+        local okP, sent = pcall(pollBox)
+        if okP and sent then return true end
         setBox(boxes.decode(msg[3]), msg[4] and decodeStates(msg[4]) or nil)
         return true
     elseif msg[1] == "pinvd" then
         local inv = backpack()
         if inv then
+            local d, out, left = boxes.decode(msg[3]), {}, {}
+            local okT, errT = pcall(takeStates, inv, d, decodeStates(msg[5]))
+            if not okT then log("kompisens ryggsäck: %s", tostring(errT)) end
+            -- Out first, to make room, and a slot it frees counts as new when it is filled.
+            for p, n in pairs(d) do if n < 0 then out[p] = n end end
+            local short = boxes.apply(inv, out)
             local okB, before = pcall(slotKeys, inv)
-            local short = boxes.apply(inv, boxes.decode(msg[3]))
+            for p, n in pairs(d) do
+                local item = n > 0 and boxes.loadItem(p)
+                local had = item and inv:GetNumItems(item)
+                if n > 0 then short = short + boxes.apply(inv, { [p] = n }) end
+                local missing = item and n - (inv:GetNumItems(item) - had) or 0
+                if missing > 0 then left[item] = missing end
+            end
+            if next(left) then
+                local okL, errL = pcall(layDown, left)
+                log("kompisens ryggsäck: det som inte fick plats läggs på marken: %s", okL and "ok" or tostring(errL))
+            end
             local written = 0
             if msg[4] and msg[4] ~= "" and okB then
                 local okA, after = pcall(slotKeys, inv)

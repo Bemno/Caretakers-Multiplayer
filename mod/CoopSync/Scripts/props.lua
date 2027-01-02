@@ -862,12 +862,25 @@ end
 local function deckBoat(l, ignore, resting)
     local b = boatAt(l)
     if not b then return nil end
-    local o = {}
-    local col = { R = 0, G = 0, B = 0, A = 0 }
-    local ok, hit = pcall(function()
-        return StaticFindObject("/Script/Engine.Default__KismetSystemLibrary"):LineTraceSingle(ignore or b, l,
-            { X = l.X, Y = l.Y, Z = l.Z - UNDER_DEPTH }, 0, false, ignore and { ignore } or {}, 0, o, ignore ~= nil, col, col, 0)
-    end)
+    local col, skip = { R = 0, G = 0, B = 0, A = 0 }, ignore and { ignore } or {}
+    local o, ok, hit
+    for _ = 1, 4 do
+        o = {}
+        ok, hit = pcall(function()
+            return StaticFindObject("/Script/Engine.Default__KismetSystemLibrary"):LineTraceSingle(ignore or b, l,
+                { X = l.X, Y = l.Y, Z = l.Z - UNDER_DEPTH }, 0, false, skip, 0, o, ignore ~= nil, col, col, 0)
+        end)
+        if not (ignore and ok and hit == true) then break end
+        -- Fastened to the thing itself (mounted or carried on a vehicle) it says nothing of
+        -- what the thing stands on: looked past.
+        local okF, fastened = pcall(function()
+            local owner = (o.OutHit or o).Component:get():GetOwner()
+            local p = owner:GetAttachParentActor()
+            return p and p:IsValid() and p:GetAddress() == ignore:GetAddress() and owner
+        end)
+        if not (okF and fastened) then break end
+        skip[#skip + 1], hit = fastened, false
+    end
     if not (ok and hit == true) then return not (ok and resting) and b or nil end
     local okC, own, what = pcall(function()
         local c = (o.OutHit or o).Component:get()
@@ -1877,6 +1890,7 @@ local function freeStuckOnBoat()
     for i = pass.i, last do
         local a = native.held(pass.list[i])
         if a then pcall(stuckCheck, a, pass) end
+        if a and M.looseSeen then pcall(M.looseSeen, a) end     -- drops.lua: piles from the save
     end
     pass.i = last + 1
     if pass.i <= #pass.list then return end
@@ -2686,12 +2700,32 @@ function M.handle(msg)
     return true
 end
 
+-- The player who carried these on the back is gone: their copies stood hidden here, out of
+-- reach with what was in them. By their old names, so before the pairings are forgotten.
+function M.showBacks()
+    for id in pairs(hiddenOnBack) do
+        local ok, err = pcall(function()
+            local pc = findById(id)
+            local owner = alive.of(pc) and pc:GetOwner()
+            if not alive.of(owner) then return end
+            owner:SetActorHiddenInGame(false)
+            owner:SetActorEnableCollision(true)
+            local root = owner.RootComponent
+            if not alive.of(root:GetAttachParent()) then M.physicsOrWait(root, "låda " .. id) end
+            log("låda %s: den som bar den är borta, kopian syns igen", id)
+        end)
+        if not ok then log("låda %s gick inte att visa igen: %s", id, tostring(err)) end
+    end
+    hiddenOnBack = {}
+end
+
 -- The host sends its world to a guest that joins (again): the guest's world is the
 -- save just made, where every thing carries its plain save id. Marks of things made
 -- here and pairings with the guest's ids from before the save named nothing in the
 -- guest's new world: after the guest restarted, moved and scrapped things no longer
 -- reached the other game in either direction (issue #4 point 5, 2026-12-05).
 function M.peerJoined()
+    M.showBacks()
     local n = 0
     for _ in pairs(ownNew) do n = n + 1 end
     for _ in pairs(toPeer) do n = n + 1 end

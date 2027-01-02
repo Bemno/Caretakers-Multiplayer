@@ -33,6 +33,8 @@ CHUNKS_PER_LOOP = 200
 # (steam.SEND_RATE_MIN) does not flood a slow uplink (meigrafd's fork, 0.3.32).
 IN_FLIGHT = 128
 LEAVE_WAIT = 60.0       # s at most that the last copy of the world may hold the session open
+WORLD = saves.CLIENT + ".sav"   # the host's world on its way to a joining guest
+GUEST_GONE = 30.0       # s without an answer before the world is no longer sent
 DISK_FULL = (112, 39)   # Windows: ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
 KEYS_EVERY = 0.01       # polling every key of the keyboard, not at the loop's 2 ms
 # The io files grew without end (40 MB in 15 minutes, GitHub #20). A reader
@@ -261,6 +263,7 @@ class Outgoing:
         self.lines = transfer.chunks(path, name) if data is None else transfer.chunk_data(data, name)
         self.name = name
         self.window = None      # chunks in flight, IN_FLIGHT unless set
+        self.heard = None       # when the peer last confirmed a chunk, or sending began
         self.tid, _, self.n = transfer.parse(self.lines[0])
         self.sent_at = {}
         # The chunks still to send or confirm, rotated instead of rescanned: with
@@ -311,7 +314,8 @@ class Bridge:
         self.out_offset = 0
         self.out_file = None
         self.out_wait = None
-        self.out_gen = 0
+        # Not from 0: the mod skips a number it has seen, and a coopnet before this one may have asked.
+        self.out_gen = int(time.time())
         self.in_trimmed = None
         self.rx = transfer.Receiver(savedir)
         # io_dir is ue4ss/Mods/CoopSync/io/<name>: Mods is three levels up from it.
@@ -327,6 +331,7 @@ class Bridge:
         self.copies = copies.Copies(self)
         self.leave_by = None    # the session is over, but a copy of the world is on its way
         self.reported = {}
+        self.received_tids = set()     # files that are whole: later chunks of them are only confirmed
         self.sent = self.received = 0
         # The mod's menu buttons swallow clicks before the game sees them, so
         # the mouse button is read here and the mod pairs it with hover.
@@ -484,6 +489,7 @@ class Bridge:
 
     def end_session(self):
         now = time.monotonic()
+        self.outgoing = [o for o in self.outgoing if o.name == copies.NAME]
         self.copies.leaving(now)
         self.leave_by = now + LEAVE_WAIT
         self.leave_when_done(now)
@@ -495,6 +501,8 @@ class Bridge:
     def leave(self):
         self.leave_by = None
         self.copies.reset()
+        self.outgoing = []
+        self.received_tids.clear()
         if self.lan:
             self.lan.leave()
         # The bench's UDP peer is fixed; Steam's is whoever comes next.
@@ -636,6 +644,12 @@ class Bridge:
             if reply:
                 self.to_lua([r.encode("utf-8") for r in reply])
             return
+        if line.startswith(b"lan|"):
+            # lan|<seq>|peer|<ip:port>: the guest that was playing before a restart.
+            *_, cmd, addr = line.decode("utf-8").split("|")
+            if cmd == "peer" and self.lan and self.game is self.lan:
+                self.lan.known(addr)
+            return
         if line.startswith(b"modpack|"):
             reply = self.mod_command(line.decode("utf-8").split("|")[2:])
             if reply:
@@ -662,12 +676,23 @@ class Bridge:
             if name == copies.NAME:
                 lua_lines.extend(l.encode("utf-8") for l in self.copies.feed(pkt, time.monotonic()))
                 return
+            # Sent again because our answer was late: told as a new file it put the
+            # guest back to "receiving 0 %" while the world was loading.
+            if tid in self.received_tids:
+                return
+            if not is_mods and name != WORLD:
+                # Nothing else is ever sent; Slot1.sav would write over that world here.
+                self.received_tids.add(tid)
+                print(f"coopnet: fil från nätet kastad: {name[:60]!r}", flush=True)
+                return
             if is_mods and self.rx_mods is None:
                 # No yes from the guest: acknowledge so the host stops
                 # resending, and write nothing.
                 return
             rx = self.rx_mods if is_mods else self.rx
             done = rx.feed(pkt)
+            if done:
+                self.received_tids.add(tid)
             # A chunk the host sends again after the pack was whole finished it
             # again: three "received" in one second, and the second install found
             # the zip gone (user 2026-12-20).
@@ -699,6 +724,7 @@ class Bridge:
             for o in self.outgoing:
                 if o.tid == tid:
                     o.ack(int(i))
+                    o.heard = time.monotonic()
                     if o.name == copies.NAME:
                         self.copies.heard = time.monotonic()
             return
@@ -712,8 +738,18 @@ class Bridge:
         if b"\n" in pkt or b"\r" in pkt:
             print(f"coopnet: rad med radbrytning från nätet kastad: {pkt[:60]!r}", flush=True)
             return
+        if pkt.startswith(b"hello|"):
+            # A guest that started its game again lacks the chunks the old one confirmed.
+            self.drop_world("guest started over", lua_lines)
         lua_lines.append(pkt)
         self.received += 1
+
+    def drop_world(self, why, lua_lines):
+        left = [o for o in self.outgoing if o.name != WORLD]
+        if len(left) < len(self.outgoing):
+            self.outgoing = left
+            print(f"coopnet: världen skickas inte längre: {why}", flush=True)
+            lua_lines.append(f"fileerror|0|{why}".encode())
 
     def pump_files(self, now, lua_lines):
         budget = CHUNKS_PER_LOOP
@@ -723,6 +759,11 @@ class Bridge:
                 self.reported.pop(o.tid, None)
                 if o.name != copies.NAME:
                     lua_lines.append(f"filesent|0|{o.name}".encode("utf-8"))
+                continue
+            if o.heard is None:
+                o.heard = now
+            elif o.name == WORLD and now - o.heard >= GUEST_GONE:
+                self.drop_world("guest gone", lua_lines)
                 continue
             if o.name == copies.NAME:
                 o.window = None if self.leave_by else copies.SLOWLY
@@ -892,7 +933,9 @@ def main():
                 release_dir(claim)
                 r.wait(60)
                 print("coopnet: spelet har stängts, avslutar", flush=True)
-                bridge.updater.install()
+                # Started again meanwhile: not over a running game, it offers the update itself.
+                if not (args.watchgame and find_game_pid() is not None):
+                    bridge.updater.install()
                 return
         if now - last_report > 10:
             print(f"coopnet: skickat {bridge.sent}, mottaget {bridge.received}", flush=True)

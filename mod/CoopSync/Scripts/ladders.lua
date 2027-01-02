@@ -11,6 +11,7 @@ local LIST_EVERY = 15
 
 local net, log
 local ladders = {}          -- path -> last seen IsExtended
+local pending = {}          -- path -> true: extended by the other player, not loaded here yet
 local lastCheck, lastList = -100, -100
 
 local function pathOf(l)
@@ -23,7 +24,16 @@ local function relist(t)
         pcall(function()
             if not l:IsValid() then return end
             local p = pathOf(l)
-            if p and not p:find("Default__", 1, true) and ladders[p] == nil then ladders[p] = l.IsExtended == true end
+            if p and not p:find("Default__", 1, true) and ladders[p] == nil then
+                ladders[p] = l.IsExtended == true
+                if pending[p] then
+                    pending[p], ladders[p] = nil, true      -- true first: not sent back
+                    if not (l.IsExtended or l.IsExtending) then
+                        l:Extend()
+                        log("stege fälld av den andra tidigare: %s", p:match("[^.]+$"))
+                    end
+                end
+            end
         end)
     end
 end
@@ -55,10 +65,11 @@ function M.handle(msg)
     if msg[1] ~= "ladder" then return false end
     local l = StaticFindObject(msg[3])
     if not (l and l:IsValid()) then
-        log("stege saknas här: %s", tostring(msg[3]))
+        if msg[3] then pending[msg[3]] = true end
+        log("stege saknas här än: %s", tostring(msg[3]))
         return true
     end
-    ladders[msg[3]] = true
+    ladders[msg[3]], pending[msg[3]] = true, nil
     if l.IsExtended or l.IsExtending then return true end
     local ok, err = pcall(function() l:Extend() end)
     log("stege fälld av den andra: %s %s", msg[3]:match("[^.]+$"), ok and "ok" or tostring(err))
@@ -66,7 +77,7 @@ function M.handle(msg)
 end
 
 function M.reset()
-    ladders, lastCheck, lastList = {}, -100, -100
+    ladders, pending, lastCheck, lastList = {}, {}, -100, -100
 end
 
 return M

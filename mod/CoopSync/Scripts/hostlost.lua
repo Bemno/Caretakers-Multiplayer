@@ -94,11 +94,13 @@ function M.tick(settled)
         answer, shownPath = nil, nil
         if a == NO then
             log("värden borta: gästen avslutar")
+            pcall(function() require("inv").flush() end)
             pcall(function() require("UEHelpers").GetGameInstance():GotoInitialState() end)
             return
         end
         log("värden borta: gästen väntar, till titelskärmen och ansluter därifrån")
         lobby.rejoinFromTitle()
+        pcall(function() require("inv").flush() end)
         pcall(function() require("UEHelpers").GetGameInstance():GotoInitialState() end)
         return
     end

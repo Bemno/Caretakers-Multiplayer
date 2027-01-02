@@ -348,13 +348,14 @@ def test_io_files_are_emptied_as_read(tmp_path, monkeypatch):
     br = coopnet.Bridge(str(d), coopnet.UdpLink(47103, "127.0.0.1:47104"), str(tmp_path / "save"))
     _lua(br, "a|1|" + "y" * 100)
     assert [l[:1] for l in br.read_lua()] == [b"a"]
-    assert _in(br).endswith("iofull|0|1|105\n")
+    gen = br.out_gen
+    assert _in(br).endswith(f"iofull|0|{gen}|105\n")
     _lua(br, "b|2|z")
     assert br.read_lua() == []          # waits for Lua to drop what was read
     _lua(br, "c|3|" + "u" * 200)
     assert br.read_lua() == []          # grown past 105, but not emptied yet
     data = open(br.out_path, "rb").read()
-    open(br.out_path, "wb").write(b"iotrim|0|1\n" + data[105:])
+    open(br.out_path, "wb").write(b"iotrim|0|%d\n" % gen + data[105:])
     assert [l[:1] for l in br.read_lua()] == [b"b", b"c"]
 
     br.to_lua([b"c|3|" + b"w" * 100])
@@ -409,7 +410,7 @@ def test_file_keeps_few_chunks_in_flight(tmp_path, monkeypatch):
             sent.append(data)
         orig(data, reliable)
     a.game.send = spy
-    _lua(a, f"sendfile|7|{src}|_w.sav")
+    _lua(a, f"sendfile|7|{src}|_klient.sav")
     a.step()
     assert len(sent) == 8
     assert _run(a, b, lambda: "savefile|0|" in _in(b))

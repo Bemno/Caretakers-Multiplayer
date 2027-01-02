@@ -19,7 +19,10 @@ local function subsystem()
     end
 end
 
-local function keyOf(id, x, y) return string.format("%s@%.0f,%.0f", id, x, y) end
+-- From the place as it is sent: 13.46 was 13 here and, sent as 13.5, 14 in the other game.
+local function keyOf(id, x, y)
+    return string.format("%s@%.0f,%.0f", id, tonumber(string.format("%.1f", x)), tonumber(string.format("%.1f", y)))
+end
 
 local function read(s)
     local list = {}
