@@ -2369,6 +2369,24 @@ end
 -- one opening the log file. Every two seconds says the same thing.
 local driveLogAt = 0
 
+-- The game drops a boat's anchors as soon as its own player is more than 40 m from it
+-- (bKillSwitch, MaxPlayerPawnDistance). It knows nothing of the other player: with this
+-- one ashore and the other sailing, the anchors here fell again after every lift, and
+-- taken over the boat had them down with metres of cable out (bench 2026-12-29). Off
+-- while the other game moves the boat; the game that moves it keeps its own rule.
+M.killSwitch = {}           -- key -> true while the mod has this boat's switch off
+function M.dropWhenLeft(key, actor, follows)
+    if follows and actor.bKillSwitch then
+        actor.bKillSwitch = false
+        if not M.killSwitch[key] then log("båt %s: den andra styr, ankaren släpps inte för att jag är långt bort", key) end
+        M.killSwitch[key] = true
+    elseif not follows and M.killSwitch[key] then
+        actor.bKillSwitch = true
+        M.killSwitch[key] = nil
+        log("båt %s: spelets egen regel för övergiven båt gäller igen", key)
+    end
+end
+
 function M.tick()
     scan()
     pcall(orderTicks)
@@ -2393,6 +2411,7 @@ function M.tick()
     if myKey and not boats[myKey] then boats[myKey] = myBoat end
     for key, actor in pairs(boats) do
         if actor:IsValid() then
+            if key:sub(1, 2) == "id" then pcall(M.dropWhenLeft, key, actor, key ~= myKey and remote[key] ~= nil and M.peerControls(key)) end
             if key == myKey then
                 if peerAuthority[key] ~= false then
                     -- A moored boat stays held (hull physics off) when someone takes the wheel.
@@ -2587,6 +2606,7 @@ function M.reset()
     M.resetCreep()
     M.resetLevel()
     M.ride.key = nil
+    M.killSwitch = {}
     M.ease = { OFF = M.ease.OFF, MAX = M.ease.MAX, TAU = M.ease.TAU }
     lastPlaced, tickMyKey = {}, nil
     movementOff, clockOffset, catchup, orderedBoats, hold, rest, hulls = {}, {}, {}, {}, {}, {}, {}
