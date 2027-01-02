@@ -90,7 +90,6 @@ The files end up in `dist\`.
 
 - Only 2 players.
 - Join from the main menu, not from inside a running world.
-- Item charge and wear are not synced.
 
 ## Feedback
 
