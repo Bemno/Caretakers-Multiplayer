@@ -1289,6 +1289,7 @@ local function tick()
     curLevel = level
     boat.inWorld = level == "VoyageWorld2"
     timed("lobby", lobby.tick)
+    timed("gå med", require("joinask").tick, lobby.inWorldFor())
     timed("grafik", grafik.tick)
     timed("vänner", friends.tick)
     if level == "Empty" then
@@ -1461,6 +1462,7 @@ lobby.onSendWorld = function() require("bear").peerJoined() props.peerJoined() p
 boat.onJump = function() pcall(power.boatJump) end
 friends.init(net, log, lobby, ioName)
 hostlost.init(log, localPC, lobby)
+require("joinask").init(log, localPC, lobby)
 menu.init(lobby, log, localPC, friends)
 death.init(log, localPC, function() return puppet end)
 pausemenu.init(log, localPC, lobby)

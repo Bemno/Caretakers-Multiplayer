@@ -68,6 +68,10 @@ local sentSinceHello = false   -- host: the guest that said hello already has a 
 local saveRequestedAt = 0
 local joining, lastHello, joinPeer = false, 0, nil
 local rejoinPeer
+-- A join asked for in a world, made once the title screen is up:
+-- { peer, at, titleSince }.
+local joinNext
+local JOIN_NEXT_LIMIT = 60
 local hostWorld              -- the host's world name, sent before the world file
 local pendingLoad                -- slot name to load once on the title screen
 local pendingNew                 -- world name to create once on the title screen
@@ -347,6 +351,7 @@ local function becomeRole(r, w)
     -- A guest that followed the host to the title and then hosted itself still had its
     -- rejoin open; closing the window cancelled it and ended the new session (bench 2026-12-19).
     if r == "host" then joining, rejoinPeer, joinPeer = false, nil, nil end
+    joinNext = nil
     role = r
     setWorld(w)
     firstSave, saveWatch = false, nil
@@ -756,12 +761,19 @@ end
 function M.join(peer)
     -- Joining from inside a running world loaded the host's world on top of
     -- it, and the guest crashed on objects of the old world (2026-11-17): a
-    -- join (Steam's "Join game" too) only starts from the title screen.
+    -- join only starts from the title screen. In a world (Steam's "Join game") the
+    -- player is asked first (joinask.lua).
     if levelName() == MAP then
-        log("anslutning till %s nekad: inne i en värld", tostring(peer))
-        status("join_in_world")
+        if role == "guest" and tostring(peer) == tostring(joinPeer) then return end
+        if switchBlocked("guest") then
+            require("notice").versions(T("restart_to_switch"))
+            return
+        end
+        log("anslutning till %s: inne i en värld, frågar", tostring(peer))
+        require("joinask").ask(peer)
         return
     end
+    joinNext = nil
     if switchBlocked("guest") then return end
     -- On the test bench a friend's id is udp:<port>; the link is fixed there.
     if tostring(peer):match("^udp") then peer = "udp" end
@@ -771,6 +783,48 @@ function M.join(peer)
     setRole("guest")
     joining, lastHello, joinPeer = true, 0, peer
     status("joining")
+end
+
+-- joinask.lua: the player said yes to leaving the running world for this host.
+function M.leaveAndJoin(peer)
+    if levelName() ~= MAP or role == "host" then return end
+    log("lämnar världen för att ansluta till %s", tostring(peer))
+    if role == "guest" then
+        -- The session ends on the title screen (leave). A join still going to the old host
+        -- would keep it from ending.
+        joining, rejoinPeer, followHost = false, nil, false
+        pcall(function() require("props").pause() require("drops").pause() end)
+    end
+    joinNext = { peer = peer, at = os.time() }
+    status("joining")
+    local ok, err = pcall(function() UEHelpers.GetGameInstance():GotoInitialState() end)
+    if not ok then
+        log("kom inte till titelskärmen: %s", tostring(err))
+        joinNext, M.status = nil, ""
+    end
+end
+
+-- Seconds in the running world, nil outside one.
+function M.inWorldFor() return inWorldSince and os.time() - inWorldSince or nil end
+
+-- The join waits until the title screen has stood for LEAVE_SECONDS, like a rejoin. It is
+-- given up when the player has started something else there, or never got there.
+local function joinNextTick(level)
+    local n = joinNext
+    if not n then return end
+    if (n.titleSince and level == MAP) or os.time() - n.at > JOIN_NEXT_LIMIT then
+        log("anslutning till %s släppt", tostring(n.peer))
+        joinNext, M.status = nil, ""
+        return
+    end
+    if level ~= "Empty" then return end
+    n.titleSince = n.titleSince or os.time()
+    -- The old session ends first (leave).
+    if wasInMp or os.time() - n.titleSince < LEAVE_SECONDS then return end
+    -- A singleplayer world being loaded shows "Empty" as well.
+    local okS, st = pcall(function() return UEHelpers.GetGameInstance():GetCurrentState():ToString() end)
+    if not okS or (st ~= "Welcome" and st ~= "MainMenu") then return end
+    M.join(n.peer)
 end
 
 local sendName                   -- the save made for the guest
@@ -860,7 +914,7 @@ end
 function M.cancelJoin()
     if not M.canCancel() then return end
     log("anslutning avbruten")
-    joining, rejoinPeer, pendingLoad, pendingNew = false, nil, nil, nil
+    joining, rejoinPeer, joinNext, pendingLoad, pendingNew = false, nil, nil, nil, nil
     leave()
     M.status = ""
 end
@@ -919,7 +973,8 @@ function M.tick()
         net.send(toWorld and "hostmove" or "hostexit")
         log("värden lämnar världen: gästen %s", toWorld and "följer med" or "går till menyn")
     end
-    if followHost and role == "guest" and level == MAP and inWorldSince and os.time() - inWorldSince > FOLLOW_AFTER then
+    -- Not while leaving for another host (joinNext): the player has chosen that one.
+    if followHost and not joinNext and role == "guest" and level == MAP and inWorldSince and os.time() - inWorldSince > FOLLOW_AFTER then
         if followHost == "exit" then
             log("värden avslutade: till huvudmenyn")
             status("host_lost_title")
@@ -968,6 +1023,7 @@ function M.tick()
         inWorldSince = nil
     end
 
+    joinNextTick(level)
     if joining and level == "Empty" then skipWelcome() end
     if joining and os.time() - lastHello >= HELLO_EVERY then
         lastHello = os.time()

@@ -89,8 +89,8 @@ The files end up in `dist\`.
 ## Known issues
 
 - Only 2 players.
-- Join from the main menu, not from inside a running world.
-- Item charge and wear are not synced.
+- From inside a running world you can only join through Steam's "Join game". The game asks first, then goes through the title screen.
+- Items in shared containers don't keep their charge and wear for the other player.
 
 ## Feedback
 
