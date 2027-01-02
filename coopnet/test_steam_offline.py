@@ -1,3 +1,4 @@
+import ctypes
 import os
 import subprocess
 import sys
@@ -39,3 +40,47 @@ def test_code_roundtrip():
     assert steam.decode_code("  " + code.lower() + "\n") == sid
     assert steam.decode_code("hej") is None
     assert steam.decode_code("TLC-") is None
+
+
+def test_join_text_roundtrip():
+    text = steam.join_text(76561190000000001)
+    assert steam.join_id(text) == "76561190000000001"
+    assert len(text.encode()) < 256                                   # Steam's limit
+    assert steam.join_id("-coopJoin=76561190000000001") == "76561190000000001"   # hosts up to 0.2.99
+    assert steam.join_id("-coopJoin= 76561190000000001 ") == "76561190000000001"
+    assert steam.join_id("-coopJoin=") is None
+    assert steam.join_id("+connect 1.2.3.4") is None
+
+
+def test_join_request_from_steam_gives_the_host_id():
+    req = steam.JoinRequested(1, steam.join_text(76561190000000001).encode())
+    todo = [steam.CallbackMsg(0, steam.CB_JOIN_REQUESTED, ctypes.addressof(req), ctypes.sizeof(req))]
+
+    class Dll:
+        def SteamAPI_ManualDispatch_RunFrame(self, pipe): pass
+        def SteamAPI_ManualDispatch_FreeLastCallback(self, pipe): pass
+
+        def SteamAPI_ManualDispatch_GetNextCallback(self, pipe, ref):
+            if not todo:
+                return False
+            ctypes.memmove(ref, ctypes.byref(todo.pop()), ctypes.sizeof(steam.CallbackMsg))
+            return True
+
+    link = steam.SteamLink.__new__(steam.SteamLink)
+    link.dll, link.pipe, link.events = Dll(), 0, []
+    link.tick()
+    assert link.events == [b"steam|0|joinrequest|76561190000000001"]
+
+
+def test_only_a_host_offers_join_game():
+    said = {}
+
+    class Dll:
+        def SteamAPI_ISteamFriends_SetRichPresence(self, friends, key, value): said[key] = value
+
+    link = steam.SteamLink.__new__(steam.SteamLink)
+    link.dll, link.friends_if, link.me = Dll(), None, 76561190000000001
+    link.presence("host", "World")
+    assert said[b"connect"] == b"-coopJoin=76561190000000001 -Caretakers-Multiplayer-joining-a-friends-game"
+    link.presence("guest", "")
+    assert said[b"connect"] == b""

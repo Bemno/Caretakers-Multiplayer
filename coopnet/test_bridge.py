@@ -114,7 +114,7 @@ def test_steam_friends_and_invite(tmp_path):
     assert "steam|0|friend|111|Kompis" in out
     assert "steam|0|friend|222|Annan/namn" in out
     assert "steam|0|friendsdone" in out
-    assert b.link.invited == [(111, "-coopJoin=76561190000000001")]
+    assert b.link.invited == [(111, "-coopJoin=76561190000000001 -Caretakers-Multiplayer-joining-a-friends-game")]
     assert "steam|0|invited|111|1" in out
     assert b.link.joined == 222
     b.link.sock.close()

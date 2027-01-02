@@ -469,7 +469,8 @@ class Bridge:
         if cmd == "friends":
             return [f"steam|0|friend|{fid}|{name.replace('|', '/')}" for fid, name in link.friends()] + ["steam|0|friendsdone"]
         if cmd == "invite":
-            ok = link.invite(int(args[1]), f"-coopJoin={link.me}")
+            import steam
+            ok = link.invite(int(args[1]), steam.join_text(link.me))
             return [f"steam|0|invited|{args[1]}|{1 if ok else 0}"]
         if cmd == "join":
             link.join(int(args[1]))
