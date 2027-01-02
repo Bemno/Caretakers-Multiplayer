@@ -294,3 +294,57 @@ def test_catalog_line_carries_mod_site_address(tmp_path):
     assert "Linked=1:2.1.0@https://www.nexusmods.com/thelastcaretaker/mods/12" in line.split(";")
     assert "Hooked=1:" in line.split(";")
     assert modpack.encode_catalog([("A", True, "1")]) == "A=1:1"
+
+
+def _installed(tmp_path):
+    """<game>/Binaries/Win64/ue4ss/Mods, as installed, and <game>/Mods."""
+    mods = tmp_path / "Voyage" / "Binaries" / "Win64" / "ue4ss" / "Mods"
+    mods.mkdir(parents=True)
+    return mods, tmp_path / "Voyage" / "Mods"
+
+
+def _pak(content, name, data=b"12345", rel="Content/Paks/Windows/P.pak"):
+    p = content / name / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(data)
+
+
+def test_a_mod_with_game_files_is_marked(tmp_path):
+    mods, content = _installed(tmp_path)
+    _mod(mods, "Pack")
+    _mod(mods, "Small")
+    before = modpack.manifest(str(mods))
+    _pak(content, "Pack")
+    (content / "Small").mkdir()            # a folder without paks is none
+    man = modpack.manifest(str(mods))
+    assert man["Pack"][3].isdigit() and man["Small"][3] == ""
+    # The hash stays the one older versions work out for the same script.
+    assert man["Pack"][:3] == before["Pack"][:3]
+    line = modpack.encode(man)
+    assert "Pack=%s:%d:c%s" % (man["Pack"][0], man["Pack"][1], man["Pack"][3]) in line
+    assert modpack.decode(line) == man
+
+
+def test_a_dll_and_game_files_both_fit_in_the_flags(tmp_path):
+    mods, content = _installed(tmp_path)
+    _mod(mods, "Pack", files={"dlls/main.dll": "x"})
+    _pak(content, "Pack")
+    man = modpack.manifest(str(mods))
+    assert man["Pack"][2] is True and man["Pack"][3]
+    assert modpack.decode(modpack.encode(man)) == man
+
+
+def test_other_game_files_are_another_version(tmp_path):
+    mods, content = _installed(tmp_path)
+    _mod(mods, "Pack")
+    seen = {modpack.content_id(str(mods), "Pack")}
+    _pak(content, "Pack")
+    first = modpack.content_id(str(mods), "Pack")
+    seen.add(first)
+    _pak(content, "Pack", b"123456")
+    seen.add(modpack.content_id(str(mods), "Pack"))
+    _pak(content, "Pack")
+    assert modpack.content_id(str(mods), "Pack") == first
+    _pak(content, "Pack", rel="Content/Paks/Windows/P.ucas")
+    seen.add(modpack.content_id(str(mods), "Pack"))
+    assert len(seen) == 4

@@ -11,6 +11,7 @@ import os
 import shutil
 import time
 import zipfile
+import zlib
 
 SKIP = {"CoopSync", "shared"}      # ours, and UE4SS's own library
 MARKER = "enabled.txt"             # UE4SS loads a mod folder that has one
@@ -80,6 +81,32 @@ def has_dll(mods_dir, name):
     return False
 
 
+def content_id(mods_dir, name):
+    """A number for the mod's own game files (new parts, items), "" when it has none. The
+    game loads those from <game>/Mods/<name>, beside Binaries, not from UE4SS's folder, so
+    the pack cannot carry them: its script alone looked installed but had no parts (NWG
+    Extender Pack, 2026-12-30). By name and size: they can be very large, and this runs at
+    every start of the game."""
+    at = os.path.abspath(mods_dir)
+    while os.path.basename(at).lower() != "binaries":
+        up = os.path.dirname(at)
+        if up == at:
+            return ""
+        at = up
+    base = os.path.join(os.path.dirname(at), "Mods", name)
+    found = []
+    for root, _dirs, files in os.walk(base):
+        for fn in files:
+            if fn.lower().endswith((".pak", ".ucas", ".utoc")):
+                full = os.path.join(root, fn)
+                try:
+                    size = os.path.getsize(full)
+                except OSError:
+                    size = -1
+                found.append(f"{os.path.relpath(full, base)}:{size}".replace("\\", "/").lower())
+    return str(zlib.crc32("\n".join(sorted(found)).encode("utf-8"))) if found else ""
+
+
 def dir_size(path):
     total = 0
     for root, _dirs, files in os.walk(path):
@@ -114,21 +141,22 @@ def fingerprint(mods_dir, name):
 
 
 def manifest(mods_dir):
-    """name -> (hash, bytes, carries a DLL) for every active mod."""
+    """name -> (hash, bytes, carries a DLL, content_id) for every active mod."""
     out = {}
     for name in mod_dirs(mods_dir):
         out[name] = (fingerprint(mods_dir, name)[:16], dir_size(os.path.join(mods_dir, name)),
-                     has_dll(mods_dir, name))
+                     has_dll(mods_dir, name), content_id(mods_dir, name))
     return out
 
 
 def encode(man):
     """One line, no '|' and no newline: the manifest rides in a net message.
-    A 'd' behind the size marks a mod that carries a DLL."""
+    Behind the size, 'd' marks a mod that carries a DLL, and 'c' with a number one with
+    game files of its own. Digits only: an older version looks for a 'd' anywhere there."""
     parts = []
     for n, e in sorted(man.items()):
-        dll = len(e) > 2 and e[2]
-        parts.append(f"{n}={e[0]}:{e[1]}" + (":d" if dll else ""))
+        flags = ("d" if len(e) > 2 and e[2] else "") + (f"c{e[3]}" if len(e) > 3 and e[3] else "")
+        parts.append(f"{n}={e[0]}:{e[1]}" + (f":{flags}" if flags else ""))
     return ";".join(parts)
 
 
@@ -138,11 +166,12 @@ def decode(text):
         name, _, rest = part.partition("=")
         digest, _, tail = rest.partition(":")
         size, _, flags = tail.partition(":")
+        content = flags.partition("c")[2]
         if name and digest:
             try:
-                out[name] = (digest, int(size or 0), "d" in flags)
+                out[name] = (digest, int(size or 0), "d" in flags, content)
             except ValueError:
-                out[name] = (digest, 0, "d" in flags)
+                out[name] = (digest, 0, "d" in flags, content)
     return out
 
 

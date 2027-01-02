@@ -7,7 +7,7 @@ local M = {}
 local T = require("text")
 
 local net, log
-local own                  -- name -> { hash, size }: our own mods
+local own                  -- name -> { hash, size, dll, content }: our own mods
 local waitingOwn, judge    -- the host's list came before our own
 local peerMan              -- guest: the host's mods, while the question stands
 local hostMods             -- guest: the host's mods for the Esc menu, until leaving
@@ -21,10 +21,13 @@ local progress             -- guest: "3/12" while the pack arrives
 local state = "idle"
 local failure
 local installed
-local notice               -- a text key that outlives the join (the decline)
+local notice, noticeArg    -- a text key that outlives the join (the decline), and its %s
 local failureKey            -- which text the failure line uses
 local verifyAt              -- guest: when the check after installing was asked for
 local missing, differ, extra = {}, {}, {}
+-- Missing or different here, with game files of their own (new parts, items). Those lie
+-- outside UE4SS's folder and are never sent (modpack.py content_id).
+local byHand = {}
 local ANSWER_SECONDS = 60  -- host: how long a guest may take to answer (someone is reading)
 local ASK_COOPNET = 2
 -- Not mods the player added: the same names as HIDDEN in coopnet/modpack.py.
@@ -40,7 +43,8 @@ local function parse(text)
         local hash, size, flags = (rest or ""):match("^([^:]*):?(%d*):?(%w*)$")
         if name and hash and hash ~= "" then
             out[name] = { hash = hash, size = tonumber(size) or 0,
-                dll = (flags or ""):find("d", 1, true) ~= nil }
+                dll = (flags or ""):find("d", 1, true) ~= nil,
+                content = (flags or ""):match("c(%d+)") }
         end
     end
     return out
@@ -48,7 +52,10 @@ end
 
 local function encode(man)
     local out = {}
-    for name, e in pairs(man) do out[#out + 1] = name .. "=" .. e.hash .. ":" .. e.size end
+    for name, e in pairs(man) do
+        local flags = (e.dll and "d" or "") .. (e.content and "c" .. e.content or "")
+        out[#out + 1] = name .. "=" .. e.hash .. ":" .. e.size .. (flags ~= "" and ":" .. flags or "")
+    end
     table.sort(out)
     return table.concat(out, ";")
 end
@@ -148,18 +155,21 @@ function M.guestReady()
 end
 
 local function compare(man)
-    missing, differ, extra = {}, {}, {}
+    missing, differ, extra, byHand = {}, {}, {}, {}
     own = own or {}
     for name, e in pairs(man) do
         local mine = own[name]
-        if not mine then missing[#missing + 1] = name
+        if e.content then
+            if not (mine and mine.hash == e.hash and mine.content == e.content) then byHand[#byHand + 1] = name end
+        elseif not mine then missing[#missing + 1] = name
         elseif mine.hash ~= e.hash then differ[#differ + 1] = name end
     end
     for name in pairs(own) do if not man[name] then extra[#extra + 1] = name end end
     table.sort(missing)
     table.sort(differ)
     table.sort(extra)
-    return #missing + #differ
+    table.sort(byHand)
+    return #missing + #differ + #byHand
 end
 
 judge = function()
@@ -167,6 +177,13 @@ judge = function()
         peerMan = nil
         net.send("modok")
         log("mods: the same on both sides")
+    elseif #byHand > 0 then
+        -- Nothing is asked for, also not the other mods: the script alone would look
+        -- installed, and the world would come without the mod's parts.
+        failure, failureKey, state = table.concat(byHand, ", "), "mods_byhand", "failed"
+        notice, noticeArg = failureKey, failure
+        net.send("modno")
+        log("mods: the player has to install these first: %s", failure)
     else
         state = "asking"
         log("mods: %d missing, %d different, %d extra", #missing, #differ, #extra)
@@ -187,7 +204,7 @@ end
 function M.toRestart() return state == "done" end
 function M.installed() return installed end
 -- After the join is cancelled the state is gone, so the reason is kept here.
-function M.notice() return notice end
+function M.notice() return notice, noticeArg end
 
 function M.wanted()
     local out = {}
@@ -243,14 +260,14 @@ end
 function M.decline()
     if peerMan then net.send("modno") end
     state, failure, failureKey = "declined", nil, nil
-    notice = "mods_declined"
+    notice, noticeArg = "mods_declined", nil
 end
 
 function M.forget()
     hostMods = nil
     peerMan, packHash, askedAt, answeredAt, verifyAt = nil, nil, nil, nil, nil
     waitingOwn = false
-    missing, differ, extra = {}, {}, {}
+    missing, differ, extra, byHand = {}, {}, {}, {}
     state, failure, failureKey, installed, progress = "idle", nil, nil, nil, nil
 end
 
