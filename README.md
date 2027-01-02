@@ -35,6 +35,7 @@ It's fair to be careful with a mod that ships an exe and a DLL. Here is everythi
 - Sends the host's save file to the guest when you join, and keeps a copy of your singleplayer saves while a multiplayer session runs, so multiplayer never changes them (`saves.py`).
 - Reads and writes the clipboard for *Copy invite* (`clip.py`).
 - Checks this repo's latest release on GitHub for the in-game update button (`update.py`). The installer it downloads is checked against the SHA-256 GitHub reports before it runs.
+- Sends a bug report when you choose to send one (`report.py`). What is in it: see *Privacy* below.
 
 It does not collect or send anything else, and it has no other servers.
 
@@ -50,7 +51,18 @@ It does not collect or send anything else, and it has no other servers.
 
 ## Privacy
 
-The mod only talks to the other player you choose to play with (through Steam, or directly on your LAN or by IP), and to GitHub to check for a newer release of this mod. It sends no data to the developer or anyone else. To turn off the update check, delete `update.ini` in `Voyage\Binaries\Win64\ue4ss\Mods\CoopSync`.
+The mod only talks to the other player you choose to play with (through Steam, or directly on your LAN or by IP), and to GitHub to check for a newer release of this mod. The one exception is a bug report, described below. To turn off the update check, delete `update.ini` in `Voyage\Binaries\Win64\ue4ss\Mods\CoopSync`.
+
+**Bug reports.** The mod writes logs on your own computer while you play. They leave it only when you or the player you play with sends a bug report, which goes to the developers of the mod through a Discord channel. A report holds:
+
+- what you wrote, and the logs of this session and of up to three earlier ones that have not been sent
+- the versions of the mod, the game, UE4SS and Windows or Proton, the number of controllers, and whether you were host or guest and how you were connected
+- for a report about the session you are in: the frame rate, ping and window size, where your character and the boat are, what you hold and what you did in the last 30 seconds
+- after a crash: the game's crash report and crash dumps
+
+Before the logs are sent, these are taken out: the user name in folder paths such as `C:\Users\name`, the names of the players in the session, IP addresses, and the computer and login IDs in crash reports. It is not perfect: player names of one or two letters stay, part of a user name with a space in it can stay where no folder follows it or on Linux, and a power cut can lose the list of names to take out. Steam IDs are replaced by a short code, the same one each time; someone who already knows a Steam ID can tell that it is the same.
+
+Crash dumps are parts of the game's memory. They cannot be cleaned and can hold personal details such as your Windows user name. In 0.2.99 they go along when they fit, and the other player's logs (and dumps) are sent with yours without a question. The nightly builds of 0.3.00 send dumps only if you tick *Include crash dumps*, and ask the other player first.
 
 ## Code signing
 

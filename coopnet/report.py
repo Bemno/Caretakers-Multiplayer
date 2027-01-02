@@ -29,12 +29,18 @@ KEEP_CRASHES = 2
 # a player who restarted twice after the problem had lost its logs).
 KEEP_RUNS = 3
 AGENT = "CaretakersMultiplayer (https://github.com/Bemno/Caretakers-Multiplayer)"
-USER_RE = re.compile(r"[A-Za-z]:[\\/]+users[\\/]+[^\\/\s\"'<>|]+", re.I)
+# The name of the folder can have spaces in it: all of it goes, unless no end of it is in sight.
+USER_RE = re.compile(r"[A-Za-z]:[\\/]+users[\\/]+(?:[^\\/:*?\"<>|\r\n\t]{1,64}(?=[\\/\"<>|\r\n]|\Z)|[^\\/\s\"'<>|]+)", re.I)
 # Under Proton the Linux home shows up as Z:\home\<name> or /home/<name>.
 HOME_RE = re.compile(r"(?:[A-Za-z]:)?[\\/]+(?:var[\\/]+)?home[\\/]+[^\\/\s\"'<>|]+", re.I)
 SID_RE = re.compile(r"7656119\d{10}")
 CRASH_ID_RE = re.compile(r"<(MachineId|LoginId|EpicAccountId|UserName)>[^<]*</\1>")
 IP_RE = re.compile(r"(?<![\d.])(?!0\.0\.0\.0|127\.)(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
+# IPv6: eight groups, or fewer around "::" (not :: and ::1, this computer itself). A clock time has
+# no "::", and a name such as Foo::Bar or Face::Add has no digit. A port after it is kept, as for IPv4.
+_H = "[0-9A-Fa-f]{1,4}"
+IP6_RE = re.compile(rf"(?<![0-9A-Za-z_])(?=[A-Fa-f:]*[0-9])(?:(?:{_H}:){{7}}{_H}|{_H}(?::{_H}){{0,6}}::(?:{_H}(?::{_H}){{0,6}})?|::{_H}(?::{_H}){{1,6}})"
+                    r"(?:(?![0-9A-Za-z_]|:[0-9A-Fa-f:]|\.[0-9])|(?=:[0-9]{1,5}(?![0-9A-Za-z_:])))")
 
 
 class Paths:
@@ -55,6 +61,7 @@ class Paths:
         self.last_dir = os.path.join(reports, "last")
         self.run_dirs = [self.last_dir] + [os.path.join(reports, f"last{i}") for i in range(2, KEEP_RUNS + 1)]
         self.now_dir = os.path.join(reports, "now")
+        self.names_file = os.path.join(reports, "names.json")    # this run's, for a run that is never saved
         self.send_dir = os.path.join(reports, "send")
 
 
@@ -176,9 +183,33 @@ def prune(paths, keep=KEEP_CRASHES):
     return removed
 
 
+def save_names(paths, names):
+    try:
+        os.makedirs(os.path.dirname(paths.names_file), exist_ok=True)
+        with open(paths.names_file, "w", encoding="utf-8") as f:
+            json.dump({"names": sorted(names)}, f)
+    except OSError:
+        pass
+
+
+def take_names(paths):
+    """The names of the run before this one."""
+    try:
+        with open(paths.names_file, encoding="utf-8") as f:
+            names = list(json.load(f)["names"])
+    except (OSError, ValueError, TypeError, KeyError):
+        names = []
+    try:
+        os.remove(paths.names_file)
+    except OSError:
+        pass
+    return names
+
+
 def recover_unsaved(paths):
     """The last run ended without a snapshot (power cut, coopnet killed): its
     logs, moved aside at this start, become last. UE4SS.log is gone by then."""
+    names = take_names(paths)
     prev = [p for p in (paths.coopsync_prev, paths.coopnet_prev) if os.path.exists(p)]
     if not prev:
         return None
@@ -198,7 +229,7 @@ def recover_unsaved(paths):
     for p in prev:
         shutil.copy2(p, paths.last_dir)
     info = {"time": time.time(), "since": None, "exit_code": None, "crashed": True,
-            "crash_dir": None, "sent": False, "partial": True}
+            "crash_dir": None, "sent": False, "partial": True, "names": names}
     with open(os.path.join(paths.last_dir, "info.json"), "w", encoding="utf-8") as f:
         json.dump(info, f)
     return info
@@ -260,6 +291,7 @@ def scrub(text, names):
     text = SID_RE.sub(lambda m: "sid-" + hashlib.sha256(m.group().encode()).hexdigest()[:8], text)
     text = CRASH_ID_RE.sub(r"<\1></\1>", text)
     text = IP_RE.sub("<ip>", text)
+    text = IP6_RE.sub("<ip>", text)
     for i, name in enumerate(names):
         if len(name) >= 3:
             text = text.replace(name, f"<player{i + 1}>")
@@ -393,6 +425,7 @@ class Sender:
             return
         if args[:1] == ["names"] and len(args) > 1:
             self.names.update(n for n in args[1].split(",") if n)
+            save_names(self.paths, self.names)
             return
         if args[:1] != ["send"] or len(args) < 6:
             return

@@ -305,6 +305,22 @@ def test_scrub_ip_addresses():
     assert report.scrub("version 0.2.14", []) == "version 0.2.14"
 
 
+def test_scrub_ipv6_addresses():
+    for text, clean in (
+            ("from 2001:db8:85a3::8a2e:370:7334.", "from <ip>."),
+            ("[2001:db8::1]:47020", "[<ip>]:47020"),
+            ("2001:db8::1:47020", "<ip>:47020"),
+            ("addr:2001:DB8:0:0:8:800:200C:417A", "addr:<ip>"),
+            ("fe80::1%12: no answer", "<ip>%12: no answer"),
+            ("::ffff:c0a8:114", "<ip>"),
+            ("net 2001:db8::", "net <ip>"),
+            ("64:ff9b::192.0.2.33", "<ip><ip>")):
+        assert report.scrub(text, []) == clean
+    for text in ("[::1]:47020 and [::]", "19:40:47 [INFO]", "2027.01.02-12:30:45:123", "std::dec Foo::Bar AActor::Add Face::Add E::",
+                 "a8:5e:45:12:34:56", "::ffff:127.0.0.1", "version 0.2.14"):
+        assert report.scrub(text, []) == text
+
+
 def test_last_report_scrubs_names_seen_last_session(tmp_path):
     import io
     import zipfile
@@ -479,3 +495,38 @@ def test_dump_without_normal_close_is_a_crash(tmp_path):
     open(os.path.join(p.ue4ss_dir, "crash_mid.dmp"), "w").write("x")
     info = report.snapshot(p, p.last_dir, time.time() - 60, exit_code=0)
     assert info["crashed"] is True
+
+
+def test_scrub_user_name_with_a_space():
+    home = "C:\\" + "Us" + "ers\\"
+    for text, clean in (
+            (home + "Anna Maria Svensson\\AppData\\x.log", "<user>\\AppData\\x.log"),
+            (home.replace("\\", "/") + "Anna Svensson/AppData", "<user>/AppData"),
+            (home + "Pat O'Brien\\x", "<user>\\x"),
+            ("<Dir>" + home + "Anna Svensson</Dir>", "<Dir><user></Dir>"),
+            ("in " + home + "Anna Svensson\nnext line", "in <user>\nnext line"),
+            (home + "kalle failed: no file", "<user> failed: no file")):
+        assert report.scrub(text, []) == clean
+
+
+def test_names_of_a_run_that_was_never_saved_are_scrubbed(tmp_path):
+    import io
+    import zipfile
+    post = FakePost()
+    s, p = _sender(tmp_path, post)
+    report.snapshot(p, p.last_dir, time.time() - 600, exit_code=0)
+    with open(os.path.join(p.last_dir, "info.json")) as f:
+        info = dict(json.load(f), time=time.time() - 300, uploaded=True)
+    with open(os.path.join(p.last_dir, "info.json"), "w") as f:
+        json.dump(info, f)
+    s.command(["names", "Bemno,Zaphod"])
+    with open(p.coopsync_prev, "w") as f:       # the next start, no snapshot before it
+        f.write("welcome from Zaphod\n")
+    s = report.Sender("https://discord.test/hook", p, time.time(), post=post, spawn=lambda fn: fn())
+    assert report.recover_unsaved(p)["names"] == ["Bemno", "Zaphod"]
+    assert not os.path.exists(p.names_file)     # not kept for the run after
+    s.command(["send", "id-3", "last", "", "role=menu", "it crashed"])
+    assert s.take_events() == [b"report|0|sent|id-3"]
+    body = post.calls[-1][1]
+    with zipfile.ZipFile(io.BytesIO(body[body.index(b"PK"):])) as z:
+        assert z.read(os.path.basename(p.coopsync_prev)).split() == [b"welcome", b"from", b"<player2>"]
